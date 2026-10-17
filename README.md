@@ -1,0 +1,48 @@
+# Open Notes
+
+An offline-first note taking app for Android, modelled on Apple Notes and built with
+Material You (Material 3, dynamic color) and Jetpack Compose.
+
+This is the first prototype. Sync, end-to-end encryption and apps for other platforms are
+planned; the data model is already designed for them (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+
+## Features
+
+- **Folders** with subfolders, note counts, *All Notes*, the default *Notes* folder and
+  *Recently Deleted* (30 day retention, recover or delete permanently).
+- **Rich text editor**
+  - Paragraph styles: Title, Heading, Subheading, Body, Monospaced, Block quote
+  - Bold, italic, underline, strikethrough, highlight, inline code, links
+  - Bulleted, dashed and numbered lists, **checklists** (optionally auto-sorting checked items),
+    indentation (also Tab / Shift+Tab on hardware keyboards)
+  - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
+  - **Tables** (add/remove rows and columns, header row)
+  - **Photos, files and drawings** as attachments, full-screen image viewer
+  - Divider lines, undo/redo, autosave
+- **Search** across all notes (full-text, prefix matching) with highlighted snippets
+- **Tags**: write `#tag` anywhere in a note and browse notes by tag
+- Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
+- Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
+  list and gallery layouts
+- Share notes as plain text or Markdown; share text/images *into* the app to create notes;
+  "New note" launcher shortcut
+- Export/import of all data as a `.zip` backup (documented JSON format)
+- Light/dark/system theme, dynamic color
+
+## Building
+
+Requirements: Android Studio (or the Android SDK with platform 37) and JDK 17+.
+
+```bash
+./gradlew :app:assembleDebug      # build the APK
+./gradlew :core:test :app:testDebugUnitTest   # run unit tests
+```
+
+The app targets Android 15+ (`minSdk 35`).
+
+## Project layout
+
+- `core/` – platform independent note model, JSON format, rich text operations, Markdown export
+- `app/` – Android app (Room, Compose UI)
+- `docs/FORMAT.md` – specification of the note and backup format
+- `docs/ARCHITECTURE.md` – architecture and the plan for sync/E2EE

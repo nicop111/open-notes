@@ -1,0 +1,153 @@
+# Open Notes data format (v1)
+
+This document specifies the platform-independent representation of notes. Every client
+(Android today; iOS, desktop and web later) and the future sync server use these records.
+The reference implementation is the `:core` module (`com.example.opennotes.core.model`).
+
+All JSON is UTF-8. Clients must **ignore unknown fields** and must **preserve unknown block
+types** when re-saving a note, so that older clients do not destroy content written by newer ones.
+
+## Common rules
+
+| Rule | Detail |
+| --- | --- |
+| Ids | Random UUID strings, created on the device. Never reused. |
+| Timestamps | Unix epoch **milliseconds**, UTC. |
+| Text offsets | **UTF-16 code units** (native indexing of Kotlin/JVM, JavaScript and Swift `NSString`). |
+| Deletion | Records are never removed while they may exist elsewhere. `deletedAt` marks a tombstone; tombstones carry no content. |
+| Revisions | `revision` is incremented on each local change of a record. |
+
+## Note document
+
+```json
+{
+  "version": 1,
+  "blocks": [ Block, ... ]
+}
+```
+
+`version` is the document format version. A client that sees a higher version than it knows
+should open the note read-only (v1 Android currently opens it and preserves unknown parts).
+
+The **title** of a note is the first non-blank line of its text. It is derived, not stored.
+
+### Blocks
+
+Every block is an object with a `"type"` discriminator and an `"id"`.
+
+#### `text` – a paragraph
+
+```json
+{
+  "type": "text",
+  "id": "…",
+  "style": "body",
+  "content": RichText,
+  "indent": 0,
+  "checked": false
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `style` | `title`, `heading`, `subheading`, `body`, `monospaced`, `bullet`, `dashed`, `numbered`, `checklist`, `quote`. Unknown styles must be rendered as `body`. |
+| `indent` | Nesting level `0..6` for lists and quotes. |
+| `checked` | Only meaningful for `checklist`. |
+
+A paragraph never contains a line break (`\n`); each line is its own block.
+Numbering of `numbered` items is derived: consecutive numbered items at the same indent
+count up from 1; any non-list block restarts numbering.
+
+#### `table`
+
+```json
+{
+  "type": "table",
+  "id": "…",
+  "headerRow": false,
+  "rows": [ { "id": "…", "cells": [ RichText, ... ] }, ... ]
+}
+```
+
+Rows may have different cell counts; renderers pad to the widest row. Cells may contain `\n`.
+
+#### `attachment`
+
+```json
+{ "type": "attachment", "id": "…", "attachmentId": "…", "caption": "" }
+```
+
+References an [attachment record](#attachment) by id. Images (including drawings, stored as PNG)
+are displayed inline; other files are shown as a file card.
+
+#### `divider`
+
+```json
+{ "type": "divider", "id": "…" }
+```
+
+### RichText
+
+```json
+{
+  "text": "Hello world",
+  "spans": [ { "start": 0, "end": 5, "type": "bold" }, { "start": 6, "end": 11, "type": "link", "value": "https://…" } ]
+}
+```
+
+Spans are half-open ranges `[start, end)`. Span types:
+
+| `type` | Meaning | `value` |
+| --- | --- | --- |
+| `bold`, `italic`, `underline`, `strike` | Text styles | – |
+| `code` | Inline monospaced code | – |
+| `highlight` | Highlighted text | optional color name |
+| `link` | Hyperlink | URL |
+
+Spans of different types may overlap. Writers should normalize spans (sorted by start, no empty
+spans, touching spans of the same type and value merged). Unknown span types are dropped.
+
+## Records
+
+These are the units of storage, backup and (later) sync.
+
+### Folder
+
+```json
+{ "id": "…", "name": "Work", "parentId": null, "sortOrder": 1,
+  "createdAt": 0, "updatedAt": 0, "deletedAt": null, "revision": 1 }
+```
+
+`parentId` makes folders nestable. The default **"Notes"** folder is implicit: notes with
+`folderId: null` belong to it, so no device ever has to create it (avoids duplicates on sync).
+
+### Note
+
+```json
+{ "id": "…", "folderId": null, "document": NoteDocument, "pinned": false,
+  "createdAt": 0, "updatedAt": 0, "trashedAt": null, "deletedAt": null, "revision": 3 }
+```
+
+- `trashedAt` set → the note is in *Recently Deleted* (recoverable; purged after 30 days).
+- `deletedAt` set → tombstone; `document` is empty.
+
+### Attachment
+
+```json
+{ "id": "…", "noteId": "…", "mimeType": "image/png", "fileName": "…", "byteSize": 1234,
+  "sha256": "hex", "width": 800, "height": 600, "createdAt": 0, "deletedAt": null }
+```
+
+The bytes are stored separately (one immutable blob per attachment id). `sha256` allows
+integrity checks after decryption/download.
+
+## Backup archive
+
+A `.zip` with `manifest.json`, `folders.json`, `notes.json`, `attachments.json` and
+`attachments/<id>` blobs. `manifest.json`:
+
+```json
+{ "format": "open-notes-backup", "version": 1, "exportedAt": 0, "noteCount": 12, "app": "open-notes-android" }
+```
+
+Import merges by id; the record with the newer `updatedAt` (then higher `revision`) wins.
