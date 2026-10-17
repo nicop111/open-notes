@@ -59,6 +59,29 @@ class NoteCrypto(private val iterations: Int = DEFAULT_ITERATIONS) {
         return NoteCodec.decode(plaintext.toString(Charsets.UTF_8))
     }
 
+    /**
+     * Encrypts attachment bytes with the key of a locked note ([params] supplies salt and
+     * iterations). Output layout: 12 byte nonce || ciphertext || 16 byte tag.
+     */
+    fun encryptBytes(data: ByteArray, password: String, params: LockedContent): ByteArray {
+        val key = deriveKey(password, decoder.decode(params.salt), params.iterations)
+        val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
+        return nonce + cipher.doFinal(data)
+    }
+
+    fun decryptBytes(data: ByteArray, password: String, params: LockedContent): ByteArray {
+        val key = deriveKey(password, decoder.decode(params.salt), params.iterations)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, data, 0, NONCE_BYTES))
+        return try {
+            cipher.doFinal(data, NONCE_BYTES, data.size - NONCE_BYTES)
+        } catch (_: AEADBadTagException) {
+            throw WrongPasswordException()
+        }
+    }
+
     /** Whether [password] opens [locked], without returning the content. */
     fun verify(locked: LockedContent, password: String): Boolean =
         try {

@@ -158,13 +158,18 @@ A note keeps its salt while locked; every save uses a fresh random nonce. All lo
 "notes password" (like Apple Notes), but each note carries its own parameters, so a client only
 needs the password to open any locked note. `title` is stored in clear so locked notes can be
 listed; nothing else (preview, tags, search text, attachment thumbnails) is derived from locked
-content. Attachments referenced by a locked note are currently not encrypted.
+content.
+
+Attachments of a locked note are encrypted too (`"encrypted": true` on the attachment record):
+the blob is `nonce (12 bytes) || AES-256-GCM ciphertext || tag (16 bytes)`, using the key derived
+from the password and the **note's** `salt`/`iterations`. `sha256`/`byteSize` describe the
+plaintext.
 
 ### Attachment
 
 ```json
 { "id": "…", "noteId": "…", "mimeType": "image/png", "fileName": "…", "byteSize": 1234,
-  "sha256": "hex", "width": 800, "height": 600, "createdAt": 0, "deletedAt": null }
+  "sha256": "hex", "width": 800, "height": 600, "createdAt": 0, "deletedAt": null, "encrypted": false }
 ```
 
 The bytes are stored separately (one immutable blob per attachment id). `sha256` allows

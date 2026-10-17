@@ -127,7 +127,7 @@ fun NoteEditorScreen(
     var showMove by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDrawing by remember { mutableStateOf(false) }
-    var viewingImage by remember { mutableStateOf<String?>(null) }
+    var viewingImage by remember { mutableStateOf<Any?>(null) }
     var findOpen by remember { mutableStateOf(false) }
     var lockStep by remember { mutableStateOf<LockStep?>(null) }
     val hasPassword by vm.hasPassword.collectAsStateWithLifecycle(false)
@@ -385,14 +385,17 @@ fun NoteEditorScreen(
                 onOpenAttachment = { id ->
                     scope.launch {
                         val meta = vm.attachments.metadata(id)
-                        if (meta == null || meta.mimeType.startsWith("image/")) viewingImage = id
-                        else openAttachment(context, vm.attachments.file(id), meta.mimeType)
+                        if (meta == null || meta.mimeType.startsWith("image/")) {
+                            viewingImage = vm.attachments.imageModel(id)
+                        } else {
+                            vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
+                        }
                     }
                 },
                 onShareAttachment = { id ->
                     scope.launch {
                         val meta = vm.attachments.metadata(id)
-                        shareAttachment(context, vm.attachments.file(id), meta?.mimeType ?: "*/*")
+                        vm.attachments.shareableFile(id)?.let { shareAttachment(context, it, meta?.mimeType ?: "*/*") }
                     }
                 },
                 header = {
@@ -483,8 +486,8 @@ fun NoteEditorScreen(
             },
         )
     }
-    viewingImage?.let { id ->
-        ImageViewerDialog(file = vm.attachments.file(id), onDismiss = { viewingImage = null })
+    viewingImage?.let { model ->
+        ImageViewerDialog(model = model, onDismiss = { viewingImage = null })
     }
 }
 

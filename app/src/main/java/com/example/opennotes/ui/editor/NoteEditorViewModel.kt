@@ -36,7 +36,18 @@ class NoteEditorViewModel(
 
     val attachments = object : AttachmentResolver {
         override suspend fun metadata(id: String): AttachmentEntity? = attachmentStore.get(id)
-        override fun file(id: String): File = attachmentStore.file(id)
+        override suspend fun imageModel(id: String): Any? {
+            val meta = attachmentStore.get(id) ?: return attachmentStore.file(id)
+            if (!meta.encrypted) return attachmentStore.file(id)
+            return runCatching { repo.attachmentBytes(id) }.getOrNull()
+        }
+
+        override suspend fun shareableFile(id: String): File? {
+            val meta = attachmentStore.get(id) ?: return null
+            if (!meta.encrypted) return attachmentStore.file(id)
+            val bytes = runCatching { repo.attachmentBytes(id) }.getOrNull() ?: return null
+            return attachmentStore.exportCopy(id, bytes, meta.fileName)
+        }
     }
 
     private val lock = app.container.lock
@@ -157,11 +168,13 @@ class NoteEditorViewModel(
     fun addAttachment(uri: Uri) = viewModelScope.launch {
         val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
         editor?.insertAttachment(attachment.id)
+        repo.onAttachmentAdded(noteId)
     }
 
     fun addDrawing(png: ByteArray, width: Int, height: Int) = viewModelScope.launch {
         val attachment = attachmentStore.save(noteId, png, "image/png", width, height)
         editor?.insertAttachment(attachment.id)
+        repo.onAttachmentAdded(noteId)
     }
 
     /** Final save when leaving the editor; empty notes are discarded like in Apple Notes. */

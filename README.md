@@ -40,7 +40,6 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 
 Shared notes / collaboration (requires the planned sync backend), mentions, and continuous text
 selection across paragraphs (paragraphs are separate fields; use *Select paragraphs* instead).
-Attachments of locked notes are not encrypted yet.
 
 ## Building
 

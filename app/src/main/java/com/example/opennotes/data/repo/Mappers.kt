@@ -35,10 +35,10 @@ fun NoteEntity.toModel() = Note(
 )
 
 fun AttachmentEntity.toModel() =
-    Attachment(id, noteId, mimeType, fileName, byteSize, sha256, width, height, createdAt, deletedAt)
+    Attachment(id, noteId, mimeType, fileName, byteSize, sha256, width, height, createdAt, deletedAt, encrypted)
 
 fun Attachment.toEntity() = AttachmentEntity(
-    id, noteId, mimeType, fileName, byteSize, sha256, width, height, createdAt, deletedAt,
+    id, noteId, mimeType, fileName, byteSize, sha256, width, height, createdAt, deletedAt, encrypted = encrypted,
 )
 
 fun SmartFolderEntity.toModel() = SmartFolder(

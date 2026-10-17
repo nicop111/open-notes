@@ -103,6 +103,19 @@ class AttachmentStore(
             entity
         }
 
+    /** Overwrites the stored bytes atomically (write to a temp file, then rename). */
+    suspend fun replaceBytes(id: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val tmp = File(dir, "$id.tmp")
+        tmp.writeBytes(bytes)
+        check(tmp.renameTo(file(id))) { "Could not replace attachment $id" }
+    }
+
+    /** A plain copy for sharing with other apps (cache/exports, served by the FileProvider). */
+    suspend fun exportCopy(id: String, bytes: ByteArray, fileName: String): File = withContext(Dispatchers.IO) {
+        val exports = File(context.cacheDir, "exports").apply { mkdirs() }
+        File(exports, fileName.ifBlank { id }).apply { writeBytes(bytes) }
+    }
+
     suspend fun deleteForNote(noteId: String) = withContext(Dispatchers.IO) {
         for (attachment in dao.forNote(noteId)) {
             file(attachment.id).delete()

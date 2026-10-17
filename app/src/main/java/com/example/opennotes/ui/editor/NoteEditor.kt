@@ -84,7 +84,12 @@ import java.io.File
 /** Resolves attachment metadata and files for rendering. */
 interface AttachmentResolver {
     suspend fun metadata(id: String): AttachmentEntity?
-    fun file(id: String): File
+
+    /** What the image loader should display: a [File], or decrypted bytes for locked notes. */
+    suspend fun imageModel(id: String): Any?
+
+    /** A file other apps can read (decrypted copy for attachments of locked notes). */
+    suspend fun shareableFile(id: String): File?
 }
 
 @Composable
@@ -429,7 +434,11 @@ private fun AttachmentView(
     onDelete: () -> Unit,
 ) {
     var meta by remember(block.attachmentId) { mutableStateOf<AttachmentEntity?>(null) }
-    LaunchedEffect(block.attachmentId) { meta = resolver.metadata(block.attachmentId) }
+    var model by remember(block.attachmentId) { mutableStateOf<Any?>(null) }
+    LaunchedEffect(block.attachmentId) {
+        meta = resolver.metadata(block.attachmentId)
+        model = resolver.imageModel(block.attachmentId)
+    }
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box(Modifier.padding(vertical = 8.dp)) {
@@ -437,7 +446,7 @@ private fun AttachmentView(
         val clickModifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })
         if (m == null || m.mimeType.startsWith("image/")) {
             AsyncImage(
-                model = resolver.file(block.attachmentId),
+                model = model,
                 contentDescription = block.caption.ifEmpty { "Image" },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier

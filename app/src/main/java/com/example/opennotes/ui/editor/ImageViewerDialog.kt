@@ -29,11 +29,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
-import java.io.File
 
 /** Full screen image with pinch to zoom; double tap toggles zoom. */
 @Composable
-fun ImageViewerDialog(file: File, onDismiss: () -> Unit) {
+fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
@@ -47,7 +46,7 @@ fun ImageViewerDialog(file: File, onDismiss: () -> Unit) {
                 .background(Color.Black),
         ) {
             AsyncImage(
-                model = file,
+                model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier

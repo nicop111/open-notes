@@ -83,6 +83,7 @@ data class AttachmentEntity(
     val deletedAt: Long?,
     val revision: Long = 1,
     val syncedRevision: Long = 0,
+    @ColumnInfo(defaultValue = "0") val encrypted: Boolean = false,
 )
 
 @Entity(tableName = "smart_folders")

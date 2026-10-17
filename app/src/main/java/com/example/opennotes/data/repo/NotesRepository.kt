@@ -55,6 +55,7 @@ class NotesRepository(
     private val notes = db.noteDao()
     private val tags = db.tagDao()
     private val smartFolders = db.smartFolderDao()
+    private val attachmentDao = db.attachmentDao()
 
     // region Folders
 
@@ -260,12 +261,14 @@ class NotesRepository(
         val encrypted = lock.crypto.encrypt(NoteCodec.decode(note.content), password)
         notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
         tags.clear(id)
+        encryptAttachments(id, password, encrypted)
     }
 
     /** Stores the note unencrypted again. */
     suspend fun removeLock(id: String) = db.withTransaction {
         val note = notes.get(id) ?: return@withTransaction
         val document = documentOf(note)
+        decryptAttachments(id, lock.sessionPassword!!, note.lockedContent()!!)
         notes.upsert(derive(note.copy(locked = null), document).copy(revision = note.revision + 1))
         tags.replace(id, document.tags())
     }
@@ -275,12 +278,54 @@ class NotesRepository(
         val oldPassword = lock.sessionPassword ?: throw NoteLockedException()
         db.withTransaction {
             for (note in notes.lockedNotes()) {
-                val document = lock.crypto.decrypt(note.lockedContent()!!, oldPassword)
+                val old = note.lockedContent()!!
+                val document = lock.crypto.decrypt(old, oldPassword)
                 val encrypted = lock.crypto.encrypt(document, newPassword)
+                decryptAttachments(note.id, oldPassword, old)
+                encryptAttachments(note.id, newPassword, encrypted)
                 notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
             }
         }
         lock.setPassword(newPassword, hint)
+    }
+
+    private suspend fun encryptAttachments(noteId: String, password: String, params: LockedContent) {
+        for (attachment in attachmentDao.forNote(noteId)) {
+            if (attachment.encrypted) continue
+            val file = attachments.file(attachment.id)
+            if (!file.exists()) continue
+            attachments.replaceBytes(attachment.id, lock.crypto.encryptBytes(file.readBytes(), password, params))
+            attachmentDao.upsert(attachment.copy(encrypted = true, revision = attachment.revision + 1))
+        }
+    }
+
+    private suspend fun decryptAttachments(noteId: String, password: String, params: LockedContent) {
+        for (attachment in attachmentDao.forNote(noteId)) {
+            if (!attachment.encrypted) continue
+            val file = attachments.file(attachment.id)
+            if (!file.exists()) continue
+            attachments.replaceBytes(attachment.id, lock.crypto.decryptBytes(file.readBytes(), password, params))
+            attachmentDao.upsert(attachment.copy(encrypted = false, revision = attachment.revision + 1))
+        }
+    }
+
+    /** Called after an attachment was added to a note, so it is encrypted if the note is locked. */
+    suspend fun onAttachmentAdded(noteId: String) = db.withTransaction {
+        val note = notes.get(noteId) ?: return@withTransaction
+        val params = note.lockedContent() ?: return@withTransaction
+        val password = lock.sessionPassword ?: throw NoteLockedException()
+        encryptAttachments(noteId, password, params)
+    }
+
+    /** Readable bytes of an attachment, decrypting it when it belongs to a locked note. */
+    suspend fun attachmentBytes(id: String): ByteArray? {
+        val attachment = attachmentDao.get(id) ?: return null
+        val file = attachments.file(id)
+        if (!file.exists()) return null
+        if (!attachment.encrypted) return file.readBytes()
+        val params = notes.get(attachment.noteId)?.lockedContent() ?: return null
+        val password = lock.sessionPassword ?: throw NoteLockedException()
+        return lock.crypto.decryptBytes(file.readBytes(), password, params)
     }
 
     // endregion

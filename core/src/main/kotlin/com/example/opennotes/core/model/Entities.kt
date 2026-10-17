@@ -60,4 +60,6 @@ data class Attachment(
     val height: Int? = null,
     val createdAt: Long,
     val deletedAt: Long? = null,
+    /** The bytes are encrypted with the key of the (locked) note, see docs/FORMAT.md. */
+    val encrypted: Boolean = false,
 )

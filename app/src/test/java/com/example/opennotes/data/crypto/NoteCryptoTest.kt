@@ -31,4 +31,14 @@ class NoteCryptoTest {
         assertNotEquals(first.nonce, second.nonce)
         assertEquals(doc, crypto.decrypt(second, "pw"))
     }
+
+    @Test
+    fun attachmentBytesRoundTrip() {
+        val locked = crypto.encrypt(doc, "pw")
+        val data = ByteArray(1000) { it.toByte() }
+        val encrypted = crypto.encryptBytes(data, "pw", locked)
+        assertEquals(1000 + 12 + 16, encrypted.size)
+        kotlin.test.assertContentEquals(data, crypto.decryptBytes(encrypted, "pw", locked))
+        assertFailsWith<WrongPasswordException> { NoteCrypto(1_000).decryptBytes(encrypted, "nope", locked) }
+    }
 }
