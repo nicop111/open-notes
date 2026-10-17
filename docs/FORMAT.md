@@ -130,11 +130,35 @@ These are the units of storage, backup and (later) sync.
 
 ```json
 { "id": "…", "folderId": null, "document": NoteDocument, "pinned": false,
-  "createdAt": 0, "updatedAt": 0, "trashedAt": null, "deletedAt": null, "revision": 3 }
+  "createdAt": 0, "updatedAt": 0, "trashedAt": null, "locked": null, "deletedAt": null, "revision": 3 }
 ```
 
 - `trashedAt` set → the note is in *Recently Deleted* (recoverable; purged after 30 days).
 - `deletedAt` set → tombstone; `document` is empty.
+- `locked` set → locked note; `document` is empty and the content is in `locked` (see below).
+
+### Locked notes
+
+```json
+"locked": {
+  "version": 1,
+  "kdf": "pbkdf2-sha256", "iterations": 210000, "salt": "<base64, 16 bytes>",
+  "cipher": "aes-256-gcm", "nonce": "<base64, 12 bytes>",
+  "ciphertext": "<base64, ciphertext || 16 byte GCM tag>",
+  "title": "Trip"
+}
+```
+
+1. `key = PBKDF2-HMAC-SHA256(password UTF-8, salt, iterations, 32 bytes)`
+2. `plaintext = UTF-8 JSON of the NoteDocument`
+3. `ciphertext = AES-256-GCM(key, nonce, plaintext)` without additional authenticated data;
+   the 128-bit tag is appended (Java/WebCrypto convention).
+
+A note keeps its salt while locked; every save uses a fresh random nonce. All locked notes use one
+"notes password" (like Apple Notes), but each note carries its own parameters, so a client only
+needs the password to open any locked note. `title` is stored in clear so locked notes can be
+listed; nothing else (preview, tags, search text, attachment thumbnails) is derived from locked
+content. Attachments referenced by a locked note are currently not encrypted.
 
 ### Attachment
 

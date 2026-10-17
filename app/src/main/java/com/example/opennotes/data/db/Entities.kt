@@ -52,6 +52,8 @@ data class NoteEntity(
     val deletedAt: Long?,
     val revision: Long,
     val syncedRevision: Long = 0,
+    /** [com.example.opennotes.core.model.LockedContent] as JSON for locked notes; [content] is then empty. */
+    @ColumnInfo(defaultValue = "NULL") val locked: String? = null,
 )
 
 @Fts4(contentEntity = NoteEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
@@ -109,6 +111,7 @@ data class NoteSummary(
     val createdAt: Long,
     val updatedAt: Long,
     val trashedAt: Long?,
+    val isLocked: Boolean = false,
 )
 
 /** A search hit; [snippet] marks matches with ⟦ and ⟧. */

@@ -27,6 +27,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material3.FilledTonalButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.opennotes.ui.common.PasswordDialog
+import com.example.opennotes.ui.common.SetPasswordDialog
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -111,6 +118,22 @@ fun NoteEditorScreen(
     var showDrawing by remember { mutableStateOf(false) }
     var viewingImage by remember { mutableStateOf<String?>(null) }
     var findOpen by remember { mutableStateOf(false) }
+    var lockStep by remember { mutableStateOf<LockStep?>(null) }
+    val hasPassword by vm.hasPassword.collectAsStateWithLifecycle(false)
+    val passwordHint by vm.passwordHint.collectAsStateWithLifecycle(null)
+    val sessionUnlocked by vm.sessionUnlocked.collectAsStateWithLifecycle()
+    val isLocked = note?.locked != null
+
+    fun startLocking() {
+        lockStep = when {
+            !hasPassword -> LockStep.SetPassword
+            !sessionUnlocked -> LockStep.EnterPasswordToLock
+            else -> {
+                vm.lockNote()
+                null
+            }
+        }
+    }
 
     val close = {
         vm.onClose()
@@ -157,13 +180,18 @@ fun NoteEditorScreen(
                     IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
-                    IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
+                    if (isLocked && state != null) {
+                        IconButton(onClick = { vm.lockNow() }) { Icon(Icons.Outlined.LockOpen, "Lock now") }
                     }
-                    IconButton(onClick = { state?.redo() }, enabled = state?.canRedo == true) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, "Redo")
+                    if (state != null) {
+                        IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
+                        }
+                        IconButton(onClick = { state?.redo() }, enabled = state?.canRedo == true) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, "Redo")
+                        }
+                        IconButton(onClick = { share(markdown = false) }) { Icon(Icons.Outlined.Share, "Share") }
                     }
-                    IconButton(onClick = { share(markdown = false) }) { Icon(Icons.Outlined.Share, "Share") }
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -178,17 +206,27 @@ fun NoteEditorScreen(
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                                 onClick = { menuOpen = false; showMove = true },
                             )
-                            DropdownMenuItem(
+                            if (state != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isLocked) "Remove lock" else "Lock note") },
+                                    leadingIcon = { Icon(if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        if (isLocked) vm.removeLock() else startLocking()
+                                    },
+                                )
+                            }
+                            if (state != null) DropdownMenuItem(
                                 text = { Text("Find in note") },
                                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                                 onClick = { menuOpen = false; findOpen = true },
                             )
-                            DropdownMenuItem(
+                            if (!isLocked) DropdownMenuItem(
                                 text = { Text("Duplicate") },
                                 leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                                 onClick = { menuOpen = false; vm.duplicate(onOpenNote) },
                             )
-                            DropdownMenuItem(
+                            if (state != null) DropdownMenuItem(
                                 text = { Text("Share as Markdown") },
                                 leadingIcon = { Icon(Icons.Outlined.Share, null) },
                                 onClick = { menuOpen = false; share(markdown = true) },
@@ -242,6 +280,14 @@ fun NoteEditorScreen(
             }
         },
     ) { padding ->
+        if (vm.needsUnlock) {
+            LockedNoteView(
+                title = note?.title.orEmpty(),
+                onView = { lockStep = LockStep.EnterPasswordToView },
+                modifier = Modifier.padding(padding),
+            )
+            return@Scaffold
+        }
         if (state == null) return@Scaffold
         Column(
             Modifier
@@ -323,6 +369,27 @@ fun NoteEditorScreen(
             onDismiss = { state.noteLinkRequest = null },
         )
     }
+    when (lockStep) {
+        LockStep.SetPassword -> SetPasswordDialog(
+            onDismiss = { lockStep = null },
+            onConfirm = { password, hint ->
+                lockStep = null
+                scope.launch { vm.setPasswordAndLock(password, hint) }
+            },
+        )
+        LockStep.EnterPasswordToLock -> PasswordDialog(hint = passwordHint, onDismiss = { lockStep = null }) { password ->
+            vm.unlock(password).also { ok ->
+                if (ok) {
+                    lockStep = null
+                    vm.lockNote()
+                }
+            }
+        }
+        LockStep.EnterPasswordToView -> PasswordDialog(hint = passwordHint, onDismiss = { lockStep = null }) { password ->
+            vm.unlock(password).also { ok -> if (ok) lockStep = null }
+        }
+        null -> {}
+    }
     if (showDrawing) {
         DrawingDialog(
             onDismiss = { showDrawing = false },
@@ -384,6 +451,30 @@ private fun FindBar(state: EditorState, onClose: () -> Unit) {
             }
         },
     )
+}
+
+private enum class LockStep { SetPassword, EnterPasswordToLock, EnterPasswordToView }
+
+@Composable
+private fun LockedNoteView(title: String, onView: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+        Text(
+            "This note is locked.",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        if (title.isNotBlank()) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        FilledTonalButton(onClick = onView, modifier = Modifier.padding(top = 24.dp)) { Text("View Note") }
+    }
 }
 
 @Composable

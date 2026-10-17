@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Restore
@@ -335,13 +336,23 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
         ) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        note.title.ifBlank { "New Note" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (note.isLocked) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = "Locked",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(end = 6.dp).size(18.dp),
+                            )
+                        }
+                        Text(
+                            note.title.ifBlank { "New Note" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Row {
                         Text(
                             formatListDate(note.trashedAt ?: note.updatedAt),
@@ -377,6 +388,7 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
 }
 
 private fun subtitle(note: NoteSummary): String = when {
+    note.isLocked -> "Locked"
     note.preview.isNotBlank() -> note.preview
     note.checklistTotal > 0 -> "${note.checklistDone}/${note.checklistTotal} done"
     note.firstAttachmentId != null -> "Attachment"

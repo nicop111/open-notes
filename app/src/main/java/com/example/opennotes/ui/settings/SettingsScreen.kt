@@ -43,6 +43,8 @@ import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.data.settings.Settings
 import com.example.opennotes.data.settings.ThemeMode
+import com.example.opennotes.ui.common.PasswordDialog
+import com.example.opennotes.ui.common.SetPasswordDialog
 import com.example.opennotes.ui.folders.GroupedCard
 import com.example.opennotes.ui.folders.SectionHeader
 import kotlinx.coroutines.launch
@@ -58,6 +60,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
+
+    val hasLockPassword by app.container.lock.hasPassword.collectAsStateWithLifecycle(false)
+    val lockHint by app.container.lock.hint.collectAsStateWithLifecycle(null)
+    val unlocked by app.container.lock.isUnlocked.collectAsStateWithLifecycle()
+    var lockDialog by remember { mutableStateOf<LockDialog?>(null) }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
@@ -132,6 +139,20 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
+            SectionHeader("Locked notes")
+            GroupedCard {
+                if (!hasLockPassword) {
+                    ActionRow("Set notes password", "Used to lock notes. Locked notes are encrypted on this device and in backups.") {
+                        lockDialog = LockDialog.Set
+                    }
+                } else {
+                    ActionRow("Change password", "Re-encrypts all locked notes with a new password") {
+                        lockDialog = if (unlocked) LockDialog.Change else LockDialog.UnlockThenChange
+                    }
+                    if (unlocked) ActionRow("Lock now", "Lock all locked notes again") { app.container.lock.lockNow() }
+                }
+            }
+
             SectionHeader("Backup")
             GroupedCard {
                 ActionRow("Export all notes", "Save folders, notes and attachments to a .zip file") {
@@ -154,7 +175,27 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
         }
     }
+    when (lockDialog) {
+        LockDialog.Set -> SetPasswordDialog(onDismiss = { lockDialog = null }) { password, hint ->
+            lockDialog = null
+            scope.launch { app.container.lock.setPassword(password, hint) }
+        }
+        LockDialog.UnlockThenChange -> PasswordDialog(title = "Enter current password", hint = lockHint, onDismiss = { lockDialog = null }) {
+            app.container.lock.unlock(it).also { ok -> if (ok) lockDialog = LockDialog.Change }
+        }
+        LockDialog.Change -> SetPasswordDialog(title = "New notes password", onDismiss = { lockDialog = null }) { password, hint ->
+            lockDialog = null
+            scope.launch {
+                runCatching { app.container.notes.changeLockPassword(password, hint) }
+                    .onSuccess { toast("Password changed") }
+                    .onFailure { toast("Could not change password: ${it.message}") }
+            }
+        }
+        null -> {}
+    }
 }
+
+private enum class LockDialog { Set, UnlockThenChange, Change }
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {

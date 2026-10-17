@@ -12,6 +12,7 @@ import com.example.opennotes.core.export.MarkdownExporter
 import com.example.opennotes.core.model.NoteCodec
 import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.data.db.NoteEntity
+import com.example.opennotes.data.repo.NoteLockedException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
@@ -38,25 +39,83 @@ class NoteEditorViewModel(
         override fun file(id: String): File = attachmentStore.file(id)
     }
 
+    private val lock = app.container.lock
+
+    /** The note is locked and the session is not unlocked: show the lock screen instead of the editor. */
+    var needsUnlock by mutableStateOf(false)
+        private set
+
+    private var sortChecked = false
+
     init {
         viewModelScope.launch {
             val entity = repo.getNote(noteId) ?: return@launch
             note = entity
-            val settings = app.container.settings
-            var sortChecked = false
-            launch { settings.settings.collect { sortChecked = it.sortCheckedItems } }
-            val state = EditorState(NoteCodec.decode(entity.content), sortCheckedItems = { sortChecked })
-            editor = state
-            observe(state)
+            launch { app.container.settings.settings.collect { sortChecked = it.sortCheckedItems } }
             launch { repo.observeNote(noteId).collect { if (it != null) note = it } }
+            // (Re)load whenever the lock session changes.
+            launch {
+                lock.isUnlocked.collect { unlocked ->
+                    val current = repo.getNote(noteId) ?: return@collect
+                    if (current.locked == null) {
+                        if (editor == null) load()
+                    } else if (unlocked) {
+                        if (editor == null) load()
+                    } else {
+                        editor = null
+                        needsUnlock = true
+                    }
+                }
+            }
         }
+    }
+
+    private suspend fun load() {
+        val document = try {
+            repo.getDocument(noteId) ?: return
+        } catch (_: NoteLockedException) {
+            needsUnlock = true
+            return
+        }
+        needsUnlock = false
+        val state = EditorState(document, sortCheckedItems = { sortChecked })
+        editor = state
+        observe(state)
+    }
+
+    suspend fun unlock(password: String): Boolean = lock.unlock(password)
+
+    val hasPassword = lock.hasPassword
+    val passwordHint = lock.hint
+    val sessionUnlocked = lock.isUnlocked
+
+    /** Locks this note (the session must be unlocked). */
+    fun lockNote() = viewModelScope.launch {
+        save()
+        repo.lockNote(noteId)
+    }
+
+    fun removeLock() = viewModelScope.launch {
+        save()
+        repo.removeLock(noteId)
+    }
+
+    suspend fun setPasswordAndLock(password: String, hint: String?) {
+        lock.setPassword(password, hint)
+        lockNote()
+    }
+
+    /** Saves and locks all locked notes again. */
+    fun lockNow() = viewModelScope.launch {
+        save()
+        lock.lockNow()
     }
 
     @OptIn(FlowPreview::class)
     private fun observe(state: EditorState) {
         val changes = snapshotFlow { state.contentVersion }.drop(1)
         viewModelScope.launch {
-            changes.debounce(400).collect { save() }
+            changes.debounce(400).collect { if (editor === state) save() }
         }
         viewModelScope.launch {
             changes.debounce(800).collect { state.recordHistory() }
@@ -65,7 +124,11 @@ class NoteEditorViewModel(
 
     suspend fun save() {
         val state = editor ?: return
-        repo.saveDocument(noteId, state.toDocument())
+        try {
+            repo.saveDocument(noteId, state.toDocument())
+        } catch (_: NoteLockedException) {
+            // The session was locked meanwhile; the last autosave already persisted the content.
+        }
     }
 
     fun setPinned(pinned: Boolean) = viewModelScope.launch { repo.setPinned(noteId, pinned) }
@@ -108,7 +171,7 @@ class NoteEditorViewModel(
         val state = editor ?: return
         val document = state.toDocument()
         app.appScope.launch {
-            repo.saveDocument(noteId, document)
+            runCatching { repo.saveDocument(noteId, document) }
             repo.discardIfEmpty(noteId)
         }
     }

@@ -2,6 +2,7 @@ package com.example.opennotes.data.repo
 
 import com.example.opennotes.core.model.Attachment
 import com.example.opennotes.core.model.Folder
+import com.example.opennotes.core.model.LockedContent
 import com.example.opennotes.core.model.Note
 import com.example.opennotes.core.model.NoteCodec
 import com.example.opennotes.core.model.NoteDocument
@@ -18,10 +19,13 @@ fun FolderEntity.toModel() = Folder(id, name, parentId, sortOrder, createdAt, up
 fun Folder.toEntity(syncedRevision: Long = 0) =
     FolderEntity(id, name, parentId, sortOrder, createdAt, updatedAt, deletedAt, revision, syncedRevision)
 
+fun NoteEntity.lockedContent(): LockedContent? = locked?.let { NoteJson.decodeFromString(LockedContent.serializer(), it) }
+
 fun NoteEntity.toModel() = Note(
     id = id,
     folderId = folderId,
-    document = if (deletedAt != null) NoteDocument() else NoteCodec.decode(content),
+    document = if (deletedAt != null || locked != null) NoteDocument() else NoteCodec.decode(content),
+    locked = lockedContent(),
     pinned = pinned,
     createdAt = createdAt,
     updatedAt = updatedAt,

@@ -35,10 +35,12 @@ data class Note(
     val updatedAt: Long,
     /** Set while the note is in "Recently Deleted". */
     val trashedAt: Long? = null,
+    /** Set for locked notes; [document] is then empty and the content lives here encrypted. */
+    val locked: LockedContent? = null,
     val deletedAt: Long? = null,
     val revision: Long = 0,
 ) {
-    val title: String get() = document.title
+    val title: String get() = locked?.title ?: document.title
 
     /** Last-writer-wins merge rule used for imports (and, initially, for sync). */
     fun isNewerThan(other: Note): Boolean =

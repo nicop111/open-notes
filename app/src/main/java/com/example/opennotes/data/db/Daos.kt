@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 
 private const val SUMMARY_COLUMNS =
     "n.id, n.folderId, n.title, n.preview, n.firstAttachmentId, n.checklistDone, n.checklistTotal, " +
-        "n.pinned, n.createdAt, n.updatedAt, n.trashedAt"
+        "n.pinned, n.createdAt, n.updatedAt, n.trashedAt, (n.locked IS NOT NULL) AS isLocked"
 
 @Dao
 interface FolderDao {
@@ -84,6 +84,9 @@ interface NoteDao {
 
     @Query("SELECT COUNT(*) FROM notes WHERE trashedAt IS NOT NULL AND deletedAt IS NULL")
     fun observeTrashCount(): Flow<Int>
+
+    @Query("SELECT * FROM notes WHERE locked IS NOT NULL AND deletedAt IS NULL")
+    suspend fun lockedNotes(): List<NoteEntity>
 
     @Query("SELECT id FROM notes WHERE folderId = :folderId AND deletedAt IS NULL")
     suspend fun idsInFolder(folderId: String): List<String>

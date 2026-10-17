@@ -3,7 +3,10 @@ package com.example.opennotes.data.repo
 import androidx.room.withTransaction
 import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.DividerBlock
+import com.example.opennotes.core.model.LockedContent
 import com.example.opennotes.core.model.NoteCodec
+import com.example.opennotes.core.model.NoteJson
+import com.example.opennotes.data.crypto.LockManager
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.TableBlock
 import com.example.opennotes.core.model.TextBlock
@@ -40,9 +43,12 @@ sealed interface NoteFilter {
  * that derived columns, revisions and timestamps stay consistent – which is what a sync engine
  * will rely on later.
  */
+class NoteLockedException : Exception("The note is locked")
+
 class NotesRepository(
     private val db: AppDatabase,
     private val attachments: AttachmentStore,
+    private val lock: LockManager,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val folders = db.folderDao()
@@ -208,7 +214,14 @@ class NotesRepository(
 
     suspend fun getNote(id: String): NoteEntity? = notes.get(id)
 
-    suspend fun getDocument(id: String): NoteDocument? = notes.get(id)?.let { NoteCodec.decode(it.content) }
+    /** The note's document, decrypted if it is locked. Throws [NoteLockedException] if locked and no session is open. */
+    suspend fun getDocument(id: String): NoteDocument? = notes.get(id)?.let { documentOf(it) }
+
+    private fun documentOf(entity: NoteEntity): NoteDocument {
+        val locked = entity.lockedContent() ?: return NoteCodec.decode(entity.content)
+        val password = lock.sessionPassword ?: throw NoteLockedException()
+        return lock.crypto.decrypt(locked, password)
+    }
 
     suspend fun createNote(folderId: String?, document: NoteDocument = NoteDocument.new()): String {
         val now = clock()
@@ -223,11 +236,54 @@ class NotesRepository(
     /** Saves new content. Does nothing if the content did not change. */
     suspend fun saveDocument(id: String, document: NoteDocument) = db.withTransaction {
         val existing = notes.get(id) ?: return@withTransaction
+        val locked = existing.lockedContent()
+        if (locked != null) {
+            val password = lock.sessionPassword ?: throw NoteLockedException()
+            if (lock.crypto.decrypt(locked, password) == document) return@withTransaction
+            val encrypted = lock.crypto.encrypt(document, password, reuseSaltFrom = locked)
+            notes.upsert(deriveLocked(existing, encrypted).copy(updatedAt = clock(), revision = existing.revision + 1))
+            return@withTransaction
+        }
         val updated = derive(existing, document)
         if (updated.content == existing.content) return@withTransaction
         notes.upsert(updated.copy(updatedAt = clock(), revision = existing.revision + 1))
         tags.replace(id, document.tags())
     }
+
+    // region Locked notes
+
+    /** Encrypts the note with the session password. */
+    suspend fun lockNote(id: String) = db.withTransaction {
+        val note = notes.get(id) ?: return@withTransaction
+        if (note.locked != null) return@withTransaction
+        val password = lock.sessionPassword ?: throw NoteLockedException()
+        val encrypted = lock.crypto.encrypt(NoteCodec.decode(note.content), password)
+        notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
+        tags.clear(id)
+    }
+
+    /** Stores the note unencrypted again. */
+    suspend fun removeLock(id: String) = db.withTransaction {
+        val note = notes.get(id) ?: return@withTransaction
+        val document = documentOf(note)
+        notes.upsert(derive(note.copy(locked = null), document).copy(revision = note.revision + 1))
+        tags.replace(id, document.tags())
+    }
+
+    /** Re-encrypts all locked notes with a new password. Requires an unlocked session. */
+    suspend fun changeLockPassword(newPassword: String, hint: String?) {
+        val oldPassword = lock.sessionPassword ?: throw NoteLockedException()
+        db.withTransaction {
+            for (note in notes.lockedNotes()) {
+                val document = lock.crypto.decrypt(note.lockedContent()!!, oldPassword)
+                val encrypted = lock.crypto.encrypt(document, newPassword)
+                notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
+            }
+        }
+        lock.setPassword(newPassword, hint)
+    }
+
+    // endregion
 
     suspend fun setPinned(id: String, pinned: Boolean) = update(id, touch = false) { it.copy(pinned = pinned) }
 
@@ -250,6 +306,7 @@ class NotesRepository(
     }
 
     suspend fun duplicate(id: String): String? {
+        if (notes.get(id)?.locked != null) return null
         val doc = getDocument(id) ?: return null
         val folderId = notes.get(id)?.folderId
         // Fresh block ids so the copy is independent for future merging.
@@ -277,7 +334,7 @@ class NotesRepository(
             notes.hardDelete(id)
         } else {
             notes.upsert(
-                derive(note, NoteDocument()).copy(deletedAt = now, updatedAt = now, revision = note.revision + 1),
+                derive(note.copy(locked = null), NoteDocument()).copy(deletedAt = now, updatedAt = now, revision = note.revision + 1),
             )
         }
         tags.clear(id)
@@ -288,7 +345,8 @@ class NotesRepository(
     suspend fun importNote(note: com.example.opennotes.core.model.Note) = db.withTransaction {
         val existing = notes.get(note.id)
         val base = blankEntity(note.id, note.folderId, note.createdAt)
-        val entity = derive(base, note.document).copy(
+        val derived = note.locked?.let { deriveLocked(base, it) } ?: derive(base, note.document)
+        val entity = derived.copy(
             pinned = note.pinned,
             updatedAt = note.updatedAt,
             trashedAt = note.trashedAt,
@@ -297,12 +355,14 @@ class NotesRepository(
             syncedRevision = existing?.syncedRevision ?: 0,
         )
         notes.upsert(entity)
-        if (note.deletedAt == null) tags.replace(note.id, note.document.tags()) else tags.clear(note.id)
+        if (note.deletedAt == null && note.locked == null) tags.replace(note.id, note.document.tags()) else tags.clear(note.id)
     }
 
     /** Removes a note that was created but never written to. */
     suspend fun discardIfEmpty(id: String): Boolean {
-        val doc = getDocument(id) ?: return false
+        val entity = notes.get(id) ?: return false
+        if (entity.locked != null) return false
+        val doc = NoteCodec.decode(entity.content)
         if (!doc.isEmpty()) return false
         deletePermanently(id)
         return true
@@ -349,6 +409,18 @@ class NotesRepository(
                 checklistTotal = total,
             )
         }
+
+        /** Locked notes only expose their title; nothing else is derived from the hidden content. */
+        internal fun deriveLocked(entity: NoteEntity, locked: LockedContent) = entity.copy(
+            content = NoteCodec.encode(NoteDocument()),
+            title = locked.title,
+            preview = "",
+            plainText = "",
+            firstAttachmentId = null,
+            checklistDone = 0,
+            checklistTotal = 0,
+            locked = NoteJson.encodeToString(LockedContent.serializer(), locked),
+        )
 
         /** Turns user input into an FTS prefix query: every word must match the start of a word. */
         internal fun ftsQuery(query: String): String? {

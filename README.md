@@ -22,6 +22,10 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation
 - **Tags**: write `#tag` anywhere in a note and browse notes by tag
+- **Locked notes**: encrypt individual notes with a notes password (AES-256-GCM, PBKDF2); they
+  re-lock after 5 minutes in the background or on demand
+- **Smart folders** (saved filters by tags, dates, checklists, attachments, pinned, folders)
+- **Links between notes** (type `>>`) and **collapsible sections** under headings
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
 - Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
   list and gallery layouts
