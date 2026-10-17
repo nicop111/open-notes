@@ -23,6 +23,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -95,6 +106,7 @@ fun NoteEditorScreen(
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDrawing by remember { mutableStateOf(false) }
     var viewingImage by remember { mutableStateOf<String?>(null) }
+    var findOpen by remember { mutableStateOf(false) }
 
     val close = {
         vm.onClose()
@@ -127,6 +139,13 @@ fun NoteEditorScreen(
 
     Scaffold(
         topBar = {
+            if (findOpen && state != null) {
+                FindBar(state, onClose = {
+                    findOpen = false
+                    state.findQuery = ""
+                })
+                return@Scaffold
+            }
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 title = {},
@@ -154,6 +173,11 @@ fun NoteEditorScreen(
                                 text = { Text("Move to folder") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                                 onClick = { menuOpen = false; showMove = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Find in note") },
+                                leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                                onClick = { menuOpen = false; findOpen = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("Duplicate") },
@@ -284,6 +308,55 @@ fun NoteEditorScreen(
     viewingImage?.let { id ->
         ImageViewerDialog(file = vm.attachments.file(id), onDismiss = { viewingImage = null })
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FindBar(state: EditorState, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val matches = state.findMatches
+    TopAppBar(
+        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close find") } },
+        title = {
+            BasicTextField(
+                value = state.findQuery,
+                onValueChange = {
+                    state.findQuery = it
+                    state.findIndex = 0
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { state.findStep(0) }),
+                decorationBox = { inner ->
+                    if (state.findQuery.isEmpty()) {
+                        Text("Find in note", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    inner()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus),
+            )
+        },
+        actions = {
+            if (state.findQuery.isNotEmpty()) {
+                Text(
+                    if (matches.isEmpty()) "0/0" else "${state.findIndex.mod(matches.size) + 1}/${matches.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = { state.findStep(-1) }, enabled = matches.isNotEmpty()) {
+                Icon(Icons.Filled.KeyboardArrowUp, "Previous match")
+            }
+            IconButton(onClick = { state.findStep(1) }, enabled = matches.isNotEmpty()) {
+                Icon(Icons.Filled.KeyboardArrowDown, "Next match")
+            }
+        },
+    )
 }
 
 @Composable

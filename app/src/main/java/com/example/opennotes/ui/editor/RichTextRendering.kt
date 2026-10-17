@@ -80,22 +80,32 @@ class RichTextTransformation(
     private val rich: RichText,
     private val colors: MarkColors,
     private val sentinel: Boolean,
+    /** Find-in-note matches as `[start, end)` ranges; [current] is emphasized. */
+    private val matches: List<IntRange> = emptyList(),
+    private val current: IntRange? = null,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val offset = if (sentinel) 1 else 0
         // The IME may briefly hold text that differs from our model; render it unstyled then.
-        val styled = if (text.text.length == rich.length + offset) {
-            rich.toAnnotatedString(colors, offset, if (sentinel) SENTINEL.toString() else "")
-        } else {
-            text
+        if (text.text.length != rich.length + offset) return TransformedText(text, OffsetMapping.Identity)
+        var styled = rich.toAnnotatedString(colors, offset, if (sentinel) SENTINEL.toString() else "")
+        if (matches.isNotEmpty()) {
+            styled = buildAnnotatedString {
+                append(styled)
+                for (m in matches) {
+                    val background = if (m == current) colors.link.copy(alpha = 0.45f) else colors.search
+                    addStyle(SpanStyle(background = background), m.first + offset, m.last + 1 + offset)
+                }
+            }
         }
         return TransformedText(styled, OffsetMapping.Identity)
     }
 
     override fun equals(other: Any?): Boolean =
-        other is RichTextTransformation && other.rich == rich && other.colors == colors && other.sentinel == sentinel
+        other is RichTextTransformation && other.rich == rich && other.colors == colors &&
+            other.sentinel == sentinel && other.matches == matches && other.current == current
 
-    override fun hashCode(): Int = rich.hashCode() * 31 + sentinel.hashCode()
+    override fun hashCode(): Int = ((rich.hashCode() * 31 + sentinel.hashCode()) * 31 + matches.hashCode()) * 31 + current.hashCode()
 }
 
 fun Typography.forBlock(style: BlockStyle): TextStyle = when (style) {

@@ -453,6 +453,54 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     // endregion
 
+    // region Find in note
+
+    /** Text searched with "Find in note"; empty when the find bar is closed. */
+    var findQuery by mutableStateOf("")
+    var findIndex by mutableIntStateOf(0)
+
+    data class FindMatch(val field: RichFieldState, val range: IntRange)
+
+    /** All case-insensitive occurrences of [findQuery], in document order. */
+    val findMatches: List<FindMatch>
+        get() {
+            val query = findQuery
+            if (query.isBlank()) return emptyList()
+            val fields = blocks.flatMap { block ->
+                when (block) {
+                    is TextEditorBlock -> listOf(block.field)
+                    is TableEditorBlock -> block.rows.flatMap { it.cells }
+                    else -> emptyList()
+                }
+            }
+            return fields.flatMap { field ->
+                val text = field.rich.text
+                buildList {
+                    var i = text.indexOf(query, ignoreCase = true)
+                    while (i >= 0) {
+                        add(FindMatch(field, i until i + query.length))
+                        i = text.indexOf(query, i + query.length, ignoreCase = true)
+                    }
+                }
+            }
+        }
+
+    fun matchesIn(field: RichFieldState): List<IntRange> =
+        if (findQuery.isBlank()) emptyList() else findMatches.filter { it.field === field }.map { it.range }
+
+    val currentMatch: FindMatch?
+        get() = findMatches.let { if (it.isEmpty()) null else it[findIndex.mod(it.size)] }
+
+    fun findStep(delta: Int) {
+        val matches = findMatches
+        if (matches.isEmpty()) return
+        findIndex = (findIndex + delta).mod(matches.size)
+        val match = matches[findIndex]
+        requestFocus(match.field, TextRange(match.range.first, match.range.last + 1))
+    }
+
+    // endregion
+
     // region History
 
     private fun changed() {

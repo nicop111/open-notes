@@ -190,7 +190,11 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
             onValueChange = { state.onParagraphValueChange(block, it) },
             textStyle = baseStyle,
             cursorBrush = SolidColor(colors.primary),
-            visualTransformation = RichTextTransformation(field.rich, markColors, sentinel = true),
+            visualTransformation = RichTextTransformation(
+                field.rich, markColors, sentinel = true,
+                matches = state.matchesIn(field),
+                current = state.currentMatch?.takeIf { it.field === field }?.range,
+            ),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
                 .weight(1f)
@@ -316,7 +320,11 @@ private fun TableCell(
         onValueChange = { state.onCellValueChange(table, cell, it) },
         textStyle = style,
         cursorBrush = SolidColor(colors.primary),
-        visualTransformation = RichTextTransformation(cell.rich, markColors, sentinel = false),
+        visualTransformation = RichTextTransformation(
+            cell.rich, markColors, sentinel = false,
+            matches = state.matchesIn(cell),
+            current = state.currentMatch?.takeIf { it.field === cell }?.range,
+        ),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier
             .width(140.dp)
