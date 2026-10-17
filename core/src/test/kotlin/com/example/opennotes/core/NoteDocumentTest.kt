@@ -111,4 +111,17 @@ class NoteDocumentTest {
             md,
         )
     }
+
+    @Test
+    fun collapsedSections() {
+        val blocks = listOf(
+            TextBlock(style = BlockStyle.Heading, collapsed = true),
+            TextBlock(),
+            TextBlock(style = BlockStyle.Subheading),
+            TextBlock(),
+            TextBlock(style = BlockStyle.Heading),
+            TextBlock(),
+        )
+        assertEquals(listOf(false, true, true, true, false, false), com.example.opennotes.core.text.hiddenByCollapse(blocks).toList())
+    }
 }

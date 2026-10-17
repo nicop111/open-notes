@@ -44,7 +44,8 @@ Every block is an object with a `"type"` discriminator and an `"id"`.
   "style": "body",
   "content": RichText,
   "indent": 0,
-  "checked": false
+  "checked": false,
+  "collapsed": false
 }
 ```
 
@@ -53,6 +54,7 @@ Every block is an object with a `"type"` discriminator and an `"id"`.
 | `style` | `title`, `heading`, `subheading`, `body`, `monospaced`, `bullet`, `dashed`, `numbered`, `checklist`, `quote`. Unknown styles must be rendered as `body`. |
 | `indent` | Nesting level `0..6` for lists and quotes. |
 | `checked` | Only meaningful for `checklist`. |
+| `collapsed` | Only meaningful for `heading` and `subheading`: the section below is collapsed. A section ends at the next heading of the same or higher level (`title` > `heading` > `subheading`). |
 
 A paragraph never contains a line break (`\n`); each line is its own block.
 Numbering of `numbered` items is derived: consecutive numbered items at the same indent

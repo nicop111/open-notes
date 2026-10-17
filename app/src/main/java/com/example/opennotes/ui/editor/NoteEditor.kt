@@ -28,7 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.text.hiddenByCollapse
 import com.example.opennotes.core.text.listNumbers
 import com.example.opennotes.core.text.numberLabel
 import com.example.opennotes.data.db.AttachmentEntity
@@ -93,10 +96,13 @@ fun NoteEditor(
     header: @Composable () -> Unit = {},
 ) {
     val blocks = state.blocks
-    val numbers = listNumbers(blocks.map { it.toBlock() })
+    val documentBlocks = blocks.map { it.toBlock() }
+    val numbers = listNumbers(documentBlocks)
+    val hidden = hiddenByCollapse(documentBlocks)
     Column(modifier) {
         header()
         blocks.forEachIndexed { index, block ->
+            if (hidden.getOrElse(index) { false }) return@forEachIndexed
             key(block.id) {
                 when (block) {
                     is TextEditorBlock -> ParagraphField(
@@ -167,6 +173,24 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
             ),
         verticalAlignment = Alignment.Top,
     ) {
+        if (block.style.headingLevel != null && block.style != BlockStyle.Title) {
+            val lineHeight = with(LocalDensity.current) { baseStyle.lineHeight.toDp() }
+            Box(
+                Modifier
+                    .padding(end = 4.dp)
+                    .height(lineHeight)
+                    .clip(CircleShape)
+                    .clickable { state.toggleCollapsed(block) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (block.collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (block.collapsed) "Expand section" else "Collapse section",
+                    tint = if (block.collapsed) colors.primary else colors.outlineVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         when (block.style) {
             BlockStyle.BulletList -> ListMarker(if (block.indent % 2 == 0) "•" else "◦", baseStyle)
             BlockStyle.DashedList -> ListMarker("–", baseStyle)

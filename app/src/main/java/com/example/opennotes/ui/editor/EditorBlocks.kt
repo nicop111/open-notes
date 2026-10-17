@@ -23,7 +23,7 @@ sealed class EditorBlock {
 
     companion object {
         fun from(block: Block): EditorBlock = when (block) {
-            is TextBlock -> TextEditorBlock(block.id, block.style, block.indent, block.checked, RichFieldState(block.content))
+            is TextBlock -> TextEditorBlock(block.id, block.style, block.indent, block.checked, RichFieldState(block.content), block.collapsed)
             is TableBlock -> TableEditorBlock(
                 block.id,
                 block.rows.map { row -> TableRowState(row.id, row.cells.map(::RichFieldState)) },
@@ -42,13 +42,15 @@ class TextEditorBlock(
     indent: Int = 0,
     checked: Boolean = false,
     val field: RichFieldState = RichFieldState(RichText.Empty),
+    collapsed: Boolean = false,
 ) : EditorBlock() {
     var style by mutableStateOf(style)
+    var collapsed by mutableStateOf(collapsed)
     var indent by mutableStateOf(indent)
     var checked by mutableStateOf(checked)
 
     override fun toBlock(): Block =
-        TextBlock(id, style, field.rich, indent, checked && style == BlockStyle.Checklist)
+        TextBlock(id, style, field.rich, indent, checked && style == BlockStyle.Checklist, collapsed && style.headingLevel != null)
 }
 
 class TableRowState(val id: String = newId(), cells: List<RichFieldState>) {

@@ -78,3 +78,19 @@ private fun roman(n: Int): String {
     }
     return sb.toString()
 }
+
+/**
+ * Which blocks are hidden because they belong to a collapsed heading's section.
+ * A section ends at the next heading of the same or a higher level.
+ */
+fun hiddenByCollapse(blocks: List<Block>): BooleanArray {
+    val hidden = BooleanArray(blocks.size)
+    var collapsedLevel: Int? = null
+    blocks.forEachIndexed { i, block ->
+        val level = (block as? TextBlock)?.style?.headingLevel
+        if (level != null && collapsedLevel != null && level <= collapsedLevel!!) collapsedLevel = null
+        hidden[i] = collapsedLevel != null
+        if (!hidden[i] && level != null && (block as TextBlock).collapsed) collapsedLevel = level
+    }
+    return hidden
+}

@@ -13,6 +13,7 @@ import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.RichText
 import com.example.opennotes.core.model.TextBlock
 import com.example.opennotes.core.text.MarkdownShortcuts
+import com.example.opennotes.core.text.hiddenByCollapse
 
 /** Invisible character kept at the start of every paragraph field to detect backspace at its start. */
 internal const val SENTINEL = '​'
@@ -218,7 +219,12 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
             block.style.continuesOnEnter -> block.style
             else -> BlockStyle.Body
         }
-        val index = blocks.indexOf(block)
+        var index = blocks.indexOf(block)
+        if (block.collapsed) {
+            // Insert after the collapsed section instead of inside it.
+            val hidden = hiddenByCollapse(blocks.map { it.toBlock() })
+            while (index + 1 < blocks.size && hidden[index + 1]) index++
+        }
         val created = pieces.drop(1).map { piece ->
             TextEditorBlock(style = nextStyle, indent = if (nextStyle == block.style) block.indent else 0, field = RichFieldState(piece))
         }
@@ -294,6 +300,13 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     fun clearFormatting() {
         val field = focusedField ?: return
         field.clearFormatting()
+        changed()
+    }
+
+    fun toggleCollapsed(block: TextEditorBlock) {
+        block.collapsed = !block.collapsed
+        // Don't leave the cursor inside a section that just disappeared.
+        if (block.collapsed) requestFocus(block.field)
         changed()
     }
 

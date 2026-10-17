@@ -20,6 +20,15 @@ enum class BlockStyle(val wireName: String) {
 
     val isList: Boolean get() = this == BulletList || this == DashedList || this == NumberedList || this == Checklist
 
+    /** Heading level for collapsible sections (0 = title), or null for non-headings. */
+    val headingLevel: Int?
+        get() = when (this) {
+            Title -> 0
+            Heading -> 1
+            Subheading -> 2
+            else -> null
+        }
+
     /** Styles that are kept when pressing enter, i.e. the new line continues the list. */
     val continuesOnEnter: Boolean get() = isList || this == Quote || this == Monospaced
 }
@@ -43,6 +52,8 @@ data class TextBlock(
     val indent: Int = 0,
     /** Only meaningful for [BlockStyle.Checklist]. */
     val checked: Boolean = false,
+    /** Only meaningful for headings: the section below the heading is collapsed. */
+    val collapsed: Boolean = false,
 ) : Block {
     companion object {
         const val MAX_INDENT = 6
