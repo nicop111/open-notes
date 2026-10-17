@@ -1,5 +1,7 @@
 package com.example.opennotes.core.model
 
+import kotlinx.serialization.Serializable
+
 /*
  * Platform independent entities. Every entity follows the same rules so that it can be
  * synced later without schema changes:
@@ -11,6 +13,7 @@ package com.example.opennotes.core.model
  *    which records changed since the last sync.
  */
 
+@Serializable
 data class Folder(
     val id: String = newId(),
     val name: String,
@@ -22,6 +25,7 @@ data class Folder(
     val revision: Long = 0,
 )
 
+@Serializable
 data class Note(
     val id: String = newId(),
     val folderId: String?,
@@ -35,8 +39,13 @@ data class Note(
     val revision: Long = 0,
 ) {
     val title: String get() = document.title
+
+    /** Last-writer-wins merge rule used for imports (and, initially, for sync). */
+    fun isNewerThan(other: Note): Boolean =
+        updatedAt > other.updatedAt || (updatedAt == other.updatedAt && revision > other.revision)
 }
 
+@Serializable
 data class Attachment(
     val id: String = newId(),
     val noteId: String,

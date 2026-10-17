@@ -214,6 +214,22 @@ class NotesRepository(
         attachments.deleteForNote(id)
     }
 
+    /** Writes a note record as-is (used by backup import and, later, sync). */
+    suspend fun importNote(note: com.example.opennotes.core.model.Note) = db.withTransaction {
+        val existing = notes.get(note.id)
+        val base = blankEntity(note.id, note.folderId, note.createdAt)
+        val entity = derive(base, note.document).copy(
+            pinned = note.pinned,
+            updatedAt = note.updatedAt,
+            trashedAt = note.trashedAt,
+            deletedAt = note.deletedAt,
+            revision = maxOf(note.revision, (existing?.revision ?: 0) + 1),
+            syncedRevision = existing?.syncedRevision ?: 0,
+        )
+        notes.upsert(entity)
+        if (note.deletedAt == null) tags.replace(note.id, note.document.tags()) else tags.clear(note.id)
+    }
+
     /** Removes a note that was created but never written to. */
     suspend fun discardIfEmpty(id: String): Boolean {
         val doc = getDocument(id) ?: return false

@@ -1,6 +1,7 @@
 package com.example.opennotes
 
 import android.content.Context
+import com.example.opennotes.data.backup.BackupManager
 import com.example.opennotes.data.db.AppDatabase
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.repo.NotesRepository
@@ -12,4 +13,5 @@ class AppContainer(context: Context) {
     val attachments = AttachmentStore(context, database.attachmentDao())
     val notes = NotesRepository(database, attachments)
     val settings = SettingsRepository(context)
+    val backup = BackupManager(context, database, notes, attachments)
 }

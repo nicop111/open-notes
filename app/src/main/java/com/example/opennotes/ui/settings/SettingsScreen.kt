@@ -1,5 +1,8 @@
 package com.example.opennotes.ui.settings
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,15 +46,41 @@ import com.example.opennotes.data.settings.ThemeMode
 import com.example.opennotes.ui.folders.GroupedCard
 import com.example.opennotes.ui.folders.SectionHeader
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, extraContent: @Composable () -> Unit = {}) {
+fun SettingsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.container.settings
     val settings by repo.settings.collectAsStateWithLifecycle(Settings())
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val context = LocalContext.current
+    var busy by remember { mutableStateOf(false) }
+
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            runCatching { app.container.backup.export(uri) }
+                .onSuccess { toast("Exported $it notes") }
+                .onFailure { toast("Export failed: ${it.message}") }
+            busy = false
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            runCatching { app.container.backup.import(uri) }
+                .onSuccess { toast("Imported ${it.notesAdded} new and ${it.notesUpdated} updated notes") }
+                .onFailure { toast("Import failed: ${it.message}") }
+            busy = false
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -100,7 +132,15 @@ fun SettingsScreen(onBack: () -> Unit, extraContent: @Composable () -> Unit = {}
                 }
             }
 
-            extraContent()
+            SectionHeader("Backup")
+            GroupedCard {
+                ActionRow("Export all notes", "Save folders, notes and attachments to a .zip file") {
+                    if (!busy) exportLauncher.launch("open-notes-${LocalDate.now()}.zip")
+                }
+                ActionRow("Import backup", "Merge notes from an Open Notes backup; newer versions win") {
+                    if (!busy) importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                }
+            }
 
             SectionHeader("About")
             GroupedCard {
