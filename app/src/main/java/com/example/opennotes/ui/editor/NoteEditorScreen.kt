@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -149,6 +151,7 @@ fun NoteEditorScreen(
         onBack()
     }
     BackHandler(onBack = close)
+    BackHandler(enabled = state?.selectionMode == true) { state?.endSelection() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { app.appScope.launch { vm.save() } }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -224,6 +227,17 @@ fun NoteEditorScreen(
 
     Scaffold(
         topBar = {
+            if (state != null && state.selectionMode) {
+                SelectionBar(
+                    state = state,
+                    onCopy = {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Note", state.selectedPlainText()))
+                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                return@Scaffold
+            }
             if (findOpen && state != null) {
                 FindBar(state, onClose = {
                     findOpen = false
@@ -274,6 +288,17 @@ fun NoteEditorScreen(
                                     },
                                 )
                             }
+                            if (state != null) DropdownMenuItem(
+                                text = { Text("Select paragraphs") },
+                                leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    state.startSelection()
+                                    showFormatting = true
+                                },
+                            )
                             if (state != null) DropdownMenuItem(
                                 text = { Text("Find in note") },
                                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
@@ -508,6 +533,23 @@ private fun FindBar(state: EditorState, onClose: () -> Unit) {
             IconButton(onClick = { state.findStep(1) }, enabled = matches.isNotEmpty()) {
                 Icon(Icons.Filled.KeyboardArrowDown, "Next match")
             }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionBar(state: EditorState, onCopy: () -> Unit) {
+    TopAppBar(
+        navigationIcon = { IconButton(onClick = state::endSelection) { Icon(Icons.Filled.Close, "Done selecting") } },
+        title = {
+            val count = state.selectedIds.size
+            Text(if (count == 0) "Tap paragraphs to select" else "$count selected", style = MaterialTheme.typography.titleMedium)
+        },
+        actions = {
+            IconButton(onClick = state::selectAll) { Icon(Icons.Outlined.SelectAll, "Select all") }
+            IconButton(onClick = onCopy, enabled = state.selectedIds.isNotEmpty()) { Icon(Icons.Outlined.ContentCopy, "Copy") }
+            IconButton(onClick = state::deleteSelected, enabled = state.selectedIds.isNotEmpty()) { Icon(Icons.Outlined.Delete, "Delete") }
         },
     )
 }

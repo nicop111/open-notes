@@ -162,8 +162,9 @@ private fun AttachMenu(onPickImage: () -> Unit, onPickFile: () -> Unit, onScan: 
 @Composable
 private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
     val field = state.focusedField
-    val block = state.focusedTextBlock
-    val enabled = field != null
+    val enabled = state.canFormatText
+    val paragraphs = state.canFormatParagraphs
+    val style = state.targetStyle
     Column(Modifier.padding(vertical = 8.dp)) {
         // Paragraph styles
         Row(
@@ -181,9 +182,9 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
                 BlockStyle.Monospaced to "Monospaced",
             ).forEach { (style, label) ->
                 FilterChip(
-                    selected = block?.style == style,
+                    selected = state.targetStyle == style,
                     onClick = { state.setStyle(style) },
-                    enabled = block != null,
+                    enabled = paragraphs,
                     label = { Text(label, style = MaterialTheme.typography.forBlock(style).let { MaterialTheme.typography.labelLarge.copy(fontWeight = it.fontWeight, fontFamily = it.fontFamily) }) },
                 )
             }
@@ -206,9 +207,11 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
             FilledTonalIconToggleButton(
                 checked = field?.hasActiveMark(Mark.Link) == true,
                 onCheckedChange = { onLink() },
-                enabled = enabled,
+                enabled = enabled && !state.selectionMode,
             ) { Icon(Icons.Filled.Link, "Link") }
-            IconButton(onClick = state::requestNoteLink, enabled = enabled) { Icon(Icons.Outlined.Description, "Link to note") }
+            IconButton(onClick = state::requestNoteLink, enabled = enabled && !state.selectionMode) {
+                Icon(Icons.Outlined.Description, "Link to note")
+            }
             IconButton(onClick = state::clearFormatting, enabled = enabled) { Icon(Icons.Filled.FormatClear, "Clear formatting") }
         }
         // Lists and indentation
@@ -219,17 +222,17 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StyleButton(state, block?.style, BlockStyle.BulletList, Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list")
-            StyleButton(state, block?.style, BlockStyle.DashedList, Icons.Filled.Remove, "Dashed list")
-            StyleButton(state, block?.style, BlockStyle.NumberedList, Icons.Filled.FormatListNumbered, "Numbered list")
-            StyleButton(state, block?.style, BlockStyle.Checklist, Icons.Filled.Checklist, "Checklist")
-            StyleButton(state, block?.style, BlockStyle.Quote, Icons.Filled.FormatQuote, "Block quote")
+            StyleButton(state, style, paragraphs, BlockStyle.BulletList, Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list")
+            StyleButton(state, style, paragraphs, BlockStyle.DashedList, Icons.Filled.Remove, "Dashed list")
+            StyleButton(state, style, paragraphs, BlockStyle.NumberedList, Icons.Filled.FormatListNumbered, "Numbered list")
+            StyleButton(state, style, paragraphs, BlockStyle.Checklist, Icons.Filled.Checklist, "Checklist")
+            StyleButton(state, style, paragraphs, BlockStyle.Quote, Icons.Filled.FormatQuote, "Block quote")
             VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = { state.indent(-1) }, enabled = block != null && block.indent > 0) {
+            IconButton(onClick = { state.indent(-1) }, enabled = state.canOutdent) {
                 Icon(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Decrease indent")
             }
-            IconButton(onClick = { state.indent(1) }, enabled = block != null) {
+            IconButton(onClick = { state.indent(1) }, enabled = paragraphs) {
                 Icon(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Increase indent")
             }
         }
@@ -239,7 +242,7 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
 @Composable
 private fun MarkButton(state: EditorState, mark: Mark, icon: ImageVector, label: String, enabled: Boolean) {
     FilledTonalIconToggleButton(
-        checked = state.focusedField?.hasActiveMark(mark) == true,
+        checked = state.isMarkActive(mark),
         onCheckedChange = { state.toggleMark(mark) },
         enabled = enabled,
     ) { Icon(icon, label) }
@@ -249,6 +252,7 @@ private fun MarkButton(state: EditorState, mark: Mark, icon: ImageVector, label:
 private fun StyleButton(
     state: EditorState,
     current: BlockStyle?,
+    enabled: Boolean,
     style: BlockStyle,
     icon: ImageVector,
     label: String,
@@ -256,6 +260,6 @@ private fun StyleButton(
     FilledTonalIconToggleButton(
         checked = current == style,
         onCheckedChange = { state.setStyle(style) },
-        enabled = current != null,
+        enabled = enabled,
     ) { Icon(icon, label) }
 }

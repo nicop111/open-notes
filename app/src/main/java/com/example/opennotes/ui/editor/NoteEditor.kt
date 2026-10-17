@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -156,6 +157,16 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
         BlockStyle.Heading, BlockStyle.Subheading -> 10.dp
         else -> 0.dp
     }
+    val selecting = state.selectionMode
+    val selected = selecting && block.id in state.selectedIds
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) Modifier.background(colors.secondaryContainer.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                else Modifier,
+            ),
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -212,6 +223,7 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
         BasicTextField(
             value = state.displayValue(block),
             onValueChange = { state.onParagraphValueChange(block, it) },
+            readOnly = selecting,
             textStyle = baseStyle,
             cursorBrush = SolidColor(colors.primary),
             visualTransformation = RichTextTransformation(
@@ -243,6 +255,17 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                 }
             },
         )
+    }
+        if (selecting) {
+            // In selection mode taps select paragraphs instead of editing them.
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        state.toggleSelected(block)
+                    },
+            )
+        }
     }
 }
 

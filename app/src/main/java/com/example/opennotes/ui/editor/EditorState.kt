@@ -309,23 +309,102 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     // endregion
 
-    // region Formatting
 
     /** Applies a paragraph style to the focused paragraph; applying a list style again removes it. */
+    // region Paragraph selection (formatting several paragraphs at once)
+
+    var selectionMode by mutableStateOf(false)
+        private set
+    var selectedIds by mutableStateOf(emptySet<String>())
+        private set
+
+    val selectedTextBlocks: List<TextEditorBlock>
+        get() = blocks.filterIsInstance<TextEditorBlock>().filter { it.id in selectedIds }
+
+    fun startSelection() {
+        selectionMode = true
+        selectedIds = setOfNotNull(focusedTextBlock?.id)
+    }
+
+    fun endSelection() {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    fun toggleSelected(block: TextEditorBlock) {
+        selectedIds = if (block.id in selectedIds) selectedIds - block.id else selectedIds + block.id
+    }
+
+    fun selectAll() {
+        selectedIds = blocks.filterIsInstance<TextEditorBlock>().map { it.id }.toSet()
+    }
+
+    fun selectedPlainText(): String = selectedTextBlocks.joinToString("\n") { it.field.rich.text }
+
+    fun deleteSelected() {
+        val ids = selectedIds
+        blocks.removeAll { it.id in ids }
+        if (blocks.none { it is TextEditorBlock }) blocks.add(TextEditorBlock(style = BlockStyle.Title))
+        ensureTrailingParagraph()
+        endSelection()
+        changed()
+    }
+
+    /** Paragraphs that paragraph-level formatting applies to. */
+    private val formatTargets: List<TextEditorBlock>
+        get() = if (selectionMode) selectedTextBlocks else listOfNotNull(focusedTextBlock)
+
+    /** The style shared by all target paragraphs, if any. */
+    val targetStyle: BlockStyle?
+        get() = formatTargets.map { it.style }.distinct().singleOrNull()
+
+    val canFormatParagraphs: Boolean get() = formatTargets.isNotEmpty()
+    val canFormatText: Boolean get() = if (selectionMode) selectedIds.isNotEmpty() else focusedField != null
+    val canOutdent: Boolean get() = formatTargets.any { it.indent > 0 }
+
+    fun isMarkActive(mark: Mark): Boolean =
+        if (selectionMode) {
+            val targets = selectedTextBlocks.filter { it.field.rich.length > 0 }
+            targets.isNotEmpty() && targets.all { it.field.rich.hasMark(0, it.field.rich.length, mark) }
+        } else {
+            focusedField?.hasActiveMark(mark) == true
+        }
+
+    // endregion
+
+    // region Formatting
+
+    /** Applies a paragraph style; applying the style all targets already have reverts them to Body. */
     fun setStyle(style: BlockStyle) {
-        val block = focusedTextBlock ?: return
-        block.style = if (block.style == style && style != BlockStyle.Body) BlockStyle.Body else style
-        if (!block.style.isList && block.style != BlockStyle.Quote) block.indent = 0
+        val targets = formatTargets
+        if (targets.isEmpty()) return
+        val newStyle = if (targets.all { it.style == style } && style != BlockStyle.Body) BlockStyle.Body else style
+        for (block in targets) {
+            block.style = newStyle
+            if (!newStyle.isList && newStyle != BlockStyle.Quote) block.indent = 0
+        }
         changed()
     }
 
     fun indent(delta: Int) {
-        val block = focusedTextBlock ?: return
-        block.indent = (block.indent + delta).coerceIn(0, TextBlock.MAX_INDENT)
+        val targets = formatTargets
+        if (targets.isEmpty()) return
+        for (block in targets) block.indent = (block.indent + delta).coerceIn(0, TextBlock.MAX_INDENT)
         changed()
     }
 
     fun toggleMark(mark: Mark, value: String? = null) {
+        if (selectionMode) {
+            val targets = selectedTextBlocks.filter { it.field.rich.length > 0 }
+            val remove = isMarkActive(mark)
+            for (block in targets) {
+                val rich = block.field.rich
+                block.field.rich = if (remove) rich.removeMark(0, rich.length, mark)
+                else rich.addMark(0, rich.length, MarkSpec(mark, value))
+            }
+            changed()
+            return
+        }
         val field = focusedField ?: return
         val before = field.rich
         field.toggleMark(mark, value)
@@ -339,6 +418,11 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     }
 
     fun clearFormatting() {
+        if (selectionMode) {
+            for (block in selectedTextBlocks) block.field.rich = block.field.rich.clearFormatting(0, block.field.rich.length)
+            changed()
+            return
+        }
         val field = focusedField ?: return
         field.clearFormatting()
         changed()
