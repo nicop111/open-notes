@@ -154,6 +154,8 @@ fun NoteEditorScreen(
     }
     BackHandler(onBack = close)
     BackHandler(enabled = state?.selectionMode == true) { state?.endSelection() }
+    // Selection can also start from a drag while typing; show the formatting tools for it.
+    LaunchedEffect(state?.selectionMode) { if (state?.selectionMode == true) showFormatting = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { app.appScope.launch { vm.save() } }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->

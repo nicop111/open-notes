@@ -65,7 +65,15 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
@@ -111,20 +119,57 @@ fun NoteEditor(
     val documentBlocks = blocks.map { it.toBlock() }
     val numbers = listNumbers(documentBlocks)
     val hidden = hiddenByCollapse(documentBlocks)
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+    // The paragraph's own copy/paste popup does not apply to a selection across paragraphs
+    // (the selection bar offers copy/delete), so keep it hidden while one is active.
+    LaunchedEffect(state.selectionMode, state.textRange) {
+        if (state.selectionMode) {
+            withFrameNanos { }
+            textToolbar.hide()
+        }
+    }
     Column(
-        modifier.then(
-            if (state.selectionMode) {
-                Modifier.pointerInput(state) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { state.startDragSelection(it) },
-                        onDrag = { change, _ -> state.dragSelectionTo(change.position) },
-                    )
+        modifier.pointerInput(state) {
+            // One gesture handler for both modes, so a drag that switches into selection mode
+            // keeps going. Long press + drag:
+            //  - in selection mode: selects text from the pressed word to the finger,
+            //  - while typing: the text field handles it, until the finger leaves the paragraph;
+            //    then it continues as a selection across paragraphs.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val startParagraph = state.paragraphAt(down.position.y)
+                var active = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        // Don't let the paragraph react to the release (it would show its popup).
+                        if (active) change.consume()
+                        break
+                    }
+                    val held = change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                    if (!active && held) {
+                        if (state.selectionMode) {
+                            active = true
+                            state.startDragSelection(down.position)
+                        } else if (startParagraph != null && state.paragraphAt(change.position.y) != startParagraph) {
+                            active = true
+                            focusManager.clearFocus()
+                            textToolbar.hide()
+                            state.beginSelectionFromTyping(down.position, change.position)
+                        }
+                    }
+                    if (active) {
+                        state.dragSelectionTo(change.position)
+                        change.consume()
+                    }
                 }
-            } else {
-                Modifier
-            },
-        ).onGloballyPositioned { state.columnOrigin = it.positionInRoot() },
+            }
+        }.onGloballyPositioned { state.columnOrigin = it.positionInRoot() },
     ) {
+        // While selecting across paragraphs, the fields must not show their own copy/paste popup.
+        CompositionLocalProvider(LocalTextToolbar provides if (state.selectionMode) NoTextToolbar else textToolbar) {
         header()
         blocks.forEachIndexed { index, block ->
             if (hidden.getOrElse(index) { false }) return@forEachIndexed
@@ -149,7 +194,20 @@ fun NoteEditor(
                 }
             }
         }
+        }
     }
+}
+
+private object NoTextToolbar : TextToolbar {
+    override val status: TextToolbarStatus get() = TextToolbarStatus.Hidden
+    override fun hide() {}
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+    ) {}
 }
 
 @Composable
@@ -250,44 +308,47 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
             )
             else -> {}
         }
-        BasicTextField(
-            value = state.displayValue(block),
-            onValueChange = { state.onParagraphValueChange(block, it) },
-            readOnly = selecting,
-            textStyle = baseStyle,
-            cursorBrush = SolidColor(colors.primary),
-            visualTransformation = RichTextTransformation(
-                field.rich, markColors, sentinel = true,
-                matches = state.matchesIn(field),
-                current = state.currentMatch?.takeIf { it.field === field }?.range,
-                selection = state.selectionHighlight(block.id),
-            ),
-            onTextLayout = { state.textLayouts[block.id] = it },
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier
-                .weight(1f)
-                .focusRequester(field.focusRequester)
-                .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
-                .onGloballyPositioned { state.fieldOrigins[block.id] = it.positionInRoot() }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
-                        if (block.style.isList || block.style == BlockStyle.Quote) {
-                            state.indent(if (event.isShiftPressed) -1 else 1)
+        // Re-created when entering selection mode so a text menu it was showing goes away with it.
+        key(selecting) {
+            BasicTextField(
+                value = state.displayValue(block),
+                onValueChange = { state.onParagraphValueChange(block, it) },
+                readOnly = selecting,
+                textStyle = baseStyle,
+                cursorBrush = SolidColor(colors.primary),
+                visualTransformation = RichTextTransformation(
+                    field.rich, markColors, sentinel = true,
+                    matches = state.matchesIn(field),
+                    current = state.currentMatch?.takeIf { it.field === field }?.range,
+                    selection = state.selectionHighlight(block.id),
+                ),
+                onTextLayout = { state.textLayouts[block.id] = it },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(field.focusRequester)
+                    .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
+                    .onGloballyPositioned { state.fieldOrigins[block.id] = it.positionInRoot() }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                            if (block.style.isList || block.style == BlockStyle.Quote) {
+                                state.indent(if (event.isShiftPressed) -1 else 1)
+                            }
+                            true
+                        } else {
+                            false
                         }
-                        true
-                    } else {
-                        false
+                    },
+                decorationBox = { inner ->
+                    Box {
+                        if (isOnlyBlock && field.rich.text.isEmpty() && block.style == BlockStyle.Title) {
+                            Text("Title", style = baseStyle.copy(color = colors.onSurfaceVariant.copy(alpha = 0.5f)))
+                        }
+                        inner()
                     }
                 },
-            decorationBox = { inner ->
-                Box {
-                    if (isOnlyBlock && field.rich.text.isEmpty() && block.style == BlockStyle.Title) {
-                        Text("Title", style = baseStyle.copy(color = colors.onSurfaceVariant.copy(alpha = 0.5f)))
-                    }
-                    inner()
-                }
-            },
-        )
+            )
+        }
     }
         if (selecting) {
             // In selection mode taps select paragraphs instead of editing them.

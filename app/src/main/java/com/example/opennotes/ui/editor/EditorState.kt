@@ -435,7 +435,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         fieldOrigins.remove(id)
     }
 
-    private fun paragraphAt(y: Float): String? {
+    internal fun paragraphAt(y: Float): String? {
         val texts = textBlocks.filter { it.id in paragraphBounds }
         return texts.firstOrNull { y in paragraphBounds.getValue(it.id) }?.id
             ?: texts.minByOrNull { b ->
@@ -464,6 +464,18 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         while (end < text.length && text[end].isLetterOrDigit()) end++
         dragAnchor = TextPosition(position.blockId, start)
         selectText(TextPosition(position.blockId, start), TextPosition(position.blockId, end))
+    }
+
+    /**
+     * A long-press drag that started while typing left its paragraph: switch to selection mode
+     * and select from the long-pressed word to the current position.
+     */
+    fun beginSelectionFromTyping(start: Offset, current: Offset) {
+        // Drop the text field's own selection (and with it its copy/paste popup).
+        for (block in textBlocks) block.field.selection = TextRange(block.field.selection.min)
+        startSelection()
+        startDragSelection(start)
+        dragSelectionTo(current)
     }
 
     fun dragSelectionTo(point: Offset) {
