@@ -123,12 +123,12 @@ fun FoldersScreen(
             item {
                 GroupedCard {
                     FolderRow(Icons.Outlined.FolderCopy, "All Notes", allCount, onClick = { onOpenFilter(NoteFilter.All) })
-                    HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    RowDivider()
                     FolderRow(Icons.AutoMirrored.Outlined.Notes, DEFAULT_FOLDER_NAME, defaultCount, onClick = {
                         onOpenFilter(NoteFilter.InFolder(null))
                     })
                     for ((folder, depth) in flattenFolders(folders)) {
-                        HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        RowDivider()
                         FolderRowWithMenu(
                             folder = folder,
                             depth = depth,
@@ -140,7 +140,7 @@ fun FoldersScreen(
                         )
                     }
                     if (trashCount > 0) {
-                        HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        RowDivider()
                         FolderRow(Icons.Outlined.Delete, "Recently Deleted", trashCount, onClick = { onOpenFilter(NoteFilter.Trash) })
                     }
                 }
@@ -204,6 +204,15 @@ fun FoldersScreen(
         )
         null -> {}
     }
+}
+
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        Modifier.padding(start = 56.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    )
 }
 
 @Composable
