@@ -37,7 +37,7 @@ fun ImageViewerDialog(file: File, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
-        val transform = rememberTransformableState { zoom, pan, _ ->
+        val transform = rememberTransformableState { _: Offset, zoom: Float, pan: Offset, _: Float ->
             scale = (scale * zoom).coerceIn(1f, 6f)
             offset = if (scale == 1f) Offset.Zero else offset + pan
         }

@@ -27,7 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
@@ -389,7 +389,7 @@ private fun NoteContextMenu(note: NoteSummary, expanded: Boolean, onDismiss: () 
         )
         DropdownMenuItem(
             text = { Text("Move") },
-            leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
             onClick = { onDismiss(); actions.move(note) },
         )
         DropdownMenuItem(

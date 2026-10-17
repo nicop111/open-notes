@@ -28,7 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
@@ -152,7 +152,7 @@ fun NoteEditorScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Move to folder") },
-                                leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                                 onClick = { menuOpen = false; showMove = true },
                             )
                             DropdownMenuItem(
