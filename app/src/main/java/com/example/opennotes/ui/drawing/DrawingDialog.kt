@@ -88,7 +88,10 @@ fun DrawingDialog(onDismiss: () -> Unit, onSave: (png: ByteArray, width: Int, he
                             Icon(Icons.Outlined.Delete, "Clear")
                         }
                         TextButton(
-                            onClick = { onSave(render(strokes, size), size.width, size.height) },
+                            onClick = {
+                                val (png, w, h) = render(strokes, size)
+                                onSave(png, w, h)
+                            },
                             enabled = strokes.isNotEmpty() && size.width > 0,
                         ) { Text("Done") }
                     },
@@ -177,10 +180,22 @@ private fun List<Offset>.toPath(): Path = Path().apply {
     lineTo(last().x, last().y)
 }
 
-private fun render(strokes: List<InkStroke>, size: IntSize): ByteArray {
-    val bitmap = Bitmap.createBitmap(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+private fun render(strokes: List<InkStroke>, size: IntSize): Triple<ByteArray, Int, Int> {
+    // Crop to the drawn content plus a margin so the note does not contain a mostly empty image.
+    val margin = 32f
+    val points = strokes.flatMap { it.points }
+    val maxWidth = strokes.maxOf { it.width }
+    val left = (points.minOf { it.x } - margin - maxWidth).coerceAtLeast(0f)
+    val top = (points.minOf { it.y } - margin - maxWidth).coerceAtLeast(0f)
+    val right = (points.maxOf { it.x } + margin + maxWidth).coerceAtMost(size.width.toFloat())
+    val bottom = (points.maxOf { it.y } + margin + maxWidth).coerceAtMost(size.height.toFloat())
+    val width = (right - left).toInt().coerceAtLeast(1)
+    val height = (bottom - top).toInt().coerceAtLeast(1)
+
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(bitmap)
     canvas.drawColor(android.graphics.Color.WHITE)
+    canvas.translate(-left, -top)
     val paint = android.graphics.Paint().apply {
         isAntiAlias = true
         style = android.graphics.Paint.Style.STROKE
@@ -195,5 +210,5 @@ private fun render(strokes: List<InkStroke>, size: IntSize): ByteArray {
     val out = ByteArrayOutputStream()
     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
     bitmap.recycle()
-    return out.toByteArray()
+    return Triple(out.toByteArray(), width, height)
 }

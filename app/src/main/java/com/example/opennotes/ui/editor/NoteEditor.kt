@@ -9,6 +9,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -385,8 +386,18 @@ private fun AttachmentView(
                 contentDescription = block.caption.ifEmpty { "Image" },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
+                    // Never upscale small images (e.g. cropped drawings) beyond their natural size.
+                    .then(if (m?.width != null) Modifier.widthIn(max = with(LocalDensity.current) { m.width.toDp() }) else Modifier)
                     .fillMaxWidth()
                     .heightIn(min = 48.dp, max = 420.dp)
+                    .then(
+                        // Reserve the final size up front so the layout does not jump while loading.
+                        if (m?.width != null && m.height != null && m.height > 0) {
+                            Modifier.aspectRatio(m.width.toFloat() / m.height, matchHeightConstraintsFirst = true)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clip(RoundedCornerShape(12.dp))
                     .then(clickModifier),
             )
