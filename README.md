@@ -30,7 +30,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
 - Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
   list and gallery layouts
-- Share notes as plain text or Markdown; share text/images *into* the app to create notes;
+- Share notes as plain text, Markdown, or as an **Open Notes file** (`.opennote`) that another
+  Open Notes user can open to get a full copy with formatting, tables and attachments; share text/images *into* the app to create notes;
   "New note" launcher shortcut
 - Export/import of all data as a `.zip` backup (documented JSON format)
 - Light/dark/system theme, dynamic color

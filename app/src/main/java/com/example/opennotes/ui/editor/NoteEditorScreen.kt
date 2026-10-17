@@ -12,6 +12,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import android.net.Uri
 import android.widget.Toast
+import com.example.opennotes.core.model.BackupManifest
 import com.example.opennotes.core.model.noteIdFromLink
 import com.example.opennotes.ui.common.NotePickerSheet
 import androidx.activity.compose.BackHandler
@@ -308,6 +309,19 @@ fun NoteEditorScreen(
                                 text = { Text("Duplicate") },
                                 leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                                 onClick = { menuOpen = false; vm.duplicate(onOpenNote) },
+                            )
+                            if (state != null) DropdownMenuItem(
+                                text = { Text("Send a copy (Open Notes file)") },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    scope.launch {
+                                        vm.save()
+                                        runCatching { app.container.sharing.exportNote(noteId) }
+                                            .onSuccess { shareAttachment(context, it, BackupManifest.NOTE_MIME_TYPE) }
+                                            .onFailure { Toast.makeText(context, "Could not share: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                    }
+                                },
                             )
                             if (state != null) DropdownMenuItem(
                                 text = { Text("Share as Markdown") },

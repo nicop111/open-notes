@@ -51,6 +51,11 @@ data class NoteDocument(
         return items.count { it.checked } to items.size
     }
 
+    /** Copy with attachment references rewritten, e.g. after importing attachments under new ids. */
+    fun mapAttachmentIds(transform: (String) -> String): NoteDocument = copy(
+        blocks = blocks.map { if (it is AttachmentBlock) it.copy(attachmentId = transform(it.attachmentId)) else it },
+    )
+
     companion object {
         const val CURRENT_VERSION = 1
 

@@ -3,6 +3,8 @@ package com.example.opennotes
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
+import com.example.opennotes.core.model.BackupManifest
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -58,7 +60,13 @@ class MainActivity : ComponentActivity() {
             ACTION_NEW_NOTE -> lifecycleScope.launch {
                 openRequests.send(container.notes.createNote(folderId = null))
             }
+            Intent.ACTION_VIEW -> intent.data?.let { importSharedNote(it) }
             Intent.ACTION_SEND -> lifecycleScope.launch {
+                val shared = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (shared != null && intent.type in NOTE_FILE_TYPES) {
+                    importSharedNote(shared)
+                    return@launch
+                }
                 val text = listOfNotNull(
                     intent.getStringExtra(Intent.EXTRA_SUBJECT),
                     intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
@@ -74,6 +82,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Opens a ".opennote" file shared by another Open Notes user as a new note. */
+    private fun importSharedNote(uri: Uri) {
+        lifecycleScope.launch {
+            runCatching { container.sharing.importNote(uri) }
+                .onSuccess { openRequests.send(it) }
+                .onFailure { Toast.makeText(this@MainActivity, it.message ?: "Could not import note", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private suspend fun createSharedNote(text: String, streams: List<Uri>): String {
         val notes = container.notes
         val base = if (text.isBlank()) NoteDocument.new() else NoteDocument.fromPlainText(text.trim())
@@ -86,6 +103,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private val NOTE_FILE_TYPES = setOf(BackupManifest.NOTE_MIME_TYPE, "application/zip", "application/octet-stream")
         const val ACTION_NEW_NOTE = "com.example.opennotes.action.NEW_NOTE"
     }
 }

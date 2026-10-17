@@ -197,3 +197,11 @@ A `.zip` with `manifest.json`, `folders.json`, `notes.json`, `attachments.json`,
 ```
 
 Import merges by id; the record with the newer `updatedAt` (then higher `revision`) wins.
+
+## Shared note file (`.opennote`)
+
+Same zip layout as a backup, with `"format": "open-notes-note"` in the manifest, exactly one note
+in `notes.json`, and only the attachments that note references. MIME type
+`application/vnd.opennotes.note+zip`. The content is always plaintext (a locked note is decrypted
+when the user shares it). Importing creates a new note with new note and attachment ids in the
+default folder; it never overwrites existing notes.

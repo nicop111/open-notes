@@ -32,6 +32,25 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- ".opennote" files shared by other Open Notes users. -->
+            <intent-filter android:label="@string/import_note_label">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.opennotes.note+zip" />
+            </intent-filter>
+            <intent-filter android:label="@string/import_note_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.opennote" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="com.example.opennotes.action.NEW_NOTE" />
                 <category android:name="android.intent.category.DEFAULT" />

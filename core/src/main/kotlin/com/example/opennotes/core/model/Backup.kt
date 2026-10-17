@@ -24,6 +24,10 @@ data class BackupManifest(
 ) {
     companion object {
         const val FORMAT = "open-notes-backup"
+
+        /** A single shared note (".opennote" file): same layout, one note, no folders. */
+        const val NOTE_FORMAT = "open-notes-note"
+        const val NOTE_MIME_TYPE = "application/vnd.opennotes.note+zip"
         const val VERSION = 1
     }
 }
