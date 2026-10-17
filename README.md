@@ -19,7 +19,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - **Tables** (add/remove rows and columns, header row)
   - **Photos, files and drawings** as attachments, full-screen image viewer
   - Divider lines, undo/redo, autosave
-- **Search** across all notes (full-text, prefix matching) with highlighted snippets
+- **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
+  **find in note** with match navigation
 - **Tags**: write `#tag` anywhere in a note and browse notes by tag
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
 - Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
@@ -28,6 +29,13 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   "New note" launcher shortcut
 - Export/import of all data as a `.zip` backup (documented JSON format)
 - Light/dark/system theme, dynamic color
+- Two-pane layout (list + note side by side) on tablets and unfolded foldables
+
+## Not yet implemented
+
+Compared to Apple Notes: locked notes (planned together with end-to-end encryption), sync and
+shared notes, document scanning, links between notes, smart folders, and selecting/formatting
+across several paragraphs at once.
 
 ## Building
 
