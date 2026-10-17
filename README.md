@@ -17,7 +17,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     indentation (also Tab / Shift+Tab on hardware keyboards)
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
   - **Tables** (add/remove rows and columns, header row)
-  - **Photos, files and drawings** as attachments, full-screen image viewer
+  - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer
+  - **Select paragraphs** mode to format, copy or delete several paragraphs at once
   - Divider lines, undo/redo, autosave
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation
@@ -37,9 +38,9 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 
 ## Not yet implemented
 
-Compared to Apple Notes: locked notes (planned together with end-to-end encryption), sync and
-shared notes, document scanning, links between notes, smart folders, and selecting/formatting
-across several paragraphs at once.
+Shared notes / collaboration (requires the planned sync backend), mentions, and continuous text
+selection across paragraphs (paragraphs are separate fields; use *Select paragraphs* instead).
+Attachments of locked notes are not encrypted yet.
 
 ## Building
 
