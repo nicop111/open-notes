@@ -1,0 +1,501 @@
+package com.example.opennotes.ui.notes
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.data.db.NoteSummary
+import com.example.opennotes.data.repo.NoteFilter
+import com.example.opennotes.data.repo.NotesRepository
+import com.example.opennotes.data.settings.NoteSort
+import com.example.opennotes.data.settings.NotesLayout
+import com.example.opennotes.ui.common.ConfirmDialog
+import com.example.opennotes.ui.common.FolderPickerSheet
+import com.example.opennotes.ui.common.formatListDate
+import com.example.opennotes.ui.folders.SectionHeader
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotesListScreen(
+    filter: NoteFilter,
+    onBack: () -> Unit,
+    onOpenNote: (String) -> Unit,
+    onNewNote: (folderId: String?) -> Unit,
+    onSearch: () -> Unit,
+) {
+    val app = LocalContext.current.applicationContext as OpenNotesApp
+    val vm: NotesListViewModel = viewModel(key = "notes-$filter") { NotesListViewModel(app, filter) }
+    val state by vm.state.collectAsStateWithLifecycle()
+    val isTrash = filter == NoteFilter.Trash
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
+    var movingNote by remember { mutableStateOf<NoteSummary?>(null) }
+    var trashedNote by remember { mutableStateOf<NoteSummary?>(null) }
+    var confirmEmpty by remember { mutableStateOf(false) }
+
+    fun trashWithUndo(note: NoteSummary) {
+        vm.trash(note.id)
+        scope.launch {
+            val result = snackbar.showSnackbar("Note deleted", "Undo", duration = SnackbarDuration.Short)
+            if (result == SnackbarResult.ActionPerformed) vm.restore(note.id)
+        }
+    }
+
+    val actions = NoteActions(
+        open = { note -> if (isTrash) trashedNote = note else onOpenNote(note.id) },
+        togglePin = vm::togglePin,
+        trash = ::trashWithUndo,
+        move = { movingNote = it },
+        duplicate = { vm.duplicate(it.id) },
+    )
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Column {
+                        Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                actions = {
+                    IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
+                    if (isTrash) {
+                        IconButton(onClick = { confirmEmpty = true }, enabled = state.count > 0) {
+                            Icon(Icons.Outlined.DeleteForever, "Delete all")
+                        }
+                    } else {
+                        val gallery = state.settings.layout == NotesLayout.Gallery
+                        IconButton(onClick = { vm.setLayout(if (gallery) NotesLayout.List else NotesLayout.Gallery) }) {
+                            Icon(if (gallery) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView, if (gallery) "View as list" else "View as gallery")
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Sort and group") }
+                            SortMenu(
+                                expanded = menuOpen,
+                                sort = state.settings.sort,
+                                groupByDate = state.settings.groupByDate,
+                                onSort = { vm.setSort(it); menuOpen = false },
+                                onGroup = { vm.setGroupByDate(it); menuOpen = false },
+                                onDismiss = { menuOpen = false },
+                            )
+                        }
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        floatingActionButton = {
+            if (!isTrash) FloatingActionButton(onClick = { onNewNote(vm.newNoteFolderId) }) {
+                Icon(Icons.Outlined.EditNote, "New note")
+            }
+        },
+    ) { padding ->
+        val contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 96.dp)
+        when {
+            !state.loaded -> {}
+            state.count == 0 -> EmptyState(if (isTrash) "No recently deleted notes" else "No notes", Modifier.padding(padding))
+            state.settings.layout == NotesLayout.Gallery && !isTrash -> NotesGallery(state.sections, actions, contentPadding)
+            else -> NotesList(state.sections, actions, contentPadding, isTrash)
+        }
+    }
+
+    movingNote?.let { note ->
+        FolderPickerSheet(
+            currentFolderId = note.folderId,
+            onPick = { vm.move(note.id, it); movingNote = null },
+            onDismiss = { movingNote = null },
+        )
+    }
+    trashedNote?.let { note ->
+        TrashedNoteDialog(
+            note = note,
+            onRestore = { vm.restore(note.id); trashedNote = null },
+            onDelete = { vm.deleteForever(note.id); trashedNote = null },
+            onDismiss = { trashedNote = null },
+        )
+    }
+    if (confirmEmpty) {
+        ConfirmDialog(
+            title = "Delete all notes?",
+            message = "All notes in Recently Deleted will be permanently deleted. This can’t be undone.",
+            confirmLabel = "Delete all",
+            onDismiss = { confirmEmpty = false },
+            onConfirm = { vm.emptyTrash(); confirmEmpty = false },
+        )
+    }
+}
+
+class NoteActions(
+    val open: (NoteSummary) -> Unit,
+    val togglePin: (NoteSummary) -> Unit,
+    val trash: (NoteSummary) -> Unit,
+    val move: (NoteSummary) -> Unit,
+    val duplicate: (NoteSummary) -> Unit,
+)
+
+@Composable
+private fun SortMenu(
+    expanded: Boolean,
+    sort: NoteSort,
+    groupByDate: Boolean,
+    onSort: (NoteSort) -> Unit,
+    onGroup: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        Text("Sort by", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        listOf(NoteSort.DateEdited to "Date edited", NoteSort.DateCreated to "Date created", NoteSort.Title to "Title").forEach { (s, label) ->
+            DropdownMenuItem(
+                text = { Text(label, fontWeight = if (s == sort) FontWeight.Bold else null) },
+                onClick = { onSort(s) },
+                trailingIcon = { if (s == sort) Text("✓") },
+            )
+        }
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("Group by date") },
+            onClick = { onGroup(!groupByDate) },
+            trailingIcon = { if (groupByDate) Text("✓") },
+        )
+    }
+}
+
+@Composable
+fun EmptyState(text: String, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun NotesList(sections: List<NoteSection>, actions: NoteActions, contentPadding: PaddingValues, isTrash: Boolean) {
+    LazyColumn(contentPadding = contentPadding) {
+        for (section in sections) {
+            if (section.title.isNotEmpty()) item(key = "header-${section.title}") { SectionHeader(section.title) }
+            else item(key = "spacer-${section.hashCode()}") { Spacer(Modifier.padding(top = 8.dp)) }
+            items(section.notes, key = { it.id }) { note ->
+                val index = section.notes.indexOf(note)
+                val shape = groupedShape(index, section.notes.size)
+                Box(Modifier.padding(horizontal = 16.dp).animateItem()) {
+                    if (isTrash) {
+                        NoteRow(note, shape, index > 0, actions, showMenu = false)
+                    } else {
+                        SwipeableNoteRow(note, shape, index > 0, actions)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun groupedShape(index: Int, size: Int): RoundedCornerShape {
+    val big = 20.dp
+    val small = 4.dp
+    return RoundedCornerShape(
+        topStart = if (index == 0) big else small,
+        topEnd = if (index == 0) big else small,
+        bottomStart = if (index == size - 1) big else small,
+        bottomEnd = if (index == size - 1) big else small,
+    )
+}
+
+@Composable
+private fun SwipeableNoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions) {
+    val dismissState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(dismissState.currentValue) {
+        when (dismissState.currentValue) {
+            SwipeToDismissBoxValue.EndToStart -> actions.trash(note)
+            SwipeToDismissBoxValue.StartToEnd -> {
+                actions.togglePin(note)
+                dismissState.reset()
+            }
+            SwipeToDismissBoxValue.Settled -> {}
+        }
+    }
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val toEnd = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val color = if (toEnd) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(top = if (divider) 2.dp else 0.dp)
+                    .clip(shape)
+                    .background(color)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = if (toEnd) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Icon(
+                    if (toEnd) Icons.Outlined.PushPin else Icons.Outlined.Delete,
+                    if (toEnd) "Pin" else "Delete",
+                    tint = if (toEnd) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
+    ) {
+        NoteRow(note, shape, divider, actions, showMenu = true)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions, showMenu: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    val app = LocalContext.current.applicationContext as OpenNotesApp
+    Box(Modifier.padding(top = if (divider) 2.dp else 0.dp)) {
+        Surface(
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .combinedClickable(onClick = { actions.open(note) }, onLongClick = { if (showMenu) menu = true }),
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        note.title.ifBlank { "New Note" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row {
+                        Text(
+                            formatListDate(note.trashedAt ?: note.updatedAt),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                        Text(
+                            subtitle(note),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+                note.firstAttachmentId?.let { id ->
+                    AsyncImage(
+                        model = app.container.attachments.file(id),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                }
+            }
+        }
+        if (showMenu) NoteContextMenu(note, menu, onDismiss = { menu = false }, actions = actions)
+    }
+}
+
+private fun subtitle(note: NoteSummary): String = when {
+    note.preview.isNotBlank() -> note.preview
+    note.checklistTotal > 0 -> "${note.checklistDone}/${note.checklistTotal} done"
+    note.firstAttachmentId != null -> "Attachment"
+    else -> "No additional text"
+}
+
+@Composable
+private fun NoteContextMenu(note: NoteSummary, expanded: Boolean, onDismiss: () -> Unit, actions: NoteActions) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(if (note.pinned) "Unpin" else "Pin") },
+            leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+            onClick = { onDismiss(); actions.togglePin(note) },
+        )
+        DropdownMenuItem(
+            text = { Text("Move") },
+            leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+            onClick = { onDismiss(); actions.move(note) },
+        )
+        DropdownMenuItem(
+            text = { Text("Duplicate") },
+            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+            onClick = { onDismiss(); actions.duplicate(note) },
+        )
+        DropdownMenuItem(
+            text = { Text("Delete") },
+            leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+            onClick = { onDismiss(); actions.trash(note) },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NotesGallery(sections: List<NoteSection>, actions: NoteActions, contentPadding: PaddingValues) {
+    val app = LocalContext.current.applicationContext as OpenNotesApp
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 160.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp,
+            top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding(),
+        ),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        for (section in sections) {
+            if (section.title.isNotEmpty()) {
+                item(key = "header-${section.title}", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        section.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 12.dp, top = 12.dp),
+                    )
+                }
+            }
+            items(section.notes, key = { it.id }) { note ->
+                var menu by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.combinedClickable(onClick = { actions.open(note) }, onLongClick = { menu = true }),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.85f),
+                        ) {
+                            val attachment = note.firstAttachmentId
+                            if (attachment != null) {
+                                AsyncImage(
+                                    model = app.container.attachments.file(attachment),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(note.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        note.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        NoteContextMenu(note, menu, onDismiss = { menu = false }, actions = actions)
+                    }
+                    Text(
+                        note.title.ifBlank { "New Note" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp).width(150.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Text(
+                        formatListDate(note.updatedAt),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashedNoteDialog(note: NoteSummary, onRestore: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Restore, null) },
+        title = { Text(note.title.ifBlank { "New Note" }) },
+        text = {
+            Text(
+                "Recently deleted notes can’t be edited. They are permanently deleted after " +
+                    "${NotesRepository.TRASH_RETENTION_DAYS} days.",
+            )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onRestore) { Text("Recover") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDelete) { Text("Delete permanently") } },
+    )
+}

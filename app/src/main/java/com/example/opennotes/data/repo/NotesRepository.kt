@@ -1,0 +1,274 @@
+package com.example.opennotes.data.repo
+
+import androidx.room.withTransaction
+import com.example.opennotes.core.model.AttachmentBlock
+import com.example.opennotes.core.model.DividerBlock
+import com.example.opennotes.core.model.NoteCodec
+import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.model.TableBlock
+import com.example.opennotes.core.model.TextBlock
+import com.example.opennotes.core.model.UnknownBlock
+import com.example.opennotes.core.model.newId
+import com.example.opennotes.data.db.AppDatabase
+import com.example.opennotes.data.db.FolderEntity
+import com.example.opennotes.data.db.FolderWithCount
+import com.example.opennotes.data.db.NoteEntity
+import com.example.opennotes.data.db.NoteSummary
+import com.example.opennotes.data.db.SearchResult
+import com.example.opennotes.data.db.TagWithCount
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import java.util.concurrent.TimeUnit
+
+/** Which notes a list shows. */
+sealed interface NoteFilter {
+    data object All : NoteFilter
+    /** [folderId] null is the default "Notes" folder. */
+    data class InFolder(val folderId: String?) : NoteFilter
+    data class WithTag(val tag: String) : NoteFilter
+    data object Trash : NoteFilter
+}
+
+/**
+ * Single entry point for reading and writing notes and folders. All writes go through here so
+ * that derived columns, revisions and timestamps stay consistent – which is what a sync engine
+ * will rely on later.
+ */
+class NotesRepository(
+    private val db: AppDatabase,
+    private val attachments: AttachmentStore,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val folders = db.folderDao()
+    private val notes = db.noteDao()
+    private val tags = db.tagDao()
+
+    // region Folders
+
+    fun observeFolders(): Flow<List<FolderWithCount>> = folders.observeFolders()
+    fun observeDefaultFolderCount(): Flow<Int> = notes.observeDefaultFolderCount()
+    fun observeAllCount(): Flow<Int> = notes.observeAllCount()
+    fun observeTrashCount(): Flow<Int> = notes.observeTrashCount()
+    fun observeTags(): Flow<List<TagWithCount>> = tags.observeTags()
+
+    suspend fun getFolder(id: String): FolderEntity? = folders.get(id)
+
+    suspend fun createFolder(name: String, parentId: String? = null): String {
+        val now = clock()
+        val id = newId()
+        folders.upsert(
+            FolderEntity(
+                id = id,
+                name = name.trim(),
+                parentId = parentId,
+                sortOrder = folders.maxSortOrder() + 1,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                revision = 1,
+            ),
+        )
+        return id
+    }
+
+    suspend fun renameFolder(id: String, name: String) {
+        val folder = folders.get(id) ?: return
+        folders.upsert(folder.copy(name = name.trim(), updatedAt = clock(), revision = folder.revision + 1))
+    }
+
+    suspend fun moveFolder(id: String, parentId: String?) {
+        val folder = folders.get(id) ?: return
+        if (parentId == id || (parentId != null && isDescendant(parentId, id))) return
+        folders.upsert(folder.copy(parentId = parentId, updatedAt = clock(), revision = folder.revision + 1))
+    }
+
+    private suspend fun isDescendant(candidate: String, ancestor: String): Boolean {
+        var current = folders.get(candidate)?.parentId
+        while (current != null) {
+            if (current == ancestor) return true
+            current = folders.get(current)?.parentId
+        }
+        return false
+    }
+
+    /** Like Apple Notes: deleting a folder moves its notes (and those of subfolders) to Recently Deleted. */
+    suspend fun deleteFolder(id: String) = db.withTransaction {
+        val now = clock()
+        val all = folders.getAll()
+        val toDelete = mutableSetOf(id)
+        var changed = true
+        while (changed) {
+            changed = false
+            for (f in all) if (f.parentId in toDelete && toDelete.add(f.id)) changed = true
+        }
+        for (folderId in toDelete) {
+            for (noteId in notes.idsInFolder(folderId)) {
+                val note = notes.get(noteId) ?: continue
+                notes.upsert(
+                    note.copy(
+                        folderId = null,
+                        trashedAt = note.trashedAt ?: now,
+                        updatedAt = now,
+                        revision = note.revision + 1,
+                    ),
+                )
+            }
+            val folder = folders.get(folderId) ?: continue
+            folders.upsert(folder.copy(deletedAt = now, updatedAt = now, revision = folder.revision + 1))
+        }
+    }
+
+    // endregion
+
+    // region Notes
+
+    fun observeNotes(filter: NoteFilter): Flow<List<NoteSummary>> = when (filter) {
+        NoteFilter.All -> notes.observeAll()
+        is NoteFilter.InFolder -> notes.observeInFolder(filter.folderId)
+        is NoteFilter.WithTag -> notes.observeWithTag(filter.tag)
+        NoteFilter.Trash -> notes.observeTrash()
+    }
+
+    fun search(query: String): Flow<List<SearchResult>> {
+        val match = ftsQuery(query) ?: return flowOf(emptyList())
+        return notes.search(match)
+    }
+
+    fun observeNote(id: String): Flow<NoteEntity?> = notes.observe(id)
+
+    suspend fun getNote(id: String): NoteEntity? = notes.get(id)
+
+    suspend fun getDocument(id: String): NoteDocument? = notes.get(id)?.let { NoteCodec.decode(it.content) }
+
+    suspend fun createNote(folderId: String?, document: NoteDocument = NoteDocument.new()): String {
+        val now = clock()
+        val id = newId()
+        db.withTransaction {
+            notes.upsert(derive(blankEntity(id, folderId, now), document))
+            tags.replace(id, document.tags())
+        }
+        return id
+    }
+
+    /** Saves new content. Does nothing if the content did not change. */
+    suspend fun saveDocument(id: String, document: NoteDocument) = db.withTransaction {
+        val existing = notes.get(id) ?: return@withTransaction
+        val updated = derive(existing, document)
+        if (updated.content == existing.content) return@withTransaction
+        notes.upsert(updated.copy(updatedAt = clock(), revision = existing.revision + 1))
+        tags.replace(id, document.tags())
+    }
+
+    suspend fun setPinned(id: String, pinned: Boolean) = update(id, touch = false) { it.copy(pinned = pinned) }
+
+    suspend fun moveToFolder(id: String, folderId: String?) =
+        update(id, touch = false) { it.copy(folderId = folderId, trashedAt = null) }
+
+    suspend fun trash(id: String) = update(id, touch = false) { it.copy(trashedAt = clock()) }
+
+    suspend fun restore(id: String) = db.withTransaction {
+        val note = notes.get(id) ?: return@withTransaction
+        // Restore into the original folder unless it was deleted meanwhile.
+        val folderAlive = note.folderId?.let { folders.get(it)?.deletedAt == null } ?: true
+        notes.upsert(
+            note.copy(
+                trashedAt = null,
+                folderId = if (folderAlive) note.folderId else null,
+                revision = note.revision + 1,
+            ),
+        )
+    }
+
+    suspend fun duplicate(id: String): String? {
+        val doc = getDocument(id) ?: return null
+        val folderId = notes.get(id)?.folderId
+        // Fresh block ids so the copy is independent for future merging.
+        val copy = NoteDocument(blocks = doc.blocks.map { block ->
+            when (block) {
+                is TextBlock -> block.copy(id = newId())
+                is TableBlock -> block.copy(id = newId())
+                is AttachmentBlock -> block.copy(id = newId())
+                is DividerBlock -> block.copy(id = newId())
+                is UnknownBlock -> block
+            }
+        })
+        return createNote(folderId, copy)
+    }
+
+    /**
+     * Permanently deletes a note. It becomes a tombstone (content wiped) so the deletion can be
+     * propagated to other devices once sync exists.
+     */
+    suspend fun deletePermanently(id: String) = db.withTransaction {
+        val note = notes.get(id) ?: return@withTransaction
+        val now = clock()
+        if (note.syncedRevision == 0L) {
+            // Never left this device: nothing to propagate.
+            notes.hardDelete(id)
+        } else {
+            notes.upsert(
+                derive(note, NoteDocument()).copy(deletedAt = now, updatedAt = now, revision = note.revision + 1),
+            )
+        }
+        tags.clear(id)
+        attachments.deleteForNote(id)
+    }
+
+    /** Removes a note that was created but never written to. */
+    suspend fun discardIfEmpty(id: String): Boolean {
+        val doc = getDocument(id) ?: return false
+        if (!doc.isEmpty()) return false
+        deletePermanently(id)
+        return true
+    }
+
+    suspend fun emptyTrash() {
+        for (id in notes.allTrashed()) deletePermanently(id)
+    }
+
+    /** Apple Notes keeps deleted notes for 30 days. */
+    suspend fun purgeExpiredTrash() {
+        val cutoff = clock() - TimeUnit.DAYS.toMillis(TRASH_RETENTION_DAYS)
+        for (id in notes.trashedBefore(cutoff)) deletePermanently(id)
+    }
+
+    private suspend fun update(id: String, touch: Boolean, transform: (NoteEntity) -> NoteEntity) {
+        db.withTransaction {
+            val note = notes.get(id) ?: return@withTransaction
+            val now = clock()
+            notes.upsert(transform(note).copy(updatedAt = if (touch) now else note.updatedAt, revision = note.revision + 1))
+        }
+    }
+
+    // endregion
+
+    companion object {
+        const val TRASH_RETENTION_DAYS = 30L
+
+        private fun blankEntity(id: String, folderId: String?, now: Long) = NoteEntity(
+            id = id, folderId = folderId, content = "", title = "", preview = "", plainText = "",
+            firstAttachmentId = null, checklistDone = 0, checklistTotal = 0, pinned = false,
+            createdAt = now, updatedAt = now, trashedAt = null, deletedAt = null, revision = 1,
+        )
+
+        internal fun derive(entity: NoteEntity, document: NoteDocument): NoteEntity {
+            val (done, total) = document.checklistProgress()
+            return entity.copy(
+                content = NoteCodec.encode(document),
+                title = document.title,
+                preview = document.previewText(),
+                plainText = document.plainText(),
+                firstAttachmentId = document.blocks.filterIsInstance<AttachmentBlock>().firstOrNull()?.attachmentId,
+                checklistDone = done,
+                checklistTotal = total,
+            )
+        }
+
+        /** Turns user input into an FTS prefix query: every word must match the start of a word. */
+        internal fun ftsQuery(query: String): String? {
+            val terms = query.split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }
+            if (terms.isEmpty()) return null
+            return terms.joinToString(" ") { it.lowercase() + "*" }
+        }
+    }
+}

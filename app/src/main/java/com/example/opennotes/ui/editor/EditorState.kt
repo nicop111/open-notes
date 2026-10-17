@@ -1,0 +1,518 @@
+package com.example.opennotes.ui.editor
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.model.Mark
+import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.model.RichText
+import com.example.opennotes.core.model.TextBlock
+import com.example.opennotes.core.text.MarkdownShortcuts
+
+/** Invisible character kept at the start of every paragraph field to detect backspace at its start. */
+internal const val SENTINEL = '​'
+
+/** A request to move focus into a field and place the cursor; [token] makes repeated requests distinct. */
+data class FocusRequest(val field: RichFieldState, val selection: TextRange, val token: Int)
+
+/**
+ * Holds the blocks of the note being edited and implements all editing operations
+ * (splitting/merging paragraphs, list behaviour, formatting, tables, undo/redo).
+ */
+class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Boolean = { false }) {
+    val blocks = mutableStateListOf<EditorBlock>()
+
+    /** The field that currently has focus, used by the formatting toolbar. */
+    var focusedField by mutableStateOf<RichFieldState?>(null)
+        private set
+
+    var focusRequest by mutableStateOf<FocusRequest?>(null)
+        private set
+    private var focusToken = 0
+
+    /** Changes whenever the document content changes; observed for autosave and undo. */
+    var contentVersion by mutableIntStateOf(0)
+        private set
+
+    private val history = EditorHistory()
+    private var recordedVersion by mutableIntStateOf(0)
+
+    /** Content changed since the last undo step was recorded. */
+    val hasUnrecordedChanges: Boolean get() = contentVersion != recordedVersion
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+
+    init {
+        load(document)
+        history.reset(document)
+    }
+
+    private fun load(document: NoteDocument) {
+        blocks.clear()
+        val loaded = document.blocks.map(EditorBlock::from)
+        blocks.addAll(loaded.ifEmpty { listOf(TextEditorBlock(style = BlockStyle.Title)) })
+        ensureTrailingParagraph()
+    }
+
+    fun toDocument(): NoteDocument = NoteDocument(blocks = blocks.map { it.toBlock() })
+
+    // region Focus
+
+    fun onFocusChanged(field: RichFieldState, focused: Boolean) {
+        field.isFocused = focused
+        if (focused) focusedField = field
+        else if (focusedField === field) focusedField = null
+    }
+
+    fun requestFocus(field: RichFieldState, selection: TextRange = TextRange(field.rich.length)) {
+        field.selection = selection
+        focusRequest = FocusRequest(field, selection, ++focusToken)
+    }
+
+    fun focusEnd() {
+        val last = blocks.lastOrNull { it is TextEditorBlock } as? TextEditorBlock ?: return
+        requestFocus(last.field)
+    }
+
+    val focusedBlock: EditorBlock?
+        get() {
+            val field = focusedField ?: return null
+            return blocks.firstOrNull { block ->
+                when (block) {
+                    is TextEditorBlock -> block.field === field
+                    is TableEditorBlock -> block.position(field) != null
+                    else -> false
+                }
+            }
+        }
+
+    val focusedTextBlock: TextEditorBlock? get() = focusedBlock as? TextEditorBlock
+
+    // endregion
+
+    // region Text input
+
+    /** Value shown by the text field of a paragraph: sentinel + text. */
+    fun displayValue(block: TextEditorBlock): TextFieldValue {
+        val field = block.field
+        return TextFieldValue(
+            text = SENTINEL + field.rich.text,
+            selection = TextRange(field.selection.start + 1, field.selection.end + 1),
+            composition = field.composition?.let { TextRange(it.start + 1, it.end + 1) },
+        )
+    }
+
+    fun onParagraphValueChange(block: TextEditorBlock, value: TextFieldValue) {
+        val field = block.field
+        if (!value.text.startsWith(SENTINEL)) {
+            // The sentinel was deleted: backspace at the start of the paragraph.
+            val rest = value.text.replace(SENTINEL.toString(), "")
+            if (rest == field.rich.text) {
+                backspaceAtStart(block)
+            } else {
+                // The selection included the sentinel and was replaced (e.g. select all + type).
+                field.rich = field.rich.withText(rest, field.typingMarks)
+                field.typingMarks = null
+                field.selection = TextRange((value.selection.end).coerceIn(0, rest.length))
+                field.composition = null
+                changed()
+            }
+            return
+        }
+        val text = value.text.substring(1).replace(SENTINEL.toString(), "")
+        val selection = TextRange((value.selection.start - 1).coerceAtLeast(0), (value.selection.end - 1).coerceAtLeast(0))
+        val composition = value.composition?.let { TextRange((it.start - 1).coerceAtLeast(0), (it.end - 1).coerceAtLeast(0)) }
+
+        if (text == field.rich.text) {
+            if (selection != field.selection) field.typingMarks = null
+            field.selection = selection
+            field.composition = composition
+            return
+        }
+
+        if ('\n' in text) {
+            handleNewlines(block, text, selection)
+            return
+        }
+
+        field.rich = field.rich.withText(text, field.typingMarks)
+        field.typingMarks = null
+        field.selection = selection
+        field.composition = composition
+        applyShortcut(block)
+        changed()
+    }
+
+    fun onCellValueChange(field: RichFieldState, value: TextFieldValue) {
+        if (value.text == field.rich.text) {
+            if (value.selection != field.selection) field.typingMarks = null
+            field.selection = value.selection
+            field.composition = value.composition
+            return
+        }
+        field.rich = field.rich.withText(value.text, field.typingMarks)
+        field.typingMarks = null
+        field.selection = value.selection
+        field.composition = value.composition
+        changed()
+    }
+
+    private fun applyShortcut(block: TextEditorBlock) {
+        if (block.style != BlockStyle.Body) return
+        val field = block.field
+        val (length, style) = MarkdownShortcuts.match(field.rich.text) ?: return
+        if (field.selection.start != length) return
+        field.rich = field.rich.replace(0, length, "")
+        field.selection = TextRange(0)
+        field.composition = null
+        block.style = style
+    }
+
+    /** Enter key or pasted text containing line breaks. */
+    private fun handleNewlines(block: TextEditorBlock, text: String, selection: TextRange) {
+        val field = block.field
+        val previousText = field.rich.text
+        // Enter on an empty list item / quote leaves the list instead of adding an item.
+        if (text == "\n" && previousText.isEmpty() && block.style != BlockStyle.Body) {
+            if (block.indent > 0) block.indent -= 1
+            else block.style = BlockStyle.Body
+            field.composition = null
+            changed()
+            return
+        }
+
+        val updated = field.rich.withText(text, field.typingMarks)
+        field.typingMarks = null
+        val pieces = mutableListOf<RichText>()
+        var start = 0
+        updated.text.forEachIndexed { i, c ->
+            if (c == '\n') {
+                pieces += updated.subText(start, i)
+                start = i + 1
+            }
+        }
+        pieces += updated.subText(start)
+
+        // The cursor ends up after the inserted text: count newlines before it.
+        val cursor = selection.end.coerceIn(0, updated.length)
+        val pieceIndex = updated.text.substring(0, cursor).count { it == '\n' }
+        val offsetInPiece = cursor - (updated.text.lastIndexOf('\n', cursor - 1) + 1)
+
+        field.rich = pieces.first()
+        field.composition = null
+        val nextStyle = when {
+            block.style.continuesOnEnter -> block.style
+            else -> BlockStyle.Body
+        }
+        val index = blocks.indexOf(block)
+        val created = pieces.drop(1).map { piece ->
+            TextEditorBlock(style = nextStyle, indent = if (nextStyle == block.style) block.indent else 0, field = RichFieldState(piece))
+        }
+        blocks.addAll(index + 1, created)
+        val target = if (pieceIndex == 0) block else created[pieceIndex - 1]
+        requestFocus(target.field, TextRange(offsetInPiece))
+        changed()
+    }
+
+    private fun backspaceAtStart(block: TextEditorBlock) {
+        val field = block.field
+        when {
+            block.indent > 0 -> block.indent -= 1
+            block.style.isList || block.style == BlockStyle.Quote || block.style == BlockStyle.Monospaced -> block.style = BlockStyle.Body
+            else -> {
+                val index = blocks.indexOf(block)
+                val previous = blocks.getOrNull(index - 1)
+                when (previous) {
+                    null -> {}
+                    is TextEditorBlock -> {
+                        val joinAt = previous.field.rich.length
+                        previous.field.rich = previous.field.rich + field.rich
+                        blocks.removeAt(index)
+                        if (focusedField === field) focusedField = null
+                        requestFocus(previous.field, TextRange(joinAt))
+                    }
+                    is TableEditorBlock -> {
+                        if (field.rich.text.isEmpty() && index != blocks.lastIndex) blocks.removeAt(index)
+                        val lastRow = previous.rows.lastOrNull()
+                        lastRow?.cells?.lastOrNull()?.let { requestFocus(it) }
+                    }
+                    else -> blocks.removeAt(index - 1)
+                }
+            }
+        }
+        // Re-render the sentinel and keep the cursor at the start.
+        field.selection = TextRange(0)
+        field.composition = null
+        changed()
+    }
+
+    // endregion
+
+    // region Formatting
+
+    /** Applies a paragraph style to the focused paragraph; applying a list style again removes it. */
+    fun setStyle(style: BlockStyle) {
+        val block = focusedTextBlock ?: return
+        block.style = if (block.style == style && style != BlockStyle.Body) BlockStyle.Body else style
+        if (!block.style.isList && block.style != BlockStyle.Quote) block.indent = 0
+        changed()
+    }
+
+    fun indent(delta: Int) {
+        val block = focusedTextBlock ?: return
+        block.indent = (block.indent + delta).coerceIn(0, TextBlock.MAX_INDENT)
+        changed()
+    }
+
+    fun toggleMark(mark: Mark, value: String? = null) {
+        val field = focusedField ?: return
+        val before = field.rich
+        field.toggleMark(mark, value)
+        if (field.rich != before) changed()
+    }
+
+    fun setLink(url: String?) {
+        val field = focusedField ?: return
+        field.setLink(url)
+        changed()
+    }
+
+    fun clearFormatting() {
+        val field = focusedField ?: return
+        field.clearFormatting()
+        changed()
+    }
+
+    fun toggleChecked(block: TextEditorBlock) {
+        block.checked = !block.checked
+        if (sortCheckedItems()) sortChecklistGroup(block)
+        changed()
+    }
+
+    /** Moves checked items to the end of the contiguous checklist the block belongs to. */
+    private fun sortChecklistGroup(block: TextEditorBlock) {
+        val index = blocks.indexOf(block)
+        fun isItem(b: EditorBlock?) = b is TextEditorBlock && b.style == BlockStyle.Checklist
+        var start = index
+        while (isItem(blocks.getOrNull(start - 1))) start--
+        var end = index
+        while (isItem(blocks.getOrNull(end + 1))) end++
+        val group = blocks.subList(start, end + 1).map { it as TextEditorBlock }
+        val sorted = group.filter { !it.checked } + group.filter { it.checked }
+        if (sorted == group) return
+        for (i in sorted.indices) blocks[start + i] = sorted[i]
+    }
+
+    fun toggleChecklist() {
+        val block = focusedTextBlock
+        if (block == null) {
+            // Nothing focused: append a new checklist item at the end.
+            val last = blocks.lastOrNull() as? TextEditorBlock
+            val target = if (last != null && last.field.rich.text.isEmpty()) last
+            else TextEditorBlock().also { blocks.add(it) }
+            target.style = BlockStyle.Checklist
+            requestFocus(target.field)
+            changed()
+            return
+        }
+        setStyle(BlockStyle.Checklist)
+    }
+
+    // endregion
+
+    // region Inserting blocks
+
+    /** Inserts [newBlock] after the focused paragraph, splitting it at the cursor if needed. */
+    fun insertBlock(newBlock: EditorBlock) {
+        val anchor = focusedBlock
+        val index: Int
+        if (anchor is TextEditorBlock) {
+            val field = anchor.field
+            val cursor = field.selection.end
+            val i = blocks.indexOf(anchor)
+            if (field.rich.text.isEmpty() && anchor.style != BlockStyle.Title) {
+                blocks.removeAt(i)
+                index = i
+            } else if (cursor < field.rich.length && cursor > 0) {
+                val (left, right) = field.rich.splitAt(cursor)
+                field.rich = left
+                blocks.add(i + 1, TextEditorBlock(style = anchor.style, indent = anchor.indent, field = RichFieldState(right)))
+                index = i + 1
+            } else if (cursor == 0 && field.rich.length > 0) {
+                index = i
+            } else {
+                index = i + 1
+            }
+        } else if (anchor != null) {
+            index = blocks.indexOf(anchor) + 1
+        } else {
+            val last = blocks.lastOrNull()
+            index = if (last is TextEditorBlock && last.field.rich.text.isEmpty() && blocks.size > 1) {
+                blocks.removeAt(blocks.lastIndex)
+                blocks.size
+            } else {
+                blocks.size
+            }
+        }
+        blocks.add(index, newBlock)
+        ensureTrailingParagraph()
+        when (newBlock) {
+            is TableEditorBlock -> newBlock.cell(0, 0)?.let { requestFocus(it) }
+            else -> (blocks.getOrNull(index + 1) as? TextEditorBlock)?.let { requestFocus(it.field, TextRange(0)) }
+        }
+        changed()
+    }
+
+    fun insertTable(rows: Int = 3, columns: Int = 3) {
+        insertBlock(
+            TableEditorBlock(rows = List(rows) { TableRowState(cells = List(columns) { RichFieldState(RichText.Empty) }) }),
+        )
+    }
+
+    fun insertDivider() = insertBlock(DividerEditorBlock())
+
+    fun insertAttachment(attachmentId: String) = insertBlock(AttachmentEditorBlock(attachmentId = attachmentId))
+
+    fun removeBlock(block: EditorBlock) {
+        val index = blocks.indexOf(block)
+        if (index < 0) return
+        blocks.removeAt(index)
+        if (blocks.isEmpty()) blocks.add(TextEditorBlock(style = BlockStyle.Title))
+        ensureTrailingParagraph()
+        changed()
+    }
+
+    /** There is always an editable paragraph after a table or attachment so the user can keep typing. */
+    private fun ensureTrailingParagraph() {
+        if (blocks.lastOrNull() !is TextEditorBlock) blocks.add(TextEditorBlock())
+    }
+
+    // endregion
+
+    // region Tables
+
+    fun tableAction(table: TableEditorBlock, action: TableAction) {
+        val field = focusedField
+        val (row, column) = field?.let(table::position) ?: (0 to 0)
+        when (action) {
+            TableAction.AddRowAbove -> table.insertRow(row)
+            TableAction.AddRowBelow -> table.insertRow(row + 1)
+            TableAction.AddColumnLeft -> table.insertColumn(column)
+            TableAction.AddColumnRight -> table.insertColumn(column + 1)
+            TableAction.DeleteRow -> if (table.rows.size > 1) table.removeRow(row) else removeBlock(table)
+            TableAction.DeleteColumn -> if (table.columnCount > 1) table.removeColumn(column) else removeBlock(table)
+            TableAction.ToggleHeader -> table.headerRow = !table.headerRow
+            TableAction.DeleteTable -> removeBlock(table)
+        }
+        when (action) {
+            TableAction.AddRowBelow -> table.cell(row + 1, column)
+            TableAction.AddRowAbove -> table.cell(row, column)
+            TableAction.AddColumnRight -> table.cell(row, column + 1)
+            TableAction.AddColumnLeft -> table.cell(row, column)
+            TableAction.DeleteRow -> table.cell(row.coerceAtMost(table.rows.lastIndex), column)
+            TableAction.DeleteColumn -> table.cell(row, column.coerceAtMost(table.columnCount - 1))
+            else -> null
+        }?.let { requestFocus(it) }
+        changed()
+    }
+
+    /** Moves to the next cell, adding a row at the end of the table. */
+    fun nextCell(table: TableEditorBlock, field: RichFieldState) {
+        val (row, column) = table.position(field) ?: return
+        val next = table.cell(row, column + 1) ?: table.cell(row + 1, 0) ?: run {
+            table.insertRow(table.rows.size)
+            changed()
+            table.cell(row + 1, 0)
+        }
+        next?.let { requestFocus(it) }
+    }
+
+    // endregion
+
+    // region History
+
+    private fun changed() {
+        contentVersion++
+    }
+
+    /** Called (debounced) by the screen after content changes, to record an undo step. */
+    fun recordHistory() {
+        history.record(toDocument())
+        recordedVersion = contentVersion
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+    }
+
+    fun undo() = restore(history.undo(toDocument()))
+
+    fun redo() = restore(history.redo())
+
+    private fun restore(document: NoteDocument?) {
+        document ?: return
+        val focusedId = focusedBlock?.id
+        load(document)
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        val target = blocks.firstOrNull { it.id == focusedId } as? TextEditorBlock
+            ?: blocks.lastOrNull { it is TextEditorBlock } as? TextEditorBlock
+        target?.let { requestFocus(it.field) }
+        contentVersion++
+        recordedVersion = contentVersion
+    }
+
+    // endregion
+}
+
+enum class TableAction {
+    AddRowAbove, AddRowBelow, AddColumnLeft, AddColumnRight, DeleteRow, DeleteColumn, ToggleHeader, DeleteTable,
+}
+
+/** Linear undo history of document snapshots. */
+private class EditorHistory(private val limit: Int = 100) {
+    private val undoStack = ArrayDeque<NoteDocument>()
+    private val redoStack = ArrayDeque<NoteDocument>()
+    private var current: NoteDocument? = null
+
+    val canUndo get() = undoStack.isNotEmpty()
+    val canRedo get() = redoStack.isNotEmpty()
+
+    fun reset(document: NoteDocument) {
+        undoStack.clear()
+        redoStack.clear()
+        current = document
+    }
+
+    fun record(document: NoteDocument) {
+        val previous = current
+        if (previous == document) return
+        if (previous != null) {
+            undoStack.addLast(previous)
+            if (undoStack.size > limit) undoStack.removeFirst()
+        }
+        redoStack.clear()
+        current = document
+    }
+
+    fun undo(live: NoteDocument): NoteDocument? {
+        // Unrecorded live changes count as the latest step.
+        record(live)
+        val target = undoStack.removeLastOrNull() ?: return null
+        current?.let { redoStack.addLast(it) }
+        current = target
+        return target
+    }
+
+    fun redo(): NoteDocument? {
+        val target = redoStack.removeLastOrNull() ?: return null
+        current?.let { undoStack.addLast(it) }
+        current = target
+        return target
+    }
+}

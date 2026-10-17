@@ -1,0 +1,68 @@
+package com.example.opennotes.data.settings
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+enum class ThemeMode { System, Light, Dark }
+
+enum class NoteSort { DateEdited, DateCreated, Title }
+
+enum class NotesLayout { List, Gallery }
+
+data class Settings(
+    val themeMode: ThemeMode = ThemeMode.System,
+    val dynamicColor: Boolean = true,
+    val sort: NoteSort = NoteSort.DateEdited,
+    val groupByDate: Boolean = true,
+    val layout: NotesLayout = NotesLayout.List,
+    /** Whether new notes start with a Title line, like Apple Notes' default. */
+    val startWithTitle: Boolean = true,
+    /** Move checked checklist items to the bottom of their list. */
+    val sortCheckedItems: Boolean = false,
+)
+
+private val Context.dataStore by preferencesDataStore(name = "settings")
+
+class SettingsRepository(private val context: Context) {
+    private object Keys {
+        val theme = stringPreferencesKey("theme")
+        val dynamicColor = booleanPreferencesKey("dynamic_color")
+        val sort = stringPreferencesKey("sort")
+        val groupByDate = booleanPreferencesKey("group_by_date")
+        val layout = stringPreferencesKey("layout")
+        val startWithTitle = booleanPreferencesKey("start_with_title")
+        val sortCheckedItems = booleanPreferencesKey("sort_checked_items")
+    }
+
+    val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
+
+    private fun Preferences.toSettings(): Settings {
+        val defaults = Settings()
+        return Settings(
+            themeMode = enumOr(this[Keys.theme], defaults.themeMode),
+            dynamicColor = this[Keys.dynamicColor] ?: defaults.dynamicColor,
+            sort = enumOr(this[Keys.sort], defaults.sort),
+            groupByDate = this[Keys.groupByDate] ?: defaults.groupByDate,
+            layout = enumOr(this[Keys.layout], defaults.layout),
+            startWithTitle = this[Keys.startWithTitle] ?: defaults.startWithTitle,
+            sortCheckedItems = this[Keys.sortCheckedItems] ?: defaults.sortCheckedItems,
+        )
+    }
+
+    suspend fun setThemeMode(value: ThemeMode) = context.dataStore.edit { it[Keys.theme] = value.name }
+    suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
+    suspend fun setSort(value: NoteSort) = context.dataStore.edit { it[Keys.sort] = value.name }
+    suspend fun setGroupByDate(value: Boolean) = context.dataStore.edit { it[Keys.groupByDate] = value }
+    suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
+    suspend fun setStartWithTitle(value: Boolean) = context.dataStore.edit { it[Keys.startWithTitle] = value }
+    suspend fun setSortCheckedItems(value: Boolean) = context.dataStore.edit { it[Keys.sortCheckedItems] = value }
+}
+
+private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
+    name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default

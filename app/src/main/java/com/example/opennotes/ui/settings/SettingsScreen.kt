@@ -1,0 +1,138 @@
+package com.example.opennotes.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.opennotes.BuildConfig
+import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.data.settings.ThemeMode
+import com.example.opennotes.ui.folders.GroupedCard
+import com.example.opennotes.ui.folders.SectionHeader
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(onBack: () -> Unit, extraContent: @Composable () -> Unit = {}) {
+    val app = LocalContext.current.applicationContext as OpenNotesApp
+    val repo = app.container.settings
+    val settings by repo.settings.collectAsStateWithLifecycle(Settings())
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            LargeTopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 32.dp),
+        ) {
+            SectionHeader("Appearance")
+            GroupedCard {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 8.dp))
+                    SingleChoiceSegmentedButtonRow {
+                        val modes = ThemeMode.entries
+                        modes.forEachIndexed { i, mode ->
+                            SegmentedButton(
+                                selected = settings.themeMode == mode,
+                                onClick = { scope.launch { repo.setThemeMode(mode) } },
+                                shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                            ) { Text(mode.name) }
+                        }
+                    }
+                }
+                SwitchRow("Dynamic color", "Use colors from your wallpaper", settings.dynamicColor) {
+                    scope.launch { repo.setDynamicColor(it) }
+                }
+            }
+
+            SectionHeader("Notes")
+            GroupedCard {
+                SwitchRow("New notes start with a title", "The first line of a new note uses the Title style", settings.startWithTitle) {
+                    scope.launch { repo.setStartWithTitle(it) }
+                }
+                SwitchRow("Sort checked items", "Move checked items to the bottom of a checklist", settings.sortCheckedItems) {
+                    scope.launch { repo.setSortCheckedItems(it) }
+                }
+                SwitchRow("Group notes by date", null, settings.groupByDate) {
+                    scope.launch { repo.setGroupByDate(it) }
+                }
+            }
+
+            extraContent()
+
+            SectionHeader("About")
+            GroupedCard {
+                ListItem(
+                    headlineContent = { Text("Open Notes") },
+                    supportingContent = {
+                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION} · all data is stored on this device")
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable { onChange(!checked) },
+    )
+}
+
+@Composable
+fun ActionRow(title: String, subtitle: String?, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}

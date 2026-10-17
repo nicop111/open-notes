@@ -1,0 +1,231 @@
+package com.example.opennotes.ui.editor
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatClear
+import androidx.compose.material.icons.filled.FormatItalic
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.model.Mark
+
+/**
+ * Bottom toolbar of the editor, shown above the keyboard. The "Aa" button expands a
+ * formatting panel with paragraph styles, inline marks and list controls.
+ */
+@Composable
+fun EditorToolbar(
+    state: EditorState,
+    showFormatting: Boolean,
+    onToggleFormatting: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onDraw: () -> Unit,
+    onLink: () -> Unit,
+    keyboardVisible: Boolean,
+    onHideKeyboard: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
+        Column {
+            AnimatedVisibility(visible = showFormatting) {
+                FormattingPanel(state, onLink)
+            }
+            if (showFormatting) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                IconToggleButton(checked = showFormatting, onCheckedChange = { onToggleFormatting() }) {
+                    Icon(Icons.Outlined.TextFields, "Formatting")
+                }
+                IconButton(onClick = state::toggleChecklist) { Icon(Icons.Outlined.CheckCircle, "Checklist") }
+                IconButton(onClick = { state.insertTable() }) { Icon(Icons.Outlined.TableChart, "Insert table") }
+                AttachMenu(onPickImage, onPickFile, onDivider = state::insertDivider)
+                IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }
+                if (keyboardVisible) {
+                    IconButton(onClick = onHideKeyboard) { Icon(Icons.Outlined.KeyboardHide, "Hide keyboard") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachMenu(onPickImage: () -> Unit, onPickFile: () -> Unit, onDivider: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.AttachFile, "Attach") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Photo") },
+                leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                onClick = { open = false; onPickImage() },
+            )
+            DropdownMenuItem(
+                text = { Text("File") },
+                leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                onClick = { open = false; onPickFile() },
+            )
+            DropdownMenuItem(
+                text = { Text("Divider line") },
+                leadingIcon = { Icon(Icons.Filled.HorizontalRule, null) },
+                onClick = { open = false; onDivider() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
+    val field = state.focusedField
+    val block = state.focusedTextBlock
+    val enabled = field != null
+    Column(Modifier.padding(vertical = 8.dp)) {
+        // Paragraph styles
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                BlockStyle.Title to "Title",
+                BlockStyle.Heading to "Heading",
+                BlockStyle.Subheading to "Subheading",
+                BlockStyle.Body to "Body",
+                BlockStyle.Monospaced to "Monospaced",
+            ).forEach { (style, label) ->
+                FilterChip(
+                    selected = block?.style == style,
+                    onClick = { state.setStyle(style) },
+                    enabled = block != null,
+                    label = { Text(label, style = MaterialTheme.typography.forBlock(style).let { MaterialTheme.typography.labelLarge.copy(fontWeight = it.fontWeight, fontFamily = it.fontFamily) }) },
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        // Inline marks
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MarkButton(state, Mark.Bold, Icons.Filled.FormatBold, "Bold", enabled)
+            MarkButton(state, Mark.Italic, Icons.Filled.FormatItalic, "Italic", enabled)
+            MarkButton(state, Mark.Underline, Icons.Filled.FormatUnderlined, "Underline", enabled)
+            MarkButton(state, Mark.Strikethrough, Icons.Filled.FormatStrikethrough, "Strikethrough", enabled)
+            MarkButton(state, Mark.Highlight, Icons.Outlined.Brush, "Highlight", enabled)
+            MarkButton(state, Mark.Code, Icons.Filled.Code, "Inline code", enabled)
+            FilledTonalIconToggleButton(
+                checked = field?.hasActiveMark(Mark.Link) == true,
+                onCheckedChange = { onLink() },
+                enabled = enabled,
+            ) { Icon(Icons.Filled.Link, "Link") }
+            IconButton(onClick = state::clearFormatting, enabled = enabled) { Icon(Icons.Filled.FormatClear, "Clear formatting") }
+        }
+        // Lists and indentation
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StyleButton(state, block?.style, BlockStyle.BulletList, Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list")
+            StyleButton(state, block?.style, BlockStyle.DashedList, Icons.Filled.Remove, "Dashed list")
+            StyleButton(state, block?.style, BlockStyle.NumberedList, Icons.Filled.FormatListNumbered, "Numbered list")
+            StyleButton(state, block?.style, BlockStyle.Checklist, Icons.Filled.Checklist, "Checklist")
+            StyleButton(state, block?.style, BlockStyle.Quote, Icons.Filled.FormatQuote, "Block quote")
+            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = { state.indent(-1) }, enabled = block != null && block.indent > 0) {
+                Icon(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Decrease indent")
+            }
+            IconButton(onClick = { state.indent(1) }, enabled = block != null) {
+                Icon(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Increase indent")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkButton(state: EditorState, mark: Mark, icon: ImageVector, label: String, enabled: Boolean) {
+    FilledTonalIconToggleButton(
+        checked = state.focusedField?.hasActiveMark(mark) == true,
+        onCheckedChange = { state.toggleMark(mark) },
+        enabled = enabled,
+    ) { Icon(icon, label) }
+}
+
+@Composable
+private fun StyleButton(
+    state: EditorState,
+    current: BlockStyle?,
+    style: BlockStyle,
+    icon: ImageVector,
+    label: String,
+) {
+    FilledTonalIconToggleButton(
+        checked = current == style,
+        onCheckedChange = { state.setStyle(style) },
+        enabled = current != null,
+    ) { Icon(icon, label) }
+}

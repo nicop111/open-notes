@@ -1,0 +1,94 @@
+package com.example.opennotes.ui.notes
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.data.db.NoteSummary
+import com.example.opennotes.data.repo.NoteFilter
+import com.example.opennotes.data.settings.NoteSort
+import com.example.opennotes.data.settings.NotesLayout
+import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
+import com.example.opennotes.ui.common.dateSection
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class NoteSection(val title: String, val notes: List<NoteSummary>)
+
+data class NotesListUiState(
+    val title: String = "",
+    val sections: List<NoteSection> = emptyList(),
+    val count: Int = 0,
+    val settings: Settings = Settings(),
+    val loaded: Boolean = false,
+)
+
+class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) : ViewModel() {
+    private val repo = app.container.notes
+    private val settingsRepo = app.container.settings
+
+    private val title = flow {
+        emit(
+            when (filter) {
+                NoteFilter.All -> "All Notes"
+                NoteFilter.Trash -> "Recently Deleted"
+                is NoteFilter.WithTag -> "#${filter.tag}"
+                is NoteFilter.InFolder -> filter.folderId?.let { repo.getFolder(it)?.name } ?: DEFAULT_FOLDER_NAME
+            },
+        )
+    }
+
+    val state: StateFlow<NotesListUiState> = combine(
+        repo.observeNotes(filter),
+        settingsRepo.settings,
+        title,
+    ) { notes, settings, title ->
+        NotesListUiState(
+            title = title,
+            sections = sections(notes, settings),
+            count = notes.size,
+            settings = settings,
+            loaded = true,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NotesListUiState())
+
+    private fun sections(notes: List<NoteSummary>, settings: Settings): List<NoteSection> {
+        val sorted = when (settings.sort) {
+            NoteSort.DateEdited -> notes.sortedByDescending { it.updatedAt }
+            NoteSort.DateCreated -> notes.sortedByDescending { it.createdAt }
+            NoteSort.Title -> notes.sortedBy { it.title.ifBlank { "￿" }.lowercase() }
+        }
+        if (filter == NoteFilter.Trash) return listOf(NoteSection("", sorted.sortedByDescending { it.trashedAt }))
+        val pinned = sorted.filter { it.pinned }
+        val others = sorted.filterNot { it.pinned }
+        val result = mutableListOf<NoteSection>()
+        if (pinned.isNotEmpty()) result += NoteSection("Pinned", pinned)
+        if (settings.groupByDate && settings.sort != NoteSort.Title) {
+            others.groupBy {
+                dateSection(if (settings.sort == NoteSort.DateCreated) it.createdAt else it.updatedAt)
+            }.forEach { (title, group) -> result += NoteSection(title, group) }
+        } else if (others.isNotEmpty()) {
+            result += NoteSection(if (pinned.isNotEmpty()) "Notes" else "", others)
+        }
+        return result
+    }
+
+    fun setSort(sort: NoteSort) = viewModelScope.launch { settingsRepo.setSort(sort) }
+    fun setGroupByDate(value: Boolean) = viewModelScope.launch { settingsRepo.setGroupByDate(value) }
+    fun setLayout(layout: NotesLayout) = viewModelScope.launch { settingsRepo.setLayout(layout) }
+
+    fun togglePin(note: NoteSummary) = viewModelScope.launch { repo.setPinned(note.id, !note.pinned) }
+    fun trash(id: String) = viewModelScope.launch { repo.trash(id) }
+    fun restore(id: String) = viewModelScope.launch { repo.restore(id) }
+    fun deleteForever(id: String) = viewModelScope.launch { repo.deletePermanently(id) }
+    fun emptyTrash() = viewModelScope.launch { repo.emptyTrash() }
+    fun move(id: String, folderId: String?) = viewModelScope.launch { repo.moveToFolder(id, folderId) }
+    fun duplicate(id: String) = viewModelScope.launch { repo.duplicate(id) }
+
+    /** Folder that new notes created from this list go into. */
+    val newNoteFolderId: String? get() = (filter as? NoteFilter.InFolder)?.folderId
+}

@@ -1,0 +1,115 @@
+package com.example.opennotes.data.db
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.FtsOptions
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/*
+ * Sync bookkeeping shared by all tables:
+ *  - revision: incremented on every local change,
+ *  - syncedRevision: the revision last confirmed by the server (0 = never synced),
+ *    so "dirty" rows are those where revision > syncedRevision,
+ *  - deletedAt: tombstone timestamp; tombstoned rows keep only their id and metadata.
+ */
+
+@Entity(tableName = "folders", indices = [Index("parentId")])
+data class FolderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val parentId: String?,
+    val sortOrder: Int,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long?,
+    val revision: Long,
+    val syncedRevision: Long = 0,
+)
+
+@Entity(
+    tableName = "notes",
+    indices = [Index("folderId"), Index("updatedAt"), Index("trashedAt"), Index("deletedAt")],
+)
+data class NoteEntity(
+    @PrimaryKey val id: String,
+    /** null = the default "Notes" folder that exists on every device. */
+    val folderId: String?,
+    /** [com.example.opennotes.core.model.NoteDocument] as JSON. */
+    val content: String,
+    // Derived from content for listing and searching without parsing JSON.
+    val title: String,
+    val preview: String,
+    @ColumnInfo(name = "plainText") val plainText: String,
+    val firstAttachmentId: String?,
+    val checklistDone: Int,
+    val checklistTotal: Int,
+    val pinned: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val trashedAt: Long?,
+    val deletedAt: Long?,
+    val revision: Long,
+    val syncedRevision: Long = 0,
+)
+
+@Fts4(contentEntity = NoteEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
+@Entity(tableName = "notes_fts")
+data class NoteFtsEntity(
+    val title: String,
+    @ColumnInfo(name = "plainText") val plainText: String,
+)
+
+@Entity(tableName = "note_tags", primaryKeys = ["noteId", "tag"], indices = [Index("tag")])
+data class NoteTagEntity(
+    val noteId: String,
+    val tag: String,
+)
+
+@Entity(tableName = "attachments", indices = [Index("noteId"), Index("sha256")])
+data class AttachmentEntity(
+    @PrimaryKey val id: String,
+    val noteId: String,
+    val mimeType: String,
+    val fileName: String,
+    val byteSize: Long,
+    val sha256: String,
+    val width: Int?,
+    val height: Int?,
+    val createdAt: Long,
+    val deletedAt: Long?,
+    val revision: Long = 1,
+    val syncedRevision: Long = 0,
+)
+
+/** Lightweight projection used by note lists. */
+data class NoteSummary(
+    val id: String,
+    val folderId: String?,
+    val title: String,
+    val preview: String,
+    val firstAttachmentId: String?,
+    val checklistDone: Int,
+    val checklistTotal: Int,
+    val pinned: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val trashedAt: Long?,
+)
+
+/** A search hit; [snippet] marks matches with ⟦ and ⟧. */
+data class SearchResult(
+    @androidx.room.Embedded val note: NoteSummary,
+    val snippet: String,
+)
+
+data class FolderWithCount(
+    val id: String,
+    val name: String,
+    val parentId: String?,
+    val sortOrder: Int,
+    val noteCount: Int,
+)
+
+data class TagWithCount(val tag: String, val noteCount: Int)

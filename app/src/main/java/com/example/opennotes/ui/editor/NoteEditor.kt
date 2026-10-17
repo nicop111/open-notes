@@ -1,0 +1,464 @@
+package com.example.opennotes.ui.editor
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.text.listNumbers
+import com.example.opennotes.core.text.numberLabel
+import com.example.opennotes.data.db.AttachmentEntity
+import java.io.File
+
+/** Resolves attachment metadata and files for rendering. */
+interface AttachmentResolver {
+    suspend fun metadata(id: String): AttachmentEntity?
+    fun file(id: String): File
+}
+
+@Composable
+fun NoteEditor(
+    state: EditorState,
+    attachments: AttachmentResolver,
+    onOpenAttachment: (String) -> Unit,
+    onShareAttachment: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
+) {
+    val blocks = state.blocks
+    val numbers = listNumbers(blocks.map { it.toBlock() })
+    Column(modifier) {
+        header()
+        blocks.forEachIndexed { index, block ->
+            key(block.id) {
+                when (block) {
+                    is TextEditorBlock -> ParagraphField(
+                        state = state,
+                        block = block,
+                        number = numbers.getOrNull(index),
+                        isOnlyBlock = blocks.size <= 2 && index == 0,
+                    )
+                    is TableEditorBlock -> TableView(state, block)
+                    is AttachmentEditorBlock -> AttachmentView(
+                        block = block,
+                        resolver = attachments,
+                        onOpen = { onOpenAttachment(block.attachmentId) },
+                        onShare = { onShareAttachment(block.attachmentId) },
+                        onDelete = { state.removeBlock(block) },
+                    )
+                    is DividerEditorBlock -> DividerView(onDelete = { state.removeBlock(block) })
+                    is UnknownEditorBlock -> UnknownBlockView(block)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusEffect(state: EditorState, field: RichFieldState) {
+    val request = state.focusRequest
+    LaunchedEffect(request) {
+        if (request != null && request.field === field) {
+            // Wait a frame so newly inserted fields are attached before requesting focus.
+            withFrameNanos { }
+            runCatching { field.focusRequester.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: Int?, isOnlyBlock: Boolean) {
+    val field = block.field
+    val typography = MaterialTheme.typography
+    val colors = MaterialTheme.colorScheme
+    val markColors = markColors()
+    val checkedDim = block.style == BlockStyle.Checklist && block.checked
+    val baseStyle = typography.forBlock(block.style).copy(
+        color = if (checkedDim) colors.onSurfaceVariant else colors.onSurface,
+    )
+    FocusEffect(state, field)
+
+    val topPadding = when (block.style) {
+        BlockStyle.Title -> 4.dp
+        BlockStyle.Heading, BlockStyle.Subheading -> 10.dp
+        else -> 0.dp
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = topPadding)
+            .padding(start = (block.indent * 24).dp)
+            .then(
+                if (block.style == BlockStyle.Monospaced) {
+                    Modifier
+                        .padding(vertical = 1.dp)
+                        .background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                } else {
+                    Modifier
+                },
+            ),
+        verticalAlignment = Alignment.Top,
+    ) {
+        when (block.style) {
+            BlockStyle.BulletList -> ListMarker(if (block.indent % 2 == 0) "•" else "◦", baseStyle)
+            BlockStyle.DashedList -> ListMarker("–", baseStyle)
+            BlockStyle.NumberedList -> ListMarker(numberLabel(number ?: 1, block.indent), baseStyle, wide = true)
+            BlockStyle.Checklist -> ChecklistCircle(
+                checked = block.checked,
+                lineHeight = baseStyle,
+                onToggle = { state.toggleChecked(block) },
+            )
+            BlockStyle.Quote -> Box(
+                Modifier
+                    .padding(end = 12.dp)
+                    .width(3.dp)
+                    .height(with(LocalDensity.current) { baseStyle.lineHeight.toDp() })
+                    .background(colors.outline, RoundedCornerShape(2.dp)),
+            )
+            else -> {}
+        }
+        BasicTextField(
+            value = state.displayValue(block),
+            onValueChange = { state.onParagraphValueChange(block, it) },
+            textStyle = baseStyle,
+            cursorBrush = SolidColor(colors.primary),
+            visualTransformation = RichTextTransformation(field.rich, markColors, sentinel = true),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(field.focusRequester)
+                .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                        if (block.style.isList || block.style == BlockStyle.Quote) {
+                            state.indent(if (event.isShiftPressed) -1 else 1)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                },
+            decorationBox = { inner ->
+                Box {
+                    if (isOnlyBlock && field.rich.text.isEmpty() && block.style == BlockStyle.Title) {
+                        Text("Title", style = baseStyle.copy(color = colors.onSurfaceVariant.copy(alpha = 0.5f)))
+                    }
+                    inner()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ListMarker(text: String, style: TextStyle, wide: Boolean = false) {
+    Text(
+        text = text,
+        style = style.copy(fontWeight = if (wide) FontWeight.Medium else style.fontWeight),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .widthIn(min = if (wide) 28.dp else 20.dp)
+            .padding(end = 6.dp),
+    )
+}
+
+@Composable
+private fun ChecklistCircle(checked: Boolean, lineHeight: TextStyle, onToggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val height = with(density) { lineHeight.lineHeight.toDp() }
+    Box(
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .height(height),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .then(
+                    if (checked) Modifier.background(colors.primary)
+                    else Modifier.border(BorderStroke(1.5.dp, colors.outline), CircleShape),
+                )
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(Icons.Filled.Check, null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun TableView(state: EditorState, table: TableEditorBlock) {
+    val colors = MaterialTheme.colorScheme
+    val markColors = markColors()
+    val focused = table.rows.any { row -> row.cells.any { it.isFocused } }
+    val border = colors.outlineVariant
+    Column(Modifier.padding(vertical = 8.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, if (focused) colors.primary else border, RoundedCornerShape(8.dp)),
+            ) {
+                table.rows.forEachIndexed { r, row ->
+                    key(row.id) {
+                        if (r > 0) HorizontalDivider(color = border)
+                        Row(Modifier.height(IntrinsicSize.Min)) {
+                            row.cells.forEachIndexed { c, cell ->
+                                if (c > 0) Box(
+                                    Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(border),
+                                )
+                                TableCell(state, table, cell, header = table.headerRow && r == 0, markColors = markColors)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (focused) TableToolbar(onAction = { state.tableAction(table, it) }, headerRow = table.headerRow)
+    }
+}
+
+@Composable
+private fun TableCell(
+    state: EditorState,
+    table: TableEditorBlock,
+    cell: RichFieldState,
+    header: Boolean,
+    markColors: MarkColors,
+) {
+    val colors = MaterialTheme.colorScheme
+    FocusEffect(state, cell)
+    val style = MaterialTheme.typography.bodyLarge.copy(
+        color = colors.onSurface,
+        fontWeight = if (header) FontWeight.SemiBold else null,
+    )
+    BasicTextField(
+        value = TextFieldValue(cell.rich.text, cell.selection, cell.composition),
+        onValueChange = { state.onCellValueChange(cell, it) },
+        textStyle = style,
+        cursorBrush = SolidColor(colors.primary),
+        visualTransformation = RichTextTransformation(cell.rich, markColors, sentinel = false),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { state.nextCell(table, cell) }),
+        modifier = Modifier
+            .width(140.dp)
+            .fillMaxHeight()
+            .background(if (header) colors.surfaceContainerHigh else colors.surface)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .focusRequester(cell.focusRequester)
+            .onFocusChanged { state.onFocusChanged(cell, it.isFocused) },
+    )
+}
+
+@Composable
+private fun TableToolbar(onAction: (TableAction) -> Unit, headerRow: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = { onAction(TableAction.AddRowBelow) }) { Text("+ Row") }
+        TextButton(onClick = { onAction(TableAction.AddColumnRight) }) { Text("+ Column") }
+        Spacer(Modifier.weight(1f))
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "Table options") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                listOf(
+                    TableAction.AddRowAbove to "Add row above",
+                    TableAction.AddRowBelow to "Add row below",
+                    TableAction.AddColumnLeft to "Add column left",
+                    TableAction.AddColumnRight to "Add column right",
+                    TableAction.DeleteRow to "Delete row",
+                    TableAction.DeleteColumn to "Delete column",
+                    TableAction.ToggleHeader to if (headerRow) "Remove header row" else "Use first row as header",
+                    TableAction.DeleteTable to "Delete table",
+                ).forEach { (action, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        menu = false
+                        onAction(action)
+                    })
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AttachmentView(
+    block: AttachmentEditorBlock,
+    resolver: AttachmentResolver,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var meta by remember(block.attachmentId) { mutableStateOf<AttachmentEntity?>(null) }
+    LaunchedEffect(block.attachmentId) { meta = resolver.metadata(block.attachmentId) }
+    var menu by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.padding(vertical = 8.dp)) {
+        val m = meta
+        val clickModifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+        if (m == null || m.mimeType.startsWith("image/")) {
+            AsyncImage(
+                model = resolver.file(block.attachmentId),
+                contentDescription = block.caption.ifEmpty { "Image" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp, max = 420.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(clickModifier),
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(clickModifier),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Description, null, tint = colors.primary)
+                    Column(Modifier.padding(start = 12.dp)) {
+                        Text(m.fileName, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            android.text.format.Formatter.formatShortFileSize(LocalContext.current, m.byteSize),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("Share") },
+                leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                onClick = { menu = false; onShare() },
+            )
+            DropdownMenuItem(
+                text = { Text("Delete") },
+                leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                onClick = { menu = false; onDelete() },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DividerView(onDelete: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = {}, onLongClick = { menu = true })
+            .padding(vertical = 14.dp),
+    ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Delete line") }, onClick = { menu = false; onDelete() })
+        }
+    }
+}
+
+@Composable
+private fun UnknownBlockView(block: UnknownEditorBlock) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+    ) {
+        Text(
+            "Content of type “${block.block.type}” needs a newer version of the app.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}

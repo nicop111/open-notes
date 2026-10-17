@@ -1,0 +1,312 @@
+package com.example.opennotes.ui.editor
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.ui.common.FolderPickerSheet
+import com.example.opennotes.ui.common.formatFullDate
+import com.example.opennotes.ui.common.shareAttachment
+import com.example.opennotes.ui.common.openAttachment
+import com.example.opennotes.ui.drawing.DrawingDialog
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun NoteEditorScreen(
+    noteId: String,
+    focusOnOpen: Boolean,
+    onBack: () -> Unit,
+    onOpenNote: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as OpenNotesApp
+    val vm: NoteEditorViewModel = viewModel(key = "editor-$noteId") { NoteEditorViewModel(app, noteId) }
+    val state = vm.editor
+    val note = vm.note
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    var showFormatting by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var showMove by remember { mutableStateOf(false) }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    var showDrawing by remember { mutableStateOf(false) }
+    var viewingImage by remember { mutableStateOf<String?>(null) }
+
+    val close = {
+        vm.onClose()
+        onBack()
+    }
+    BackHandler(onBack = close)
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { app.appScope.launch { vm.save() } }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.addAttachment(uri)
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.addAttachment(uri)
+    }
+
+    LaunchedEffect(state) {
+        if (state != null && focusOnOpen) state.focusEnd()
+    }
+
+    fun share(markdown: Boolean) {
+        scope.launch { vm.save() }
+        val text = if (markdown) vm.markdown() else vm.plainText()
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = if (markdown) "text/markdown" else "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_SUBJECT, note?.title.orEmpty())
+        }
+        context.startActivity(Intent.createChooser(intent, null))
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                actions = {
+                    IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
+                    }
+                    IconButton(onClick = { state?.redo() }, enabled = state?.canRedo == true) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, "Redo")
+                    }
+                    IconButton(onClick = { share(markdown = false) }) { Icon(Icons.Outlined.Share, "Share") }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            val pinned = note?.pinned == true
+                            DropdownMenuItem(
+                                text = { Text(if (pinned) "Unpin note" else "Pin note") },
+                                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                onClick = { menuOpen = false; vm.setPinned(!pinned) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move to folder") },
+                                leadingIcon = { Icon(Icons.Outlined.DriveFileMove, null) },
+                                onClick = { menuOpen = false; showMove = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Duplicate") },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                onClick = { menuOpen = false; vm.duplicate(onOpenNote) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share as Markdown") },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                onClick = { menuOpen = false; share(markdown = true) },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                onClick = { menuOpen = false; vm.trash(onBack) },
+                            )
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            if (state != null) {
+                EditorToolbar(
+                    state = state,
+                    showFormatting = showFormatting,
+                    onToggleFormatting = { showFormatting = !showFormatting },
+                    onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onPickFile = { pickFile.launch(arrayOf("*/*")) },
+                    onDraw = { showDrawing = true },
+                    onLink = { showLinkDialog = true },
+                    keyboardVisible = WindowInsets.isImeVisible,
+                    onHideKeyboard = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    },
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding(),
+                )
+            }
+        },
+    ) { padding ->
+        if (state == null) return@Scaffold
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            NoteEditor(
+                state = state,
+                attachments = vm.attachments,
+                onOpenAttachment = { id ->
+                    scope.launch {
+                        val meta = vm.attachments.metadata(id)
+                        if (meta == null || meta.mimeType.startsWith("image/")) viewingImage = id
+                        else openAttachment(context, vm.attachments.file(id), meta.mimeType)
+                    }
+                },
+                onShareAttachment = { id ->
+                    scope.launch {
+                        val meta = vm.attachments.metadata(id)
+                        shareAttachment(context, vm.attachments.file(id), meta?.mimeType ?: "*/*")
+                    }
+                },
+                header = {
+                    note?.let {
+                        Text(
+                            formatFullDate(it.updatedAt),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 20.dp),
+            )
+            // Tapping below the content continues writing at the end, like a sheet of paper.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        state.focusEnd()
+                    },
+            )
+        }
+    }
+
+    if (showMove) {
+        FolderPickerSheet(
+            currentFolderId = note?.folderId,
+            onPick = { folderId ->
+                vm.moveTo(folderId)
+                showMove = false
+            },
+            onDismiss = { showMove = false },
+        )
+    }
+    if (showLinkDialog && state != null) {
+        LinkDialog(
+            initial = state.focusedField?.linkAtCursor().orEmpty(),
+            onDismiss = { showLinkDialog = false },
+            onConfirm = { url ->
+                state.setLink(url)
+                showLinkDialog = false
+            },
+        )
+    }
+    if (showDrawing) {
+        DrawingDialog(
+            onDismiss = { showDrawing = false },
+            onSave = { png, w, h ->
+                vm.addDrawing(png, w, h)
+                showDrawing = false
+            },
+        )
+    }
+    viewingImage?.let { id ->
+        ImageViewerDialog(file = vm.attachments.file(id), onDismiss = { viewingImage = null })
+    }
+}
+
+@Composable
+private fun LinkDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String?) -> Unit) {
+    var url by remember { mutableStateOf(initial.ifEmpty { "https://" }) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.isEmpty()) "Add link" else "Edit link") },
+        text = {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                singleLine = true,
+                label = { Text("URL") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(url.trim().takeIf { it.isNotEmpty() && it != "https://" }) }) { Text("Save") }
+        },
+        dismissButton = {
+            if (initial.isNotEmpty()) TextButton(onClick = { onConfirm(null) }) { Text("Remove") }
+            else TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

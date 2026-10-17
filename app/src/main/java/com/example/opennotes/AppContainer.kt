@@ -1,0 +1,15 @@
+package com.example.opennotes
+
+import android.content.Context
+import com.example.opennotes.data.db.AppDatabase
+import com.example.opennotes.data.repo.AttachmentStore
+import com.example.opennotes.data.repo.NotesRepository
+import com.example.opennotes.data.settings.SettingsRepository
+
+/** Manual dependency container; small enough that a DI framework is not worth it yet. */
+class AppContainer(context: Context) {
+    val database: AppDatabase = AppDatabase.create(context)
+    val attachments = AttachmentStore(context, database.attachmentDao())
+    val notes = NotesRepository(database, attachments)
+    val settings = SettingsRepository(context)
+}
