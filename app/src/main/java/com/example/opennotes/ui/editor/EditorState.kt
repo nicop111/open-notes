@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.opennotes.core.model.BlockStyle
@@ -334,11 +336,23 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
 
     /** Applies a paragraph style to the focused paragraph; applying a list style again removes it. */
-    // region Paragraph selection (formatting several paragraphs at once)
+    // region Selection across paragraphs
+
+    /** A caret position in a paragraph, in [RichText] coordinates. */
+    data class TextPosition(val blockId: String, val offset: Int)
 
     var selectionMode by mutableStateOf(false)
         private set
+
+    /** Paragraphs touched by the selection; paragraph styles apply to these. */
     var selectedIds by mutableStateOf(emptySet<String>())
+        private set
+
+    /**
+     * Character range selected by dragging, possibly spanning several paragraphs
+     * (anchor, focus – not ordered). null means whole paragraphs are selected ([selectedIds]).
+     */
+    var textRange by mutableStateOf<Pair<TextPosition, TextPosition>?>(null)
         private set
 
     val selectedTextBlocks: List<TextEditorBlock>
@@ -346,55 +360,148 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     fun startSelection() {
         selectionMode = true
+        textRange = null
         selectedIds = setOfNotNull(focusedTextBlock?.id)
     }
 
     fun endSelection() {
         selectionMode = false
+        textRange = null
         selectedIds = emptySet()
     }
 
     fun toggleSelected(block: TextEditorBlock) {
+        if (textRange != null) {
+            textRange = null
+            selectedIds = emptySet()
+        }
         selectedIds = if (block.id in selectedIds) selectedIds - block.id else selectedIds + block.id
     }
 
-    /** Vertical extent of each paragraph inside the editor column, used for drag selection. */
-    internal val paragraphBounds = HashMap<String, ClosedFloatingPointRange<Float>>()
-    private var dragAnchor: String? = null
-    private var dragBase = emptySet<String>()
-
-    private fun paragraphAt(y: Float): String? {
-        val texts = blocks.filterIsInstance<TextEditorBlock>().filter { it.id in paragraphBounds }
-        return texts.firstOrNull { y in paragraphBounds.getValue(it.id) }?.id
-            ?: texts.minByOrNull { b -> paragraphBounds.getValue(b.id).let { minOf(kotlin.math.abs(y - it.start), kotlin.math.abs(y - it.endInclusive)) } }?.id
-    }
-
-    /** Long press + drag in selection mode selects every paragraph between the two points. */
-    fun startDragSelection(y: Float) {
-        dragAnchor = paragraphAt(y)
-        dragBase = selectedIds
-        dragSelectionTo(y)
-    }
-
-    fun dragSelectionTo(y: Float) {
-        val anchor = dragAnchor ?: return
-        val current = paragraphAt(y) ?: return
-        val texts = blocks.filterIsInstance<TextEditorBlock>()
-        val a = texts.indexOfFirst { it.id == anchor }
-        val b = texts.indexOfFirst { it.id == current }
-        if (a < 0 || b < 0) return
-        selectedIds = dragBase + texts.subList(minOf(a, b), maxOf(a, b) + 1).map { it.id }
-    }
-
     fun selectAll() {
+        textRange = null
         selectedIds = blocks.filterIsInstance<TextEditorBlock>().map { it.id }.toSet()
     }
 
-    fun selectedPlainText(): String = selectedTextBlocks.joinToString("\n") { it.field.rich.text }
+    private val textBlocks: List<TextEditorBlock> get() = blocks.filterIsInstance<TextEditorBlock>()
+
+    /** Selects the characters between two positions, across paragraphs. */
+    fun selectText(anchor: TextPosition, focus: TextPosition) {
+        val texts = textBlocks
+        val a = texts.indexOfFirst { it.id == anchor.blockId }
+        val b = texts.indexOfFirst { it.id == focus.blockId }
+        if (a < 0 || b < 0) return
+        textRange = anchor to focus
+        selectedIds = texts.subList(minOf(a, b), maxOf(a, b) + 1).map { it.id }.toSet()
+    }
+
+    /** The selected `[start, end)` part of each selected paragraph. */
+    fun selectedRanges(): List<Pair<TextEditorBlock, IntRange>> {
+        val range = textRange ?: return selectedTextBlocks.map { it to (0 until it.field.rich.length) }
+        val texts = textBlocks
+        val ia = texts.indexOfFirst { it.id == range.first.blockId }
+        val ib = texts.indexOfFirst { it.id == range.second.blockId }
+        if (ia < 0 || ib < 0) return emptyList()
+        val (start, end) = if (ia < ib || (ia == ib && range.first.offset <= range.second.offset)) {
+            range.first to range.second
+        } else {
+            range.second to range.first
+        }
+        val i = minOf(ia, ib)
+        val j = maxOf(ia, ib)
+        return (i..j).map { k ->
+            val block = texts[k]
+            val len = block.field.rich.length
+            val from = if (k == i) start.offset.coerceIn(0, len) else 0
+            val to = if (k == j) end.offset.coerceIn(0, len) else len
+            block to (from until maxOf(from, to))
+        }
+    }
+
+    /** Highlighted characters of [blockId] while a text range is selected. */
+    fun selectionHighlight(blockId: String): IntRange? =
+        if (textRange == null) null else selectedRanges().firstOrNull { it.first.id == blockId }?.second?.takeIf { !it.isEmpty() }
+
+    // Geometry reported by the paragraph fields, used to map touches to text positions.
+    internal val paragraphBounds = HashMap<String, ClosedFloatingPointRange<Float>>()
+    internal val textLayouts = HashMap<String, TextLayoutResult>()
+    internal val fieldOrigins = HashMap<String, Offset>()
+    internal var columnOrigin = Offset.Zero
+    private var dragAnchor: TextPosition? = null
+
+    internal fun forgetParagraph(id: String) {
+        paragraphBounds.remove(id)
+        textLayouts.remove(id)
+        fieldOrigins.remove(id)
+    }
+
+    private fun paragraphAt(y: Float): String? {
+        val texts = textBlocks.filter { it.id in paragraphBounds }
+        return texts.firstOrNull { y in paragraphBounds.getValue(it.id) }?.id
+            ?: texts.minByOrNull { b ->
+                paragraphBounds.getValue(b.id).let { minOf(kotlin.math.abs(y - it.start), kotlin.math.abs(y - it.endInclusive)) }
+            }?.id
+    }
+
+    /** Text position under [point] (in editor column coordinates). */
+    private fun hitTest(point: Offset): TextPosition? {
+        val id = paragraphAt(point.y) ?: return null
+        val block = textBlocks.firstOrNull { it.id == id } ?: return null
+        val layout = textLayouts[id]
+        val origin = fieldOrigins[id]
+        val offset = if (layout == null || origin == null) 0
+        else layout.getOffsetForPosition(point + columnOrigin - origin) - 1 // minus the sentinel
+        return TextPosition(id, offset.coerceIn(0, block.field.rich.length))
+    }
+
+    /** Long press selects the word under the finger; dragging extends the selection across paragraphs. */
+    fun startDragSelection(point: Offset) {
+        val position = hitTest(point) ?: return
+        val text = textBlocks.first { it.id == position.blockId }.field.rich.text
+        var start = position.offset
+        var end = position.offset
+        while (start > 0 && text[start - 1].isLetterOrDigit()) start--
+        while (end < text.length && text[end].isLetterOrDigit()) end++
+        dragAnchor = TextPosition(position.blockId, start)
+        selectText(TextPosition(position.blockId, start), TextPosition(position.blockId, end))
+    }
+
+    fun dragSelectionTo(point: Offset) {
+        val anchor = dragAnchor ?: return
+        val focus = hitTest(point) ?: return
+        selectText(anchor, focus)
+    }
+
+    fun selectedPlainText(): String = selectedRanges().joinToString("\n") { (block, range) ->
+        block.field.rich.text.substring(range.first, range.last + 1)
+    }
 
     fun deleteSelected() {
-        val ids = selectedIds
-        blocks.removeAll { it.id in ids }
+        if (textRange == null) {
+            val ids = selectedIds
+            blocks.removeAll { it.id in ids }
+        } else {
+            val ranges = selectedRanges()
+            if (ranges.isNotEmpty()) {
+                val (first, firstRange) = ranges.first()
+                val (last, lastRange) = ranges.last()
+                val firstIndex = blocks.indexOf(first)
+                val lastIndex = blocks.indexOf(last)
+                val onlyText = blocks.subList(firstIndex, lastIndex + 1).all { it is TextEditorBlock }
+                if (first === last) {
+                    first.field.rich = first.field.rich.replace(firstRange.first, firstRange.last + 1, "")
+                } else if (onlyText) {
+                    // Like deleting a selection in any text editor: the remainders are joined.
+                    first.field.rich = first.field.rich.subText(0, firstRange.first) + last.field.rich.subText(lastRange.last + 1)
+                    blocks.removeAll(blocks.subList(firstIndex + 1, lastIndex + 1).toList())
+                } else {
+                    first.field.rich = first.field.rich.subText(0, firstRange.first)
+                    last.field.rich = last.field.rich.subText(lastRange.last + 1)
+                    val middle = ranges.drop(1).dropLast(1).map { it.first.id }.toSet()
+                    blocks.removeAll { it.id in middle }
+                }
+            }
+        }
         if (blocks.none { it is TextEditorBlock }) blocks.add(TextEditorBlock(style = BlockStyle.Title))
         ensureTrailingParagraph()
         endSelection()
@@ -413,10 +520,12 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     val canFormatText: Boolean get() = if (selectionMode) selectedIds.isNotEmpty() else focusedField != null
     val canOutdent: Boolean get() = formatTargets.any { it.indent > 0 }
 
+    private fun nonEmptySelectedRanges() = selectedRanges().filter { !it.second.isEmpty() }
+
     fun isMarkActive(mark: Mark): Boolean =
         if (selectionMode) {
-            val targets = selectedTextBlocks.filter { it.field.rich.length > 0 }
-            targets.isNotEmpty() && targets.all { it.field.rich.hasMark(0, it.field.rich.length, mark) }
+            val ranges = nonEmptySelectedRanges()
+            ranges.isNotEmpty() && ranges.all { (b, r) -> b.field.rich.hasMark(r.first, r.last + 1, mark) }
         } else {
             focusedField?.hasActiveMark(mark) == true
         }
@@ -446,12 +555,11 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     fun toggleMark(mark: Mark, value: String? = null) {
         if (selectionMode) {
-            val targets = selectedTextBlocks.filter { it.field.rich.length > 0 }
             val remove = isMarkActive(mark)
-            for (block in targets) {
+            for ((block, range) in nonEmptySelectedRanges()) {
                 val rich = block.field.rich
-                block.field.rich = if (remove) rich.removeMark(0, rich.length, mark)
-                else rich.addMark(0, rich.length, MarkSpec(mark, value))
+                block.field.rich = if (remove) rich.removeMark(range.first, range.last + 1, mark)
+                else rich.addMark(range.first, range.last + 1, MarkSpec(mark, value))
             }
             changed()
             return
@@ -470,7 +578,9 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     fun clearFormatting() {
         if (selectionMode) {
-            for (block in selectedTextBlocks) block.field.rich = block.field.rich.clearFormatting(0, block.field.rich.length)
+            for ((block, range) in nonEmptySelectedRanges()) {
+                block.field.rich = block.field.rich.clearFormatting(range.first, range.last + 1)
+            }
             changed()
             return
         }

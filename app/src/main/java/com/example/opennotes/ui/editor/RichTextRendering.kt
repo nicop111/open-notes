@@ -83,15 +83,18 @@ class RichTextTransformation(
     /** Find-in-note matches as `[start, end)` ranges; [current] is emphasized. */
     private val matches: List<IntRange> = emptyList(),
     private val current: IntRange? = null,
+    /** Characters selected by a cross-paragraph selection. */
+    private val selection: IntRange? = null,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val offset = if (sentinel) 1 else 0
         // The IME may briefly hold text that differs from our model; render it unstyled then.
         if (text.text.length != rich.length + offset) return TransformedText(text, OffsetMapping.Identity)
         var styled = rich.toAnnotatedString(colors, offset, if (sentinel) SENTINEL.toString() else "")
-        if (matches.isNotEmpty()) {
+        if (matches.isNotEmpty() || selection != null) {
             styled = buildAnnotatedString {
                 append(styled)
+                selection?.let { addStyle(SpanStyle(background = colors.link.copy(alpha = 0.3f)), it.first + offset, it.last + 1 + offset) }
                 for (m in matches) {
                     val background = if (m == current) colors.link.copy(alpha = 0.45f) else colors.search
                     addStyle(SpanStyle(background = background), m.first + offset, m.last + 1 + offset)
@@ -103,7 +106,7 @@ class RichTextTransformation(
 
     override fun equals(other: Any?): Boolean =
         other is RichTextTransformation && other.rich == rich && other.colors == colors &&
-            other.sentinel == sentinel && other.matches == matches && other.current == current
+            other.sentinel == sentinel && other.matches == matches && other.current == current && other.selection == selection
 
     override fun hashCode(): Int = ((rich.hashCode() * 31 + sentinel.hashCode()) * 31 + matches.hashCode()) * 31 + current.hashCode()
 }

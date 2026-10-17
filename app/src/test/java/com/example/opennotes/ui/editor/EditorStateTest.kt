@@ -135,4 +135,33 @@ class EditorStateTest {
         t.type(0, 2, "@")
         assertEquals(null, t.mentionRequest)
     }
+
+    @Test
+    fun textSelectionAcrossParagraphs() {
+        fun state() = EditorState(
+            doc(
+                TextBlock(id = "a", content = RichText("Hello world")),
+                TextBlock(id = "b", content = RichText("middle")),
+                TextBlock(id = "c", content = RichText("the end")),
+            ),
+        )
+        val s = state()
+        s.startSelection()
+        // From "world" in the first paragraph to "the" in the last, selected backwards.
+        s.selectText(EditorState.TextPosition("c", 3), EditorState.TextPosition("a", 6))
+        assertEquals("world\nmiddle\nthe", s.selectedPlainText())
+        s.toggleMark(Mark.Bold)
+        assertTrue(s.block(0).field.rich.hasMark(6, 11, Mark.Bold))
+        assertTrue(!s.block(0).field.rich.hasMark(0, 6, Mark.Bold))
+        assertTrue(s.block(1).field.rich.hasMark(0, 6, Mark.Bold))
+        assertTrue(s.block(2).field.rich.hasMark(0, 3, Mark.Bold))
+        assertTrue(!s.block(2).field.rich.hasMark(3, 7, Mark.Bold))
+
+        val d = state()
+        d.startSelection()
+        d.selectText(EditorState.TextPosition("a", 6), EditorState.TextPosition("c", 4))
+        d.deleteSelected()
+        assertEquals("Hello end", d.text(0))
+        assertEquals(1, d.blocks.size)
+    }
 }

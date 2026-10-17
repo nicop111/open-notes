@@ -70,6 +70,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -114,14 +116,14 @@ fun NoteEditor(
             if (state.selectionMode) {
                 Modifier.pointerInput(state) {
                     detectDragGesturesAfterLongPress(
-                        onDragStart = { state.startDragSelection(it.y) },
-                        onDrag = { change, _ -> state.dragSelectionTo(change.position.y) },
+                        onDragStart = { state.startDragSelection(it) },
+                        onDrag = { change, _ -> state.dragSelectionTo(change.position) },
                     )
                 }
             } else {
                 Modifier
             },
-        ),
+        ).onGloballyPositioned { state.columnOrigin = it.positionInRoot() },
     ) {
         header()
         blocks.forEachIndexed { index, block ->
@@ -180,7 +182,9 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
         else -> 0.dp
     }
     val selecting = state.selectionMode
-    val selected = selecting && block.id in state.selectedIds
+    // Whole-paragraph highlight only when paragraphs were tapped; dragged ranges highlight characters.
+    val selected = selecting && block.id in state.selectedIds && state.textRange == null
+    DisposableEffect(block.id) { onDispose { state.forgetParagraph(block.id) } }
     Box(
         Modifier
             .fillMaxWidth()
@@ -256,12 +260,15 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                 field.rich, markColors, sentinel = true,
                 matches = state.matchesIn(field),
                 current = state.currentMatch?.takeIf { it.field === field }?.range,
+                selection = state.selectionHighlight(block.id),
             ),
+            onTextLayout = { state.textLayouts[block.id] = it },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(field.focusRequester)
                 .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
+                .onGloballyPositioned { state.fieldOrigins[block.id] = it.positionInRoot() }
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
                         if (block.style.isList || block.style == BlockStyle.Quote) {
