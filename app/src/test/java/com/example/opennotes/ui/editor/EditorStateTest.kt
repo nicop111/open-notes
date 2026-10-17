@@ -1,0 +1,122 @@
+package com.example.opennotes.ui.editor
+
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.model.Mark
+import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.model.RichText
+import com.example.opennotes.core.model.TableBlock
+import com.example.opennotes.core.model.TextBlock
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class EditorStateTest {
+    private fun doc(vararg blocks: TextBlock) = NoteDocument(blocks = blocks.toList())
+
+    private fun EditorState.text(i: Int) = (blocks[i] as TextEditorBlock).field.rich.text
+    private fun EditorState.style(i: Int) = (blocks[i] as TextEditorBlock).style
+    private fun EditorState.block(i: Int) = blocks[i] as TextEditorBlock
+
+    /** Simulates the user typing [insert] at [cursor] in paragraph [i]. */
+    private fun EditorState.type(i: Int, cursor: Int, insert: String) {
+        val b = block(i)
+        val t = b.field.rich.text
+        val newText = t.substring(0, cursor) + insert + t.substring(cursor)
+        val c = cursor + insert.length + 1
+        onParagraphValueChange(b, TextFieldValue(SENTINEL + newText, TextRange(c)))
+    }
+
+    private fun EditorState.backspaceAtStart(i: Int) {
+        val b = block(i)
+        onParagraphValueChange(b, TextFieldValue(b.field.rich.text, TextRange(0)))
+    }
+
+    @Test
+    fun enterSplitsParagraphAndTitleContinuesAsBody() {
+        val s = EditorState(doc(TextBlock(style = BlockStyle.Title, content = RichText("Hello world"))))
+        s.type(0, 5, "\n")
+        assertEquals("Hello", s.text(0))
+        assertEquals(" world", s.text(1))
+        assertEquals(BlockStyle.Body, s.style(1))
+    }
+
+    @Test
+    fun enterContinuesListAndExitsOnEmptyItem() {
+        val s = EditorState(doc(TextBlock(style = BlockStyle.Checklist, content = RichText("Milk"))))
+        s.type(0, 4, "\n")
+        assertEquals(BlockStyle.Checklist, s.style(1))
+        s.type(1, 0, "\n")
+        assertEquals(BlockStyle.Body, s.style(1))
+        assertEquals(2, s.blocks.size)
+    }
+
+    @Test
+    fun backspaceRemovesListStyleThenMerges() {
+        val s = EditorState(
+            doc(
+                TextBlock(content = RichText("Hello")),
+                TextBlock(style = BlockStyle.BulletList, content = RichText(" world")),
+            ),
+        )
+        s.backspaceAtStart(1)
+        assertEquals(BlockStyle.Body, s.style(1))
+        s.backspaceAtStart(1)
+        assertEquals(1, s.blocks.size)
+        assertEquals("Hello world", s.text(0))
+    }
+
+    @Test
+    fun markdownShortcutConvertsParagraph() {
+        val s = EditorState(doc(TextBlock(content = RichText("-"))))
+        s.type(0, 1, " ")
+        assertEquals(BlockStyle.DashedList, s.style(0))
+        assertEquals("", s.text(0))
+    }
+
+    @Test
+    fun pastingMultipleLinesCreatesBlocks() {
+        val s = EditorState(doc(TextBlock(content = RichText("ab"))))
+        s.type(0, 1, "1\n2\n3")
+        assertEquals(listOf("a1", "2", "3b"), (0..2).map { s.text(it) })
+    }
+
+    @Test
+    fun typingMarksApplyToNextCharacters() {
+        val s = EditorState(doc(TextBlock(content = RichText("a"))))
+        s.onFocusChanged(s.block(0).field, true)
+        s.block(0).field.selection = TextRange(1)
+        s.toggleMark(Mark.Bold)
+        s.type(0, 1, "b")
+        assertTrue(s.block(0).field.rich.hasMark(1, 2, Mark.Bold))
+        assertTrue(!s.block(0).field.rich.hasMark(0, 1, Mark.Bold))
+    }
+
+    @Test
+    fun insertTableSplitsAtCursorAndKeepsTrailingParagraph() {
+        val s = EditorState(doc(TextBlock(content = RichText("abcd"))))
+        s.onFocusChanged(s.block(0).field, true)
+        s.block(0).field.selection = TextRange(2)
+        s.insertTable(2, 2)
+        val doc = s.toDocument()
+        assertEquals("ab", (doc.blocks[0] as TextBlock).content.text)
+        assertIs<TableBlock>(doc.blocks[1])
+        assertEquals("cd", (doc.blocks[2] as TextBlock).content.text)
+    }
+
+    @Test
+    fun undoRestoresPreviousDocument() {
+        val s = EditorState(doc(TextBlock(content = RichText("a"))))
+        s.type(0, 1, "b")
+        s.recordHistory()
+        s.type(0, 2, "c")
+        s.undo()
+        assertEquals("ab", s.text(0))
+        s.undo()
+        assertEquals("a", s.text(0))
+        s.redo()
+        assertEquals("ab", s.text(0))
+    }
+}
