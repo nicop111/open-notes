@@ -1,5 +1,28 @@
 package com.example.opennotes.ui
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -59,63 +82,143 @@ object SearchRoute
 @Serializable
 object SettingsRoute
 
+/** Width from which the note list and the open note are shown side by side (tablets, unfolded foldables). */
+private val TwoPaneMinWidth = 840.dp
+
+private data class OpenNote(val id: String, val isNew: Boolean)
+
 @Composable
 fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
     val nav = rememberNavController()
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(openNoteRequests) {
-        openNoteRequests.collect { id -> nav.navigate(EditorRoute(id, isNew = true)) }
-    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val twoPane = maxWidth >= TwoPaneMinWidth
+        val listPaneWidth = maxWidth * 0.38f
+        var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+        var selectedIsNew by rememberSaveable { mutableStateOf(false) }
+        val selected = selectedId?.let { OpenNote(it, selectedIsNew) }
 
-    fun newNote(folderId: String?) {
-        scope.launch {
-            val settings = app.container.settings.settings.first()
-            val doc = if (settings.startWithTitle) NoteDocument.new()
-            else NoteDocument(blocks = listOf(TextBlock(style = BlockStyle.Body)))
-            val id = app.container.notes.createNote(folderId, doc)
-            nav.navigate(EditorRoute(id, isNew = true))
-        }
-    }
-
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        NavHost(navController = nav, startDestination = FoldersRoute) {
-            composable<FoldersRoute> {
-                FoldersScreen(
-                    onOpenFilter = { nav.navigate(NotesRoute.of(it)) },
-                    onSearch = { nav.navigate(SearchRoute) },
-                    onSettings = { nav.navigate(SettingsRoute) },
-                    onNewNote = { newNote(null) },
-                )
-            }
-            composable<NotesRoute> { entry ->
-                val route = entry.toRoute<NotesRoute>()
-                NotesListScreen(
-                    filter = route.toFilter(),
-                    onBack = { nav.popBackStack() },
-                    onOpenNote = { nav.navigate(EditorRoute(it)) },
-                    onNewNote = ::newNote,
-                    onSearch = { nav.navigate(SearchRoute) },
-                )
-            }
-            composable<EditorRoute> { entry ->
-                val route = entry.toRoute<EditorRoute>()
-                NoteEditorScreen(
-                    noteId = route.noteId,
-                    focusOnOpen = route.isNew,
-                    onBack = { nav.popBackStackSafely() },
-                    onOpenNote = { nav.navigate(EditorRoute(it)) },
-                )
-            }
-            composable<SearchRoute> {
-                SearchScreen(onBack = { nav.popBackStack() }, onOpenNote = { nav.navigate(EditorRoute(it)) })
-            }
-            composable<SettingsRoute> {
-                SettingsScreen(onBack = { nav.popBackStack() })
+        fun openNote(id: String, isNew: Boolean = false) {
+            if (twoPane) {
+                selectedId = id
+                selectedIsNew = isNew
+            } else {
+                nav.navigate(EditorRoute(id, isNew))
             }
         }
+
+        // Moving between layouts (e.g. unfolding) keeps the open note visible.
+        LaunchedEffect(twoPane) {
+            val current = nav.currentBackStackEntry
+            if (twoPane && current?.destination?.hasRoute<EditorRoute>() == true) {
+                val route = current.toRoute<EditorRoute>()
+                nav.popBackStack()
+                selectedId = route.noteId
+                selectedIsNew = false
+            } else if (!twoPane && selectedId != null) {
+                nav.navigate(EditorRoute(selectedId!!))
+                selectedId = null
+            }
+        }
+
+        LaunchedEffect(openNoteRequests) {
+            openNoteRequests.collect { id -> openNote(id, isNew = true) }
+        }
+
+        fun newNote(folderId: String?) {
+            scope.launch {
+                val settings = app.container.settings.settings.first()
+                val doc = if (settings.startWithTitle) NoteDocument.new()
+                else NoteDocument(blocks = listOf(TextBlock(style = BlockStyle.Body)))
+                openNote(app.container.notes.createNote(folderId, doc), isNew = true)
+            }
+        }
+
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Row(Modifier.fillMaxSize()) {
+                Box(if (twoPane) Modifier.width(listPaneWidth) else Modifier.weight(1f)) {
+                    NavHost(navController = nav, startDestination = FoldersRoute) {
+                        composable<FoldersRoute> {
+                            FoldersScreen(
+                                onOpenFilter = { nav.navigate(NotesRoute.of(it)) },
+                                onSearch = { nav.navigate(SearchRoute) },
+                                onSettings = { nav.navigate(SettingsRoute) },
+                                onNewNote = { newNote(null) },
+                            )
+                        }
+                        composable<NotesRoute> { entry ->
+                            val route = entry.toRoute<NotesRoute>()
+                            NotesListScreen(
+                                filter = route.toFilter(),
+                                onBack = { nav.popBackStack() },
+                                onOpenNote = { openNote(it) },
+                                onNewNote = ::newNote,
+                                onSearch = { nav.navigate(SearchRoute) },
+                                selectedNoteId = if (twoPane) selectedId else null,
+                            )
+                        }
+                        composable<EditorRoute> { entry ->
+                            val route = entry.toRoute<EditorRoute>()
+                            NoteEditorScreen(
+                                noteId = route.noteId,
+                                focusOnOpen = route.isNew,
+                                onBack = { nav.popBackStackSafely() },
+                                onOpenNote = { openNote(it) },
+                            )
+                        }
+                        composable<SearchRoute> {
+                            SearchScreen(onBack = { nav.popBackStack() }, onOpenNote = { openNote(it) })
+                        }
+                        composable<SettingsRoute> {
+                            SettingsScreen(onBack = { nav.popBackStack() })
+                        }
+                    }
+                }
+                if (twoPane) {
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f)) {
+                        if (selected == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "No note selected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            key(selected.id) {
+                                NoteScopedViewModels(selected.id) {
+                                    NoteEditorScreen(
+                                        noteId = selected.id,
+                                        focusOnOpen = selected.isNew,
+                                        onBack = { selectedId = null },
+                                        onOpenNote = { openNote(it) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+/** Gives the detail pane its own ViewModel scope, cleared when another note is opened. */
+@Composable
+private fun NoteScopedViewModels(key: String, content: @Composable () -> Unit) {
+    val activity = LocalActivity.current
+    val owner = remember(key) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+    }
+    DisposableEffect(owner) {
+        onDispose { if (activity?.isChangingConfigurations != true) owner.viewModelStore.clear() }
+    }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner, content = content)
 }
 
 private fun NavController.popBackStackSafely() {

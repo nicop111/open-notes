@@ -16,7 +16,6 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.io.File
 
 class NoteEditorViewModel(
@@ -115,10 +114,7 @@ class NoteEditorViewModel(
     }
 
     override fun onCleared() {
-        // Covers process-level teardown paths where onClose was not called (e.g. activity finish).
-        if (!closed) {
-            val state = editor
-            if (state != null) runBlocking { repo.saveDocument(noteId, state.toDocument()) }
-        }
+        // E.g. the detail pane switched to another note: save and drop the note if left empty.
+        onClose()
     }
 }

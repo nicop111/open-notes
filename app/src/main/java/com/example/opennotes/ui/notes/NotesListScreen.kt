@@ -94,6 +94,7 @@ fun NotesListScreen(
     onOpenNote: (String) -> Unit,
     onNewNote: (folderId: String?) -> Unit,
     onSearch: () -> Unit,
+    selectedNoteId: String? = null,
 ) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val vm: NotesListViewModel = viewModel(key = "notes-$filter") { NotesListViewModel(app, filter) }
@@ -116,6 +117,7 @@ fun NotesListScreen(
     }
 
     val actions = NoteActions(
+        selectedId = selectedNoteId,
         open = { note -> if (isTrash) trashedNote = note else onOpenNote(note.id) },
         togglePin = vm::togglePin,
         trash = ::trashWithUndo,
@@ -203,6 +205,7 @@ fun NotesListScreen(
 }
 
 class NoteActions(
+    val selectedId: String?,
     val open: (NoteSummary) -> Unit,
     val togglePin: (NoteSummary) -> Unit,
     val trash: (NoteSummary) -> Unit,
@@ -323,7 +326,8 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
     Box(Modifier.padding(top = if (divider) 2.dp else 0.dp)) {
         Surface(
             shape = shape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = if (note.id == actions.selectedId) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
