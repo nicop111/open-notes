@@ -11,6 +11,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import android.net.Uri
+import android.provider.ContactsContract
 import android.widget.Toast
 import com.example.opennotes.core.model.BackupManifest
 import com.example.opennotes.core.model.noteIdFromLink
@@ -462,6 +463,22 @@ fun NoteEditorScreen(
                 showLinkDialog = false
             },
         )
+    }
+    // "@" mentions: pick a person from the system contact picker (no contacts permission needed).
+    val mentionRequest = state?.mentionRequest
+    val pickContact = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+        val request = state?.mentionRequest ?: return@rememberLauncherForActivityResult
+        val name = uri?.let {
+            context.contentResolver.query(it, arrayOf(ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }
+        if (name.isNullOrBlank()) state.mentionRequest = null else state.insertMention(request, name)
+    }
+    LaunchedEffect(mentionRequest) {
+        if (mentionRequest != null) {
+            runCatching { pickContact.launch(null) }.onFailure { state.mentionRequest = null }
+        }
     }
     state?.noteLinkRequest?.let { request ->
         NotePickerSheet(

@@ -31,6 +31,8 @@ data class SmartFilter(
     val hasChecklist: Boolean? = null,
     val hasAttachments: Boolean? = null,
     val pinned: Boolean? = null,
+    /** Notes with @mentions. */
+    val hasMentions: Boolean? = null,
     /** Restrict to these folders; `""` stands for the default "Notes" folder. */
     val folderIds: List<String> = emptyList(),
 ) {
@@ -43,6 +45,7 @@ data class SmartFilter(
         val hasChecklist: Boolean,
         val hasAttachments: Boolean,
         val pinned: Boolean,
+        val hasMentions: Boolean = false,
     )
 
     fun matches(note: Candidate, now: Long): Boolean {
@@ -56,6 +59,7 @@ data class SmartFilter(
         if (hasChecklist != null && note.hasChecklist != hasChecklist) return false
         if (hasAttachments != null && note.hasAttachments != hasAttachments) return false
         if (pinned != null && note.pinned != pinned) return false
+        if (hasMentions != null && note.hasMentions != hasMentions) return false
         if (folderIds.isNotEmpty() && (note.folderId ?: "") !in folderIds) return false
         return true
     }
@@ -68,6 +72,7 @@ data class SmartFilter(
         hasChecklist?.let { add(if (it) "with checklists" else "without checklists") }
         hasAttachments?.let { add(if (it) "with attachments" else "without attachments") }
         pinned?.let { add(if (it) "pinned" else "not pinned") }
+        hasMentions?.let { add(if (it) "with mentions" else "without mentions") }
         if (folderIds.isNotEmpty()) add("in ${folderIds.size} folder${if (folderIds.size > 1) "s" else ""}")
     }.joinToString(" · ").ifEmpty { "All notes" }
 

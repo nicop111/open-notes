@@ -152,6 +152,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         field.composition = composition
         applyShortcut(block)
         detectNoteLinkTrigger(field, previousLength)
+        detectMentionTrigger(field, previousLength)
         changed()
     }
 
@@ -162,6 +163,28 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         if (field.rich.text.substring(cursor - 2, cursor) == ">>") {
             noteLinkRequest = NoteLinkRequest(field, cursor - 2, cursor)
         }
+    }
+
+    /** "@" typed at the start of a word: ask the UI to pick a person to mention. */
+    private fun detectMentionTrigger(field: RichFieldState, previousLength: Int) {
+        val cursor = field.selection.end
+        if (!field.selection.collapsed || field.rich.length != previousLength + 1 || cursor < 1) return
+        val text = field.rich.text
+        if (text[cursor - 1] == '@' && (cursor == 1 || text[cursor - 2].isWhitespace())) {
+            mentionRequest = NoteLinkRequest(field, cursor - 1, cursor)
+        }
+    }
+
+    var mentionRequest by mutableStateOf<NoteLinkRequest?>(null)
+
+    fun insertMention(request: NoteLinkRequest, name: String) {
+        mentionRequest = null
+        val field = request.field
+        val label = "@$name"
+        field.rich = field.rich.replace(request.start, request.end, "$label ", typingMarks = emptySet())
+            .addMark(request.start, request.start + label.length, MarkSpec(Mark.Mention, name))
+        requestFocus(field, TextRange(request.start + label.length + 1))
+        changed()
     }
 
     /** Pending "link to note" request; [start]..[end] is the text to replace (the ">>"), or the selection. */

@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 
 private const val SUMMARY_COLUMNS =
     "n.id, n.folderId, n.title, n.preview, n.firstAttachmentId, n.checklistDone, n.checklistTotal, " +
-        "n.pinned, n.createdAt, n.updatedAt, n.trashedAt, (n.locked IS NOT NULL) AS isLocked"
+        "n.pinned, n.createdAt, n.updatedAt, n.trashedAt, (n.locked IS NOT NULL) AS isLocked, n.hasMentions"
 
 @Dao
 interface FolderDao {

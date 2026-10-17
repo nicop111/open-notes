@@ -123,6 +123,9 @@ fun SmartFolderEditor(
                 Label("Pinned")
                 TriState(filter.pinned, "Pinned", "Not pinned") { filter = filter.copy(pinned = it) }
 
+                Label("Mentions")
+                TriState(filter.hasMentions, "With", "Without") { filter = filter.copy(hasMentions = it) }
+
                 Label("Folders")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val options = listOf("" to DEFAULT_FOLDER_NAME) + flattenFolders(folders).map { it.first.id to it.first.name }

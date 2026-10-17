@@ -105,6 +105,7 @@ Spans are half-open ranges `[start, end)`. Span types:
 | `code` | Inline monospaced code | – |
 | `highlight` | Highlighted text | optional color name |
 | `link` | Hyperlink | URL |
+| `mention` | @mention of a person (covers the whole `@Name` text) | display name |
 
 Links between notes use the URL `opennotes://note/<noteId>`. Clients open the referenced note
 instead of a browser; a link to a deleted note is shown as broken.
@@ -180,7 +181,8 @@ integrity checks after decryption/download.
 ```json
 { "id": "…", "name": "Weekend", "createdAt": 0, "updatedAt": 0, "deletedAt": null, "revision": 1,
   "filter": { "tags": ["weekend"], "tagMatch": "any", "edited": "7d", "created": null,
-              "hasChecklist": null, "hasAttachments": null, "pinned": null, "folderIds": [] } }
+              "hasChecklist": null, "hasAttachments": null, "pinned": null, "hasMentions": null,
+              "folderIds": [] } }
 ```
 
 A smart folder is a saved query evaluated on each device; it does not own notes. All criteria

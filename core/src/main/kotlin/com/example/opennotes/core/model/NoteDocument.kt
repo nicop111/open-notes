@@ -46,6 +46,15 @@ data class NoteDocument(
     /** `#tags` used in the note, lower-cased and without the leading `#`. */
     fun tags(): Set<String> = TAG_REGEX.findAll(plainText()).map { it.groupValues[1].lowercase() }.toSet()
 
+    /** Names of people mentioned with @mentions. */
+    fun mentions(): Set<String> = blocks.flatMap { block ->
+        when (block) {
+            is TextBlock -> listOf(block.content)
+            is TableBlock -> block.rows.flatMap { it.cells }
+            else -> emptyList()
+        }
+    }.flatMap { rich -> rich.spans.filter { it.mark == Mark.Mention }.mapNotNull { it.value } }.toSet()
+
     fun checklistProgress(): Pair<Int, Int> {
         val items = blocks.filterIsInstance<TextBlock>().filter { it.style == BlockStyle.Checklist }
         return items.count { it.checked } to items.size

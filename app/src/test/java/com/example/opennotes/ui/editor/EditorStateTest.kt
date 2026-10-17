@@ -119,4 +119,20 @@ class EditorStateTest {
         s.redo()
         assertEquals("ab", s.text(0))
     }
+
+    @Test
+    fun atSignAtWordStartRequestsMentionAndInsertsIt() {
+        val s = EditorState(doc(TextBlock(content = RichText("Ask"))))
+        s.type(0, 3, " ")
+        s.type(0, 4, "@")
+        val request = s.mentionRequest!!
+        s.insertMention(request, "Ada Lovelace")
+        assertEquals("Ask @Ada Lovelace ", s.text(0))
+        assertTrue(s.block(0).field.rich.hasMark(4, 17, Mark.Mention))
+        assertEquals(setOf("Ada Lovelace"), s.toDocument().mentions())
+        // An e-mail address does not trigger a mention.
+        val t = EditorState(doc(TextBlock(content = RichText("me"))))
+        t.type(0, 2, "@")
+        assertEquals(null, t.mentionRequest)
+    }
 }

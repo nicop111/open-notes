@@ -26,7 +26,7 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **Locked notes**: encrypt individual notes with a notes password (AES-256-GCM, PBKDF2); they
   re-lock after 5 minutes in the background or on demand
 - **Smart folders** (saved filters by tags, dates, checklists, attachments, pinned, folders)
-- **Links between notes** (type `>>`) and **collapsible sections** under headings
+- **@mentions** of contacts (type `@`), **links between notes** (type `>>`) and **collapsible sections** under headings
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
 - Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
   list and gallery layouts
@@ -39,7 +39,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 
 ## Not yet implemented
 
-Shared notes / collaboration (requires the planned sync backend), mentions, and continuous text
+Live shared notes / collaboration and notifying mentioned people (both require the planned sync
+backend; until then notes can be shared as `.opennote` copies), and continuous text
 selection across paragraphs (paragraphs are separate fields; use *Select paragraphs* instead).
 
 ## Building

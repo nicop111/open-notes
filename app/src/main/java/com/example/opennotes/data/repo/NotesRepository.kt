@@ -198,6 +198,7 @@ class NotesRepository(
                     hasChecklist = note.checklistTotal > 0,
                     hasAttachments = note.firstAttachmentId != null,
                     pinned = note.pinned,
+                    hasMentions = note.hasMentions,
                 ),
                 now,
             )
@@ -452,6 +453,7 @@ class NotesRepository(
                 firstAttachmentId = document.blocks.filterIsInstance<AttachmentBlock>().firstOrNull()?.attachmentId,
                 checklistDone = done,
                 checklistTotal = total,
+                hasMentions = document.mentions().isNotEmpty(),
             )
         }
 
@@ -464,6 +466,7 @@ class NotesRepository(
             firstAttachmentId = null,
             checklistDone = 0,
             checklistTotal = 0,
+            hasMentions = false,
             locked = NoteJson.encodeToString(LockedContent.serializer(), locked),
         )
 

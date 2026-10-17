@@ -101,6 +101,7 @@ object MarkdownExporter {
                         Mark.Highlight -> "==$core=="
                         Mark.Underline -> "<u>$core</u>"
                         Mark.Link -> "[$core](${span.value.orEmpty()})"
+                        Mark.Mention -> core
                         Mark.Code, Mark.Unknown -> core
                     }
                 }

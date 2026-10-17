@@ -62,7 +62,7 @@ fun spanStyleFor(marks: Set<Mark>, colors: MarkColors): SpanStyle {
         if (Mark.Strikethrough in marks) add(TextDecoration.LineThrough)
     }
     return SpanStyle(
-        fontWeight = if (Mark.Bold in marks) FontWeight.Bold else null,
+        fontWeight = if (Mark.Bold in marks || Mark.Mention in marks) FontWeight.Bold else null,
         fontStyle = if (Mark.Italic in marks) FontStyle.Italic else null,
         textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
         fontFamily = if (Mark.Code in marks) FontFamily.Monospace else null,
@@ -71,7 +71,7 @@ fun spanStyleFor(marks: Set<Mark>, colors: MarkColors): SpanStyle {
             Mark.Code in marks -> colors.codeBackground
             else -> Color.Unspecified
         },
-        color = if (Mark.Link in marks) colors.link else Color.Unspecified,
+        color = if (Mark.Link in marks || Mark.Mention in marks) colors.link else Color.Unspecified,
     )
 }
 

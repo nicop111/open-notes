@@ -18,7 +18,12 @@ enum class Mark(val wireName: String) {
     Code("code"),
     Highlight("highlight"),
     Link("link"),
+    /** A mention of a person; the value is the display name. */
+    Mention("mention"),
     Unknown("unknown");
+
+    /** Marks that identify a whole thing (a link target, a person) rather than a text style. */
+    val isAtomic: Boolean get() = this == Link || this == Mention
 
     companion object {
         fun fromWireName(name: String): Mark = entries.firstOrNull { it.wireName == name } ?: Unknown
@@ -70,11 +75,11 @@ data class RichText(
 
     /** The marks that continue when typing at [offset]: those of the character before it. */
     fun marksAt(offset: Int): Set<MarkSpec> {
-        if (offset <= 0) return spans.filter { it.start == 0 && it.end > 0 && it.mark != Mark.Link }
+        if (offset <= 0) return spans.filter { it.start == 0 && it.end > 0 && !it.mark.isAtomic }
             .map { MarkSpec(it.mark, it.value) }.toSet()
         return spans.filter { it.start < offset && it.end >= offset }
-            // Links do not grow when typing directly after them.
-            .filterNot { it.mark == Mark.Link && it.end == offset }
+            // Links and mentions do not grow when typing directly after them.
+            .filterNot { it.mark.isAtomic && it.end == offset }
             .map { MarkSpec(it.mark, it.value) }
             .toSet()
     }
