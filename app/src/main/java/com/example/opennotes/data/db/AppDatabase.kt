@@ -1,6 +1,7 @@
 package com.example.opennotes.data.db
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -12,15 +13,18 @@ import androidx.room.RoomDatabase
         NoteFtsEntity::class,
         NoteTagEntity::class,
         AttachmentEntity::class,
+        SmartFolderEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun noteDao(): NoteDao
     abstract fun tagDao(): TagDao
     abstract fun attachmentDao(): AttachmentDao
+    abstract fun smartFolderDao(): SmartFolderDao
 
     companion object {
         fun create(context: Context): AppDatabase =

@@ -146,9 +146,21 @@ These are the units of storage, backup and (later) sync.
 The bytes are stored separately (one immutable blob per attachment id). `sha256` allows
 integrity checks after decryption/download.
 
+### Smart folder
+
+```json
+{ "id": "…", "name": "Weekend", "createdAt": 0, "updatedAt": 0, "deletedAt": null, "revision": 1,
+  "filter": { "tags": ["weekend"], "tagMatch": "any", "edited": "7d", "created": null,
+              "hasChecklist": null, "hasAttachments": null, "pinned": null, "folderIds": [] } }
+```
+
+A smart folder is a saved query evaluated on each device; it does not own notes. All criteria
+that are set must match. `edited`/`created` are one of `today`, `7d`, `30d`, `365d` relative to
+now. In `folderIds`, `""` stands for the default "Notes" folder.
+
 ## Backup archive
 
-A `.zip` with `manifest.json`, `folders.json`, `notes.json`, `attachments.json` and
+A `.zip` with `manifest.json`, `folders.json`, `notes.json`, `attachments.json`, `smartFolders.json` and
 `attachments/<id>` blobs. `manifest.json`:
 
 ```json

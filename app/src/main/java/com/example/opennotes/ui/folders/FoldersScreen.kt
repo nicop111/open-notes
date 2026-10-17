@@ -23,6 +23,9 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.FolderSpecial
+import com.example.opennotes.core.model.SmartFolder
+import com.example.opennotes.data.repo.SmartFolderWithCount
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AssistChip
@@ -70,6 +73,8 @@ private sealed interface FolderDialog {
     data class Rename(val folder: FolderWithCount) : FolderDialog
     data class Delete(val folder: FolderWithCount) : FolderDialog
     data class Move(val folder: FolderWithCount) : FolderDialog
+    data class EditSmart(val folder: SmartFolder?) : FolderDialog
+    data class DeleteSmart(val folder: SmartFolder) : FolderDialog
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -88,6 +93,8 @@ fun FoldersScreen(
     val allCount by repo.observeAllCount().collectAsStateWithLifecycle(0)
     val trashCount by repo.observeTrashCount().collectAsStateWithLifecycle(0)
     val tags by repo.observeTags().collectAsStateWithLifecycle(emptyList())
+    val smartFolders by repo.observeSmartFolders().collectAsStateWithLifecycle(emptyList())
+    var newMenu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -98,8 +105,22 @@ fun FoldersScreen(
                 title = { Text("Folders") },
                 actions = {
                     IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
-                    IconButton(onClick = { dialog = FolderDialog.Create(null) }) {
-                        Icon(Icons.Outlined.CreateNewFolder, "New folder")
+                    Box {
+                        IconButton(onClick = { newMenu = true }) {
+                            Icon(Icons.Outlined.CreateNewFolder, "New folder")
+                        }
+                        DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New Folder") },
+                                leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                                onClick = { newMenu = false; dialog = FolderDialog.Create(null) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("New Smart Folder") },
+                                leadingIcon = { Icon(Icons.Outlined.FolderSpecial, null) },
+                                onClick = { newMenu = false; dialog = FolderDialog.EditSmart(null) },
+                            )
+                        }
                     }
                     IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
                 },
@@ -137,6 +158,15 @@ fun FoldersScreen(
                             onAddSubfolder = { dialog = FolderDialog.Create(folder.id) },
                             onMove = { dialog = FolderDialog.Move(folder) },
                             onDelete = { dialog = FolderDialog.Delete(folder) },
+                        )
+                    }
+                    for (smart in smartFolders) {
+                        RowDivider()
+                        SmartFolderRow(
+                            item = smart,
+                            onClick = { onOpenFilter(NoteFilter.Smart(smart.folder.id)) },
+                            onEdit = { dialog = FolderDialog.EditSmart(smart.folder) },
+                            onDelete = { dialog = FolderDialog.DeleteSmart(smart.folder) },
                         )
                     }
                     if (trashCount > 0) {
@@ -202,7 +232,37 @@ fun FoldersScreen(
             },
             onDismiss = { dialog = null },
         )
+        is FolderDialog.EditSmart -> SmartFolderEditor(
+            existing = d.folder,
+            onDismiss = { dialog = null },
+            onSave = { name, filter ->
+                scope.launch { repo.saveSmartFolder(d.folder?.id, name, filter) }
+                dialog = null
+            },
+        )
+        is FolderDialog.DeleteSmart -> ConfirmDialog(
+            title = "Delete “${d.folder.name}”?",
+            message = "Only the smart folder is deleted. Its notes stay where they are.",
+            confirmLabel = "Delete",
+            onDismiss = { dialog = null },
+            onConfirm = {
+                scope.launch { repo.deleteSmartFolder(d.folder.id) }
+                dialog = null
+            },
+        )
         null -> {}
+    }
+}
+
+@Composable
+private fun SmartFolderRow(item: SmartFolderWithCount, onClick: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        FolderRow(Icons.Outlined.FolderSpecial, item.folder.name, item.noteCount, onClick = onClick, onLongClick = { menu = true })
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Edit Smart Folder") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onEdit() })
+            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
+        }
     }
 }
 

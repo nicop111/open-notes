@@ -112,6 +112,9 @@ interface TagDao {
     )
     fun observeTags(): Flow<List<TagWithCount>>
 
+    @Query("SELECT * FROM note_tags")
+    fun observeAllNoteTags(): Flow<List<NoteTagEntity>>
+
     @Query("DELETE FROM note_tags WHERE noteId = :noteId")
     suspend fun clear(noteId: String)
 
@@ -138,4 +141,22 @@ interface AttachmentDao {
 
     @Upsert
     suspend fun upsert(attachment: AttachmentEntity)
+}
+
+@Dao
+interface SmartFolderDao {
+    @Query("SELECT * FROM smart_folders WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<SmartFolderEntity>>
+
+    @Query("SELECT * FROM smart_folders WHERE id = :id")
+    fun observe(id: String): Flow<SmartFolderEntity?>
+
+    @Query("SELECT * FROM smart_folders WHERE id = :id")
+    suspend fun get(id: String): SmartFolderEntity?
+
+    @Query("SELECT * FROM smart_folders")
+    suspend fun getAllIncludingDeleted(): List<SmartFolderEntity>
+
+    @Upsert
+    suspend fun upsert(folder: SmartFolderEntity)
 }

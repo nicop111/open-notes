@@ -5,9 +5,13 @@ import com.example.opennotes.core.model.Folder
 import com.example.opennotes.core.model.Note
 import com.example.opennotes.core.model.NoteCodec
 import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.model.NoteJson
+import com.example.opennotes.core.model.SmartFilter
+import com.example.opennotes.core.model.SmartFolder
 import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.data.db.FolderEntity
 import com.example.opennotes.data.db.NoteEntity
+import com.example.opennotes.data.db.SmartFolderEntity
 
 fun FolderEntity.toModel() = Folder(id, name, parentId, sortOrder, createdAt, updatedAt, deletedAt, revision)
 
@@ -31,4 +35,12 @@ fun AttachmentEntity.toModel() =
 
 fun Attachment.toEntity() = AttachmentEntity(
     id, noteId, mimeType, fileName, byteSize, sha256, width, height, createdAt, deletedAt,
+)
+
+fun SmartFolderEntity.toModel() = SmartFolder(
+    id, name, NoteJson.decodeFromString(SmartFilter.serializer(), filter), createdAt, updatedAt, deletedAt, revision,
+)
+
+fun SmartFolder.toEntity() = SmartFolderEntity(
+    id, name, NoteJson.encodeToString(SmartFilter.serializer(), filter), createdAt, updatedAt, deletedAt, revision,
 )

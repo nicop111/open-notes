@@ -53,13 +53,14 @@ import kotlinx.serialization.Serializable
 @Serializable
 object FoldersRoute
 
-/** [kind] is one of "all", "folder", "tag", "trash". */
+/** [kind] is one of "all", "folder", "tag", "trash", "smart" (with [folderId] = smart folder id). */
 @Serializable
 data class NotesRoute(val kind: String, val folderId: String? = null, val tag: String? = null) {
     fun toFilter(): NoteFilter = when (kind) {
         "all" -> NoteFilter.All
         "tag" -> NoteFilter.WithTag(tag.orEmpty())
         "trash" -> NoteFilter.Trash
+        "smart" -> NoteFilter.Smart(folderId.orEmpty())
         else -> NoteFilter.InFolder(folderId)
     }
 
@@ -69,6 +70,7 @@ data class NotesRoute(val kind: String, val folderId: String? = null, val tag: S
             NoteFilter.Trash -> NotesRoute("trash")
             is NoteFilter.WithTag -> NotesRoute("tag", tag = filter.tag)
             is NoteFilter.InFolder -> NotesRoute("folder", folderId = filter.folderId)
+            is NoteFilter.Smart -> NotesRoute("smart", folderId = filter.smartFolderId)
         }
     }
 }

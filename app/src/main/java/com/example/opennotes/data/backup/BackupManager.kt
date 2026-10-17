@@ -8,6 +8,7 @@ import com.example.opennotes.core.model.BackupManifest
 import com.example.opennotes.core.model.Folder
 import com.example.opennotes.core.model.Note
 import com.example.opennotes.core.model.NoteJson
+import com.example.opennotes.core.model.SmartFolder
 import com.example.opennotes.data.db.AppDatabase
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.repo.NotesRepository
@@ -35,6 +36,7 @@ class BackupManager(
         val folders = db.folderDao().getAllIncludingDeleted().map { it.toModel() }
         val noteList = db.noteDao().getAllIncludingDeleted().map { it.toModel() }
         val attachmentList = db.attachmentDao().getAllIncludingDeleted().map { it.toModel() }
+        val smartFolders = db.smartFolderDao().getAllIncludingDeleted().map { it.toModel() }
         val manifest = BackupManifest(exportedAt = clock(), noteCount = noteList.count { it.deletedAt == null })
 
         val output = context.contentResolver.openOutputStream(target) ?: error("Cannot write to $target")
@@ -48,6 +50,11 @@ class BackupManager(
             json("folders.json", NoteJson.encodeToString(ListSerializer(Folder.serializer()), folders))
             json("notes.json", NoteJson.encodeToString(ListSerializer(Note.serializer()), noteList))
             json("attachments.json", NoteJson.encodeToString(ListSerializer(Attachment.serializer()), attachmentList))
+            json("smartFolders.json", NoteJson.encodeToString(ListSerializer(SmartFolder.serializer()), smartFolders))
+            for (smart in smartFolders) {
+                val local = db.smartFolderDao().get(smart.id)
+                if (local == null || smart.updatedAt > local.updatedAt) db.smartFolderDao().upsert(smart.toEntity())
+            }
             for (attachment in attachmentList) {
                 val file = attachments.file(attachment.id)
                 if (attachment.deletedAt != null || !file.exists()) continue
@@ -68,6 +75,7 @@ class BackupManager(
         var folders = emptyList<Folder>()
         var noteList = emptyList<Note>()
         var attachmentList = emptyList<Attachment>()
+        var smartFolders = emptyList<SmartFolder>()
         val staged = mutableMapOf<String, File>()
         val stagingDir = File(context.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
 
@@ -80,6 +88,7 @@ class BackupManager(
                     name == "manifest.json" -> manifest = NoteJson.decodeFromString(BackupManifest.serializer(), zip.readText())
                     name == "folders.json" -> folders = NoteJson.decodeFromString(ListSerializer(Folder.serializer()), zip.readText())
                     name == "notes.json" -> noteList = NoteJson.decodeFromString(ListSerializer(Note.serializer()), zip.readText())
+                    name == "smartFolders.json" -> smartFolders = NoteJson.decodeFromString(ListSerializer(SmartFolder.serializer()), zip.readText())
                     name == "attachments.json" -> attachmentList = NoteJson.decodeFromString(ListSerializer(Attachment.serializer()), zip.readText())
                     name.startsWith("attachments/") -> {
                         val id = name.removePrefix("attachments/")
@@ -103,6 +112,10 @@ class BackupManager(
             for (folder in folders) {
                 val local = folderDao.get(folder.id)
                 if (local == null || folder.updatedAt > local.updatedAt) folderDao.upsert(folder.toEntity())
+            }
+            for (smart in smartFolders) {
+                val local = db.smartFolderDao().get(smart.id)
+                if (local == null || smart.updatedAt > local.updatedAt) db.smartFolderDao().upsert(smart.toEntity())
             }
             for (attachment in attachmentList) {
                 val file = staged[attachment.id]

@@ -38,6 +38,7 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
                 NoteFilter.Trash -> "Recently Deleted"
                 is NoteFilter.WithTag -> "#${filter.tag}"
                 is NoteFilter.InFolder -> filter.folderId?.let { repo.getFolder(it)?.name } ?: DEFAULT_FOLDER_NAME
+                is NoteFilter.Smart -> repo.getSmartFolder(filter.smartFolderId)?.name ?: "Smart Folder"
             },
         )
     }

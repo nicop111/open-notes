@@ -83,6 +83,19 @@ data class AttachmentEntity(
     val syncedRevision: Long = 0,
 )
 
+@Entity(tableName = "smart_folders")
+data class SmartFolderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    /** [com.example.opennotes.core.model.SmartFilter] as JSON. */
+    val filter: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long?,
+    val revision: Long,
+    val syncedRevision: Long = 0,
+)
+
 /** Lightweight projection used by note lists. */
 data class NoteSummary(
     val id: String,

@@ -16,9 +16,14 @@ import com.example.opennotes.data.db.NoteEntity
 import com.example.opennotes.data.db.NoteSummary
 import com.example.opennotes.data.db.SearchResult
 import com.example.opennotes.data.db.TagWithCount
+import com.example.opennotes.core.model.SmartFilter
+import com.example.opennotes.core.model.SmartFolder
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import java.util.concurrent.TimeUnit
+
+data class SmartFolderWithCount(val folder: SmartFolder, val noteCount: Int)
 
 /** Which notes a list shows. */
 sealed interface NoteFilter {
@@ -27,6 +32,7 @@ sealed interface NoteFilter {
     data class InFolder(val folderId: String?) : NoteFilter
     data class WithTag(val tag: String) : NoteFilter
     data object Trash : NoteFilter
+    data class Smart(val smartFolderId: String) : NoteFilter
 }
 
 /**
@@ -42,6 +48,7 @@ class NotesRepository(
     private val folders = db.folderDao()
     private val notes = db.noteDao()
     private val tags = db.tagDao()
+    private val smartFolders = db.smartFolderDao()
 
     // region Folders
 
@@ -127,7 +134,70 @@ class NotesRepository(
         is NoteFilter.InFolder -> notes.observeInFolder(filter.folderId)
         is NoteFilter.WithTag -> notes.observeWithTag(filter.tag)
         NoteFilter.Trash -> notes.observeTrash()
+        is NoteFilter.Smart -> combine(
+            smartFolders.observe(filter.smartFolderId),
+            notes.observeAll(),
+            tags.observeAllNoteTags(),
+        ) { folder, all, noteTags ->
+            if (folder == null || folder.deletedAt != null) emptyList()
+            else applySmartFilter(folder.toModel().filter, all, noteTags)
+        }
     }
+
+    // region Smart folders
+
+    fun observeSmartFolders(): Flow<List<SmartFolderWithCount>> = combine(
+        smartFolders.observeAll(),
+        notes.observeAll(),
+        tags.observeAllNoteTags(),
+    ) { folders, all, noteTags ->
+        folders.map { entity ->
+            val folder = entity.toModel()
+            SmartFolderWithCount(folder, applySmartFilter(folder.filter, all, noteTags).size)
+        }
+    }
+
+    suspend fun getSmartFolder(id: String): SmartFolder? = smartFolders.get(id)?.toModel()
+
+    suspend fun saveSmartFolder(id: String?, name: String, filter: SmartFilter): String {
+        val now = clock()
+        val existing = id?.let { smartFolders.get(it) }?.toModel()
+        val folder = existing?.copy(name = name.trim(), filter = filter, updatedAt = now, revision = existing.revision + 1)
+            ?: SmartFolder(name = name.trim(), filter = filter, createdAt = now, updatedAt = now, revision = 1)
+        smartFolders.upsert(folder.toEntity())
+        return folder.id
+    }
+
+    suspend fun deleteSmartFolder(id: String) {
+        val folder = smartFolders.get(id)?.toModel() ?: return
+        val now = clock()
+        smartFolders.upsert(folder.copy(deletedAt = now, updatedAt = now, revision = folder.revision + 1).toEntity())
+    }
+
+    private fun applySmartFilter(
+        filter: SmartFilter,
+        all: List<NoteSummary>,
+        noteTags: List<com.example.opennotes.data.db.NoteTagEntity>,
+    ): List<NoteSummary> {
+        val tagsByNote = noteTags.groupBy({ it.noteId }, { it.tag })
+        val now = clock()
+        return all.filter { note ->
+            filter.matches(
+                SmartFilter.Candidate(
+                    folderId = note.folderId,
+                    tags = tagsByNote[note.id].orEmpty().toSet(),
+                    createdAt = note.createdAt,
+                    updatedAt = note.updatedAt,
+                    hasChecklist = note.checklistTotal > 0,
+                    hasAttachments = note.firstAttachmentId != null,
+                    pinned = note.pinned,
+                ),
+                now,
+            )
+        }
+    }
+
+    // endregion
 
     fun search(query: String): Flow<List<SearchResult>> {
         val match = ftsQuery(query) ?: return flowOf(emptyList())
