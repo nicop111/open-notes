@@ -18,7 +18,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
   - **Tables** (add/remove rows and columns, header row)
   - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer
-  - **Select paragraphs** mode to format, copy or delete several paragraphs at once
+  - **Select paragraphs** mode (tap, or long-press and drag across lines) to format, copy or
+    delete several paragraphs at once
   - Divider lines, undo/redo, autosave
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation

@@ -65,7 +65,11 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -105,7 +109,20 @@ fun NoteEditor(
     val documentBlocks = blocks.map { it.toBlock() }
     val numbers = listNumbers(documentBlocks)
     val hidden = hiddenByCollapse(documentBlocks)
-    Column(modifier) {
+    Column(
+        modifier.then(
+            if (state.selectionMode) {
+                Modifier.pointerInput(state) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { state.startDragSelection(it.y) },
+                        onDrag = { change, _ -> state.dragSelectionTo(change.position.y) },
+                    )
+                }
+            } else {
+                Modifier
+            },
+        ),
+    ) {
         header()
         blocks.forEachIndexed { index, block ->
             if (hidden.getOrElse(index) { false }) return@forEachIndexed
@@ -167,6 +184,10 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
     Box(
         Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coordinates ->
+                val bounds = coordinates.boundsInParent()
+                state.paragraphBounds[block.id] = bounds.top..bounds.bottom
+            }
             .then(
                 if (selected) Modifier.background(colors.secondaryContainer.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                 else Modifier,

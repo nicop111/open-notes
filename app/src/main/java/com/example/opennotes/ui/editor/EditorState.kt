@@ -358,6 +358,34 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         selectedIds = if (block.id in selectedIds) selectedIds - block.id else selectedIds + block.id
     }
 
+    /** Vertical extent of each paragraph inside the editor column, used for drag selection. */
+    internal val paragraphBounds = HashMap<String, ClosedFloatingPointRange<Float>>()
+    private var dragAnchor: String? = null
+    private var dragBase = emptySet<String>()
+
+    private fun paragraphAt(y: Float): String? {
+        val texts = blocks.filterIsInstance<TextEditorBlock>().filter { it.id in paragraphBounds }
+        return texts.firstOrNull { y in paragraphBounds.getValue(it.id) }?.id
+            ?: texts.minByOrNull { b -> paragraphBounds.getValue(b.id).let { minOf(kotlin.math.abs(y - it.start), kotlin.math.abs(y - it.endInclusive)) } }?.id
+    }
+
+    /** Long press + drag in selection mode selects every paragraph between the two points. */
+    fun startDragSelection(y: Float) {
+        dragAnchor = paragraphAt(y)
+        dragBase = selectedIds
+        dragSelectionTo(y)
+    }
+
+    fun dragSelectionTo(y: Float) {
+        val anchor = dragAnchor ?: return
+        val current = paragraphAt(y) ?: return
+        val texts = blocks.filterIsInstance<TextEditorBlock>()
+        val a = texts.indexOfFirst { it.id == anchor }
+        val b = texts.indexOfFirst { it.id == current }
+        if (a < 0 || b < 0) return
+        selectedIds = dragBase + texts.subList(minOf(a, b), maxOf(a, b) + 1).map { it.id }
+    }
+
     fun selectAll() {
         selectedIds = blocks.filterIsInstance<TextEditorBlock>().map { it.id }.toSet()
     }
