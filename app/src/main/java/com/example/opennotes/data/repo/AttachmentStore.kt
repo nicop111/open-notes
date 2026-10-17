@@ -31,7 +31,9 @@ class AttachmentStore(
     /** Copies the content behind [uri] into the store and returns the new attachment. */
     suspend fun import(noteId: String, uri: Uri): AttachmentEntity = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+        var mimeType = resolver.getType(uri)
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
+            ?: "application/octet-stream"
         val id = newId()
         val target = file(id)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -51,12 +53,14 @@ class AttachmentStore(
         }
         var width: Int? = null
         var height: Int? = null
-        if (mimeType.startsWith("image/")) {
+        if (mimeType.startsWith("image/") || mimeType == "application/octet-stream") {
+            // Also sniffs images whose type the source did not report (e.g. file:// URIs).
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(target.path, options)
             if (options.outWidth > 0) {
                 width = options.outWidth
                 height = options.outHeight
+                options.outMimeType?.let { mimeType = it }
             }
         }
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)

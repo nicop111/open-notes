@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material3.AssistChip
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.opennotes.core.model.noteIdFromLink
@@ -75,6 +76,7 @@ fun EditorToolbar(
     onToggleFormatting: () -> Unit,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
+    onScan: () -> Unit,
     onDraw: () -> Unit,
     onLink: () -> Unit,
     onOpenLink: (String) -> Unit,
@@ -117,7 +119,7 @@ fun EditorToolbar(
                 }
                 IconButton(onClick = state::toggleChecklist) { Icon(Icons.Outlined.CheckCircle, "Checklist") }
                 IconButton(onClick = { state.insertTable() }) { Icon(Icons.Outlined.TableChart, "Insert table") }
-                AttachMenu(onPickImage, onPickFile, onDivider = state::insertDivider)
+                AttachMenu(onPickImage, onPickFile, onScan, onDivider = state::insertDivider)
                 IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }
                 if (keyboardVisible) {
                     IconButton(onClick = onHideKeyboard) { Icon(Icons.Outlined.KeyboardHide, "Hide keyboard") }
@@ -128,7 +130,7 @@ fun EditorToolbar(
 }
 
 @Composable
-private fun AttachMenu(onPickImage: () -> Unit, onPickFile: () -> Unit, onDivider: () -> Unit) {
+private fun AttachMenu(onPickImage: () -> Unit, onPickFile: () -> Unit, onScan: () -> Unit, onDivider: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     androidx.compose.foundation.layout.Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Outlined.AttachFile, "Attach") }
@@ -137,6 +139,11 @@ private fun AttachMenu(onPickImage: () -> Unit, onPickFile: () -> Unit, onDivide
                 text = { Text("Photo") },
                 leadingIcon = { Icon(Icons.Outlined.Image, null) },
                 onClick = { open = false; onPickImage() },
+            )
+            DropdownMenuItem(
+                text = { Text("Scan document") },
+                leadingIcon = { Icon(Icons.Outlined.DocumentScanner, null) },
+                onClick = { open = false; onScan() },
             )
             DropdownMenuItem(
                 text = { Text("File") },

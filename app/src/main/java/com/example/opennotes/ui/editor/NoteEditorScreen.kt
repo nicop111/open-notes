@@ -1,6 +1,15 @@
 package com.example.opennotes.ui.editor
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import androidx.activity.result.IntentSenderRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import android.net.Uri
 import android.widget.Toast
 import com.example.opennotes.core.model.noteIdFromLink
@@ -145,6 +154,55 @@ fun NoteEditorScreen(
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addAttachment(uri)
     }
+    // Fallback when the ML Kit scanner is not available (no Play services or module not downloaded).
+    var pendingCapture by remember { mutableStateOf<Uri?>(null) }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = pendingCapture
+        if (saved && uri != null) vm.addAttachment(uri)
+        pendingCapture = null
+    }
+    fun capturePhoto() {
+        val dir = java.io.File(context.cacheDir, "captures").apply { mkdirs() }
+        val file = java.io.File(dir, "capture-${System.currentTimeMillis()}.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        pendingCapture = uri
+        runCatching { takePicture.launch(uri) }
+            .onFailure { Toast.makeText(context, "No camera available", Toast.LENGTH_SHORT).show() }
+    }
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            // The scanner's own UI can fail too (e.g. its module could not be downloaded offline).
+            if (result.resultCode != Activity.RESULT_CANCELED) capturePhoto()
+            return@rememberLauncherForActivityResult
+        }
+        val scan = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+        scan?.pages?.forEach { page -> vm.addAttachment(page.imageUri) }
+    }
+    fun startScan() {
+        val activity = context.findActivity() ?: return
+        val options = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(20)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        val scanner = GmsDocumentScanning.getClient(options)
+        val modules = ModuleInstall.getClient(context)
+        modules.areModulesAvailable(scanner)
+            .addOnSuccessListener { availability ->
+                if (availability.areModulesAvailable()) {
+                    scanner.getStartScanIntent(activity)
+                        .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
+                        .addOnFailureListener { capturePhoto() }
+                } else {
+                    // Download the scanner for next time and take a plain photo now (works offline).
+                    modules.installModules(ModuleInstallRequest.newBuilder().addApi(scanner).build())
+                    Toast.makeText(context, "Document scanner is being installed; using the camera for now", Toast.LENGTH_SHORT).show()
+                    capturePhoto()
+                }
+            }
+            .addOnFailureListener { capturePhoto() }
+    }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.addAttachment(uri)
     }
@@ -250,6 +308,7 @@ fun NoteEditorScreen(
                     onToggleFormatting = { showFormatting = !showFormatting },
                     onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onPickFile = { pickFile.launch(arrayOf("*/*")) },
+                    onScan = ::startScan,
                     onDraw = { showDrawing = true },
                     onLink = { showLinkDialog = true },
                     onOpenLink = { url ->
@@ -500,4 +559,10 @@ private fun LinkDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Strin
             else TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
