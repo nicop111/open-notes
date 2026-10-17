@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Open Notes"
 include(":app")
+include(":core")
