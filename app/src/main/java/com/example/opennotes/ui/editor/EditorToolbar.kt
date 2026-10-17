@@ -15,6 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material3.AssistChip
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.opennotes.core.model.noteIdFromLink
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatBold
@@ -72,12 +77,29 @@ fun EditorToolbar(
     onPickFile: () -> Unit,
     onDraw: () -> Unit,
     onLink: () -> Unit,
+    onOpenLink: (String) -> Unit,
     keyboardVisible: Boolean,
     onHideKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
         Column {
+            val link = state.focusedField?.linkAtCursor()
+            if (link != null) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    AssistChip(
+                        onClick = { onOpenLink(link) },
+                        label = {
+                            Text(
+                                if (noteIdFromLink(link) != null) "Open linked note" else link,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                    )
+                }
+            }
             AnimatedVisibility(visible = showFormatting) {
                 FormattingPanel(state, onLink)
             }
@@ -179,6 +201,7 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
                 onCheckedChange = { onLink() },
                 enabled = enabled,
             ) { Icon(Icons.Filled.Link, "Link") }
+            IconButton(onClick = state::requestNoteLink, enabled = enabled) { Icon(Icons.Outlined.Description, "Link to note") }
             IconButton(onClick = state::clearFormatting, enabled = enabled) { Icon(Icons.Filled.FormatClear, "Clear formatting") }
         }
         // Lists and indentation

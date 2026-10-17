@@ -1,6 +1,10 @@
 package com.example.opennotes.ui.editor
 
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import com.example.opennotes.core.model.noteIdFromLink
+import com.example.opennotes.ui.common.NotePickerSheet
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -210,6 +214,22 @@ fun NoteEditorScreen(
                     onPickFile = { pickFile.launch(arrayOf("*/*")) },
                     onDraw = { showDrawing = true },
                     onLink = { showLinkDialog = true },
+                    onOpenLink = { url ->
+                        val target = noteIdFromLink(url)
+                        if (target != null) {
+                            scope.launch {
+                                vm.save()
+                                if (app.container.notes.getNote(target)?.let { it.deletedAt == null && it.trashedAt == null } == true) {
+                                    onOpenNote(target)
+                                } else {
+                                    Toast.makeText(context, "The linked note was deleted", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } else {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                .onFailure { Toast.makeText(context, "Can’t open link", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
                     keyboardVisible = WindowInsets.isImeVisible,
                     onHideKeyboard = {
                         keyboard?.hide()
@@ -294,6 +314,13 @@ fun NoteEditorScreen(
                 state.setLink(url)
                 showLinkDialog = false
             },
+        )
+    }
+    state?.noteLinkRequest?.let { request ->
+        NotePickerSheet(
+            excludeId = noteId,
+            onPick = { id, title -> state.insertNoteLink(request, id, title) },
+            onDismiss = { state.noteLinkRequest = null },
         )
     }
     if (showDrawing) {

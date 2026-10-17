@@ -106,6 +106,9 @@ Spans are half-open ranges `[start, end)`. Span types:
 | `highlight` | Highlighted text | optional color name |
 | `link` | Hyperlink | URL |
 
+Links between notes use the URL `opennotes://note/<noteId>`. Clients open the referenced note
+instead of a browser; a link to a deleted note is shown as broken.
+
 Spans of different types may overlap. Writers should normalize spans (sorted by start, no empty
 spans, touching spans of the same type and value merged). Unknown span types are dropped.
 

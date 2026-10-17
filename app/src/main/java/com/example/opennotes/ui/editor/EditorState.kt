@@ -9,6 +9,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.Mark
+import com.example.opennotes.core.model.MarkSpec
+import com.example.opennotes.core.model.noteLinkUrl
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.RichText
 import com.example.opennotes.core.model.TextBlock
@@ -143,11 +145,50 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
             return
         }
 
+        val previousLength = field.rich.length
         field.rich = field.rich.withText(text, field.typingMarks)
         field.typingMarks = null
         field.selection = selection
         field.composition = composition
         applyShortcut(block)
+        detectNoteLinkTrigger(field, previousLength)
+        changed()
+    }
+
+    /** Typing ">>" asks the UI to pick a note to link to (like Apple Notes). */
+    private fun detectNoteLinkTrigger(field: RichFieldState, previousLength: Int) {
+        val cursor = field.selection.end
+        if (!field.selection.collapsed || field.rich.length != previousLength + 1 || cursor < 2) return
+        if (field.rich.text.substring(cursor - 2, cursor) == ">>") {
+            noteLinkRequest = NoteLinkRequest(field, cursor - 2, cursor)
+        }
+    }
+
+    /** Pending "link to note" request; [start]..[end] is the text to replace (the ">>"), or the selection. */
+    data class NoteLinkRequest(val field: RichFieldState, val start: Int, val end: Int, val replaceText: Boolean = true)
+
+    var noteLinkRequest by mutableStateOf<NoteLinkRequest?>(null)
+
+    /** Opens the note picker for the focused field, linking the selection if there is one. */
+    fun requestNoteLink() {
+        val field = focusedField ?: return
+        val sel = field.selection
+        noteLinkRequest = NoteLinkRequest(field, sel.min, sel.max, replaceText = sel.collapsed)
+    }
+
+    fun insertNoteLink(request: NoteLinkRequest, noteId: String, title: String) {
+        noteLinkRequest = null
+        val field = request.field
+        val url = noteLinkUrl(noteId)
+        if (request.replaceText) {
+            val label = title.ifBlank { "Untitled note" }
+            field.rich = field.rich.replace(request.start, request.end, label, typingMarks = emptySet())
+                .addMark(request.start, request.start + label.length, MarkSpec(Mark.Link, url))
+            requestFocus(field, TextRange(request.start + label.length))
+            field.typingMarks = emptySet()
+        } else {
+            field.rich = field.rich.addMark(request.start, request.end, MarkSpec(Mark.Link, url))
+        }
         changed()
     }
 
