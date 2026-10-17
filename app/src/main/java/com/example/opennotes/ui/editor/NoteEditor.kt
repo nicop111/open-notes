@@ -25,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -67,7 +66,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -272,6 +270,7 @@ private fun TableView(state: EditorState, table: TableEditorBlock) {
         ) {
             Column(
                 Modifier
+                    .width(IntrinsicSize.Max)
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, if (focused) colors.primary else border, RoundedCornerShape(8.dp)),
             ) {
@@ -313,12 +312,11 @@ private fun TableCell(
     )
     BasicTextField(
         value = TextFieldValue(cell.rich.text, cell.selection, cell.composition),
-        onValueChange = { state.onCellValueChange(cell, it) },
+        onValueChange = { state.onCellValueChange(table, cell, it) },
         textStyle = style,
         cursorBrush = SolidColor(colors.primary),
         visualTransformation = RichTextTransformation(cell.rich, markColors, sentinel = false),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
-        keyboardActions = KeyboardActions(onNext = { state.nextCell(table, cell) }),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier
             .width(140.dp)
             .fillMaxHeight()

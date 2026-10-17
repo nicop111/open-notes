@@ -150,7 +150,14 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         changed()
     }
 
-    fun onCellValueChange(field: RichFieldState, value: TextFieldValue) {
+    fun onCellValueChange(table: TableEditorBlock, field: RichFieldState, value: TextFieldValue) {
+        val newline = value.text.indexOf('\n')
+        if (newline >= 0 && value.text.length == field.rich.length + 1) {
+            // Return moves to the cell below (like Apple Notes) instead of adding a line break.
+            onCellValueChange(table, field, TextFieldValue(value.text.removeRange(newline, newline + 1), TextRange(newline)))
+            cellBelow(table, field)
+            return
+        }
         if (value.text == field.rich.text) {
             if (value.selection != field.selection) field.typingMarks = null
             field.selection = value.selection
@@ -421,6 +428,16 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
             else -> null
         }?.let { requestFocus(it) }
         changed()
+    }
+
+    /** Moves to the cell below, adding a row at the end of the table. */
+    fun cellBelow(table: TableEditorBlock, field: RichFieldState) {
+        val (row, column) = table.position(field) ?: return
+        if (row == table.rows.lastIndex) {
+            table.insertRow(table.rows.size)
+            changed()
+        }
+        table.cell(row + 1, column)?.let { requestFocus(it, TextRange(it.rich.length)) }
     }
 
     /** Moves to the next cell, adding a row at the end of the table. */
