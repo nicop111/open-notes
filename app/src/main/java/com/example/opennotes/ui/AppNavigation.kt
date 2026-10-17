@@ -3,6 +3,7 @@ package com.example.opennotes.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavController
@@ -20,6 +21,8 @@ import com.example.opennotes.ui.folders.FoldersScreen
 import com.example.opennotes.ui.notes.NotesListScreen
 import com.example.opennotes.ui.search.SearchScreen
 import com.example.opennotes.ui.settings.SettingsScreen
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -57,10 +60,14 @@ object SearchRoute
 object SettingsRoute
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
     val nav = rememberNavController()
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(openNoteRequests) {
+        openNoteRequests.collect { id -> nav.navigate(EditorRoute(id, isNew = true)) }
+    }
 
     fun newNote(folderId: String?) {
         scope.launch {
