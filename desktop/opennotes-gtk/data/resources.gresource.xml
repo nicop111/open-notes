@@ -12,5 +12,6 @@
     <file preprocess="xml-stripblanks">icons/scalable/actions/table-row-remove-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/table-column-add-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/table-column-remove-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/formula-symbolic.svg</file>
   </gresource>
 </gresources>

@@ -1,0 +1,184 @@
+{
+  "description": "Inline formulas: a math span covers its LaTeX source; touching formulas stay separate, overlapping math spans merge; Markdown writes $source$ without escaping; derived text sees the source.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "a",
+        "style": "title",
+        "content": {
+          "text": "Euler e^{i\\pi}+1=0",
+          "spans": [
+            {
+              "start": 6,
+              "end": 18,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "Two x_1y^2 and \\frac{a}{b} here",
+          "spans": [
+            {
+              "start": 4,
+              "end": 7,
+              "type": "math"
+            },
+            {
+              "start": 7,
+              "end": 10,
+              "type": "math"
+            },
+            {
+              "start": 15,
+              "end": 22,
+              "type": "math"
+            },
+            {
+              "start": 20,
+              "end": 26,
+              "type": "math"
+            },
+            {
+              "start": 27,
+              "end": 31,
+              "type": "bold"
+            }
+          ]
+        }
+      },
+      {
+        "type": "table",
+        "id": "c",
+        "rows": [
+          {
+            "id": "r",
+            "cells": [
+              {
+                "text": "\\sqrt{2}",
+                "spans": [
+                  {
+                    "start": 0,
+                    "end": 8,
+                    "type": "math"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "a",
+          "style": "title",
+          "content": {
+            "text": "Euler e^{i\\pi}+1=0",
+            "spans": [
+              {
+                "start": 6,
+                "end": 18,
+                "type": "math"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b",
+          "style": "body",
+          "content": {
+            "text": "Two x_1y^2 and \\frac{a}{b} here",
+            "spans": [
+              {
+                "start": 4,
+                "end": 7,
+                "type": "math"
+              },
+              {
+                "start": 7,
+                "end": 10,
+                "type": "math"
+              },
+              {
+                "start": 15,
+                "end": 22,
+                "type": "math"
+              },
+              {
+                "start": 20,
+                "end": 26,
+                "type": "math"
+              },
+              {
+                "start": 27,
+                "end": 31,
+                "type": "bold"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "table",
+          "id": "c",
+          "rows": [
+            {
+              "id": "r",
+              "cells": [
+                {
+                  "text": "\\sqrt{2}",
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 8,
+                      "type": "math"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "headerRow": false
+        }
+      ]
+    },
+    "title": "Euler e^{i\\pi}+1=0",
+    "plainText": "Euler e^{i\\pi}+1=0\nTwo x_1y^2 and \\frac{a}{b} here\n\\sqrt{2}",
+    "preview": "Two x_1y^2 and \\frac{a}{b} here \\sqrt{2}",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false
+    ],
+    "markdown": "# Euler $e^{i\\pi}+1=0$\n\nTwo $x_1$$y^2$ and $\\frac{a}{b}$ **here**\n\n|  |\n| --- |\n| $\\sqrt{2}$ |\n"
+  }
+}

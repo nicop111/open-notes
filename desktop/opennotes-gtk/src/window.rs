@@ -559,6 +559,11 @@ impl Window {
         link.set_action_name(Some("win.link"));
         marks.append(&link);
         controls.push((FormatControl::Link, link));
+        let formula = icon_button("formula-symbolic", "Formula (Ctrl+M)");
+        formula.add_css_class("flat");
+        formula.add_css_class("circular");
+        formula.set_action_name(Some("win.formula"));
+        marks.append(&formula);
         let clear = icon_button("edit-clear-symbolic", "Clear Formatting");
         clear.add_css_class("flat");
         clear.add_css_class("circular");
@@ -933,6 +938,15 @@ impl Window {
             Box::new(|w| w.editor.toggle_mark(Mark::Underline)),
         );
         add("link", &["<Ctrl>k"], Box::new(|w| w.link_dialog()));
+        add(
+            "formula",
+            &["<Ctrl>m"],
+            Box::new(|w| {
+                if w.can_edit_current() {
+                    w.editor.new_formula();
+                }
+            }),
+        );
         add("insert-image", &[], Box::new(|w| w.insert_image()));
         add("insert-file", &[], Box::new(|w| w.insert_file()));
         add("insert-table", &[], Box::new(|w| w.insert_table()));

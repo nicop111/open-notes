@@ -9,6 +9,7 @@ implementation for [spec/test-vectors](../spec/test-vectors/).
 | --- | --- | --- |
 | `opennotes-core` | Note model and JSON codec (forward compatible), derived values (title, preview, search text, tags, mentions, links, checklists), list numbering and collapsed sections, Markdown export, records, smart filters, folder trees, AES-256-GCM (one-shot and streaming), PBKDF2 and the password-wrapped key, backup archives and encrypted backups | everything below; the server directly |
 | `opennotes-store` | Encrypted local storage: SQLCipher database keyed with the data key, FTS5 search, encrypted attachment files, folder/trash/tombstone rules, backup import/export with merge | desktop client (Android later) |
+| `opennotes-math` | Inline formulas (`math` spans): LaTeX (KaTeX syntax) laid out by [RaTeX](https://github.com/erweixin/RaTeX) with embedded KaTeX fonts, rendered to a transparent PNG with baseline (decision 0007). Separate crate so `opennotes-core` and the Wasm build stay small | desktop client; Android via `opennotes-ffi` |
 | `opennotes-ffi` | UniFFI bindings: Kotlin package `com.example.opennotes.ffi`, Swift module `OpenNotesCore` | Android (and later Compose Desktop, iOS, macOS) |
 | `opennotes-wasm` | wasm-bindgen bindings taking plain JS objects in the FORMAT.md shape | web client |
 

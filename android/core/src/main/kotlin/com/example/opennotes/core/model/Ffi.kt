@@ -50,6 +50,7 @@ fun Mark.toFfi(): FfiMark = when (this) {
     Mark.Highlight -> FfiMark.HIGHLIGHT
     Mark.Link -> FfiMark.LINK
     Mark.Mention -> FfiMark.MENTION
+    Mark.Math -> FfiMark.MATH
 }
 
 fun FfiMark.toModel(): Mark = when (this) {
@@ -61,6 +62,7 @@ fun FfiMark.toModel(): Mark = when (this) {
     FfiMark.HIGHLIGHT -> Mark.Highlight
     FfiMark.LINK -> Mark.Link
     FfiMark.MENTION -> Mark.Mention
+    FfiMark.MATH -> Mark.Math
 }
 
 fun RichText.toFfi() = FfiRichText(text, spans.map { FfiSpan(it.start, it.end, it.mark.toFfi(), it.value) })

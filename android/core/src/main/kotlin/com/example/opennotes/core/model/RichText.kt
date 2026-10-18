@@ -15,10 +15,12 @@ enum class Mark(val wireName: String) {
     Highlight("highlight"),
     Link("link"),
     /** A mention of a person; the value is the display name. */
-    Mention("mention");
+    Mention("mention"),
+    /** An inline formula; the covered text is its LaTeX source. Edited only as a whole. */
+    Math("math");
 
-    /** Marks that identify a whole thing (a link target, a person) rather than a text style. */
-    val isAtomic: Boolean get() = this == Link || this == Mention
+    /** Marks that identify a whole thing (a link target, a person, a formula) rather than a text style. */
+    val isAtomic: Boolean get() = this == Link || this == Mention || this == Math
 
 }
 
@@ -101,8 +103,9 @@ data class RichText(
     fun toggleMark(start: Int, end: Int, mark: Mark, value: String? = null): RichText =
         if (hasMark(start, end, mark)) removeMark(start, end, mark) else addMark(start, end, MarkSpec(mark, value))
 
+    /** Removes all formatting; formulas are content and stay. */
     fun clearFormatting(start: Int, end: Int): RichText =
-        Mark.entries.fold(this) { acc, mark -> acc.removeMark(start, end, mark) }
+        Mark.entries.filter { it != Mark.Math }.fold(this) { acc, mark -> acc.removeMark(start, end, mark) }
 
     /**
      * Replaces the text with [newText], keeping spans attached to the characters they formatted.
@@ -192,7 +195,9 @@ data class RichText(
                 val out = ArrayList<Span>()
                 for (span in sorted) {
                     val last = out.lastOrNull()
-                    if (last != null && span.start <= last.end) {
+                    // Each formula is its own span: touching math spans stay separate.
+                    val joins = last != null && (span.start < last.end || (span.start == last.end && span.mark != Mark.Math))
+                    if (last != null && joins) {
                         out[out.lastIndex] = last.copy(end = maxOf(last.end, span.end))
                     } else {
                         out += span

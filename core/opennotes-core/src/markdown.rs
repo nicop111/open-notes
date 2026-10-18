@@ -119,6 +119,19 @@ pub fn inline(text: &RichText) -> String {
         if segment.is_empty() {
             continue;
         }
+        // A formula is written once, as `$source$`, without escaping or other marks.
+        if let Some(math) = rich
+            .spans
+            .iter()
+            .find(|s| s.mark == Mark::Math && s.start <= a && s.end >= b)
+        {
+            if math.start == a {
+                out.push('$');
+                out.push_str(slice_utf16(&rich.text, a as usize, math.end as usize));
+                out.push('$');
+            }
+            continue;
+        }
         let mut marks: Vec<_> = rich
             .spans
             .iter()
@@ -145,7 +158,7 @@ pub fn inline(text: &RichText) -> String {
                     Mark::Highlight => format!("=={inner}=="),
                     Mark::Underline => format!("<u>{inner}</u>"),
                     Mark::Link => format!("[{inner}]({})", span.value.as_deref().unwrap_or("")),
-                    Mark::Mention | Mark::Code => inner,
+                    Mark::Mention | Mark::Code | Mark::Math => inner,
                 };
             }
         }

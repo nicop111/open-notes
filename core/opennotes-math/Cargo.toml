@@ -1,0 +1,15 @@
+[package]
+name = "opennotes-math"
+description = "Renders inline formulas (LaTeX, KaTeX syntax) of Open Notes documents with RaTeX"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ratex-parser = "0.1.15"
+ratex-layout = "0.1.15"
+ratex-render = { version = "0.1.15", features = ["embed-fonts"] }
+ratex-types = "0.1.15"
+thiserror = "2"

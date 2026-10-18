@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 opennotes-app.workspace = true
+opennotes-math.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 

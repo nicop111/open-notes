@@ -25,8 +25,9 @@ Folders and subfolders (create, rename, delete via right click), smart folders a
 (browse), Recently Deleted (restore, delete permanently), full text search, pinning, moving,
 duplicating, dragging notes onto folders; modified date next to each note in the list, modified
 date and creation date ("Modified … | Created …") above the note when scrolling up at its top; notes shown as cards, active folder and note in the accent color; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
-bulleted/dashed/numbered lists with indentation, links (Ctrl+click opens; note links open the
-note), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
+bulleted/dashed/numbered lists with indentation, links (note links open the note), inline
+formulas (LaTeX, rendered by the core with RaTeX; Ctrl+M or the Σ button in the text options,
+click a formula to edit or remove it), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
 (compatible with Android), `.opennote` sharing, Markdown export, encryption password.
 
 The note header has undo, redo, expand (the note fills the window, Ctrl+Shift+E) and a menu

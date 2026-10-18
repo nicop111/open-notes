@@ -154,8 +154,65 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "04c4-formula",
+                Box::new(|w| {
+                    let e = w.editor();
+                    e.grab_focus();
+                    e.move_to_end();
+                    e.type_text("\nEuler ");
+                    e.insert_formula(r"e^{i\pi}+1=0");
+                    e.type_text(" and a fraction ");
+                    e.insert_formula(r"\frac{a+b}{c}");
+                    e.type_text(" in the text, plus ");
+                    e.insert_formula(r"\sqrt{x^2+y^2}");
+                    e.type_text(".");
+                    let doc = e.document();
+                    let last = doc.blocks.iter().rev().find_map(|b| b.as_text()).unwrap();
+                    println!("formula paragraph: {:?}", last.content);
+                    println!(
+                        "formula markdown: {}",
+                        opennotes_app::opennotes_core::markdown::inline(&last.content)
+                    );
+                    e.set_document(&doc);
+                    println!("formula round trip equal: {}", e.document() == doc);
+                    println!("formulas: {:?}", e.formula_sources());
+                    e.move_to_end();
+                }),
+            ),
+            (
+                "04c5-formula-dialog",
+                Box::new(|w| {
+                    let dialog = w.editor().new_formula().expect("editable");
+                    if let Some(entry) = dialog
+                        .extra_child()
+                        .and_then(|c| c.first_child())
+                        .and_downcast::<gtk::Entry>()
+                    {
+                        entry.set_text(r"\sum_{k=1}^{n} k^2 = \frac{n(n+1)(2n+1)}{6}");
+                    }
+                    DIALOG.with(|d| *d.borrow_mut() = Some(dialog.upcast()));
+                }),
+            ),
+            (
+                "04c6-formula-error",
+                Box::new(|_| {
+                    if let Some(entry) = DIALOG
+                        .with(|d| d.borrow().clone())
+                        .and_downcast::<adw::AlertDialog>()
+                        .and_then(|d| d.extra_child())
+                        .and_then(|c| c.first_child())
+                        .and_downcast::<gtk::Entry>()
+                    {
+                        entry.set_text(r"\frac{1");
+                    }
+                }),
+            ),
+            (
                 "04d-drawing-dialog",
                 Box::new(|w| {
+                    if let Some(d) = DIALOG.with(|d| d.borrow_mut().take()) {
+                        d.close();
+                    }
                     let dialog = w.test_open_drawing_dialog();
                     DIALOG.with(|d| *d.borrow_mut() = Some(dialog));
                 }),

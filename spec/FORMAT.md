@@ -114,12 +114,21 @@ Spans are half-open ranges `[start, end)`. Span types:
 | `highlight` | Highlighted text | optional color name |
 | `link` | Hyperlink | URL |
 | `mention` | @mention of a person (covers the whole `@Name` text) | display name |
+| `math` | Inline formula; the covered text is its LaTeX source (KaTeX syntax, without `$`) | – |
 
 Links between notes use the URL `opennotes://note/<noteId>`. Clients open the referenced note
 instead of a browser; a link to a deleted note is shown as broken.
 
+**Formulas.** Clients render the text of a `math` span as one formula and edit it as a whole
+(they never split it or type into it). Because the source is ordinary text, clients without
+formula support show the LaTeX source, and title, preview, search text and tags see the source.
+Other spans overlapping a formula are kept but need not be rendered inside it. The Markdown
+export writes `$source$`. Each `math` span is its own formula: touching `math` spans are not
+merged (overlapping ones are).
+
 Spans of different types may overlap. Writers should normalize spans (sorted by start, no empty
-spans, touching spans of the same type and value merged). Unknown span types are dropped.
+spans, touching spans of the same type and value merged – except `math`, see above). Unknown span
+types are dropped.
 
 ## Records
 

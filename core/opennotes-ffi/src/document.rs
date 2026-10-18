@@ -26,6 +26,7 @@ pub enum Mark {
     Highlight,
     Link,
     Mention,
+    Math,
 }
 
 macro_rules! mirror_enum {
@@ -54,7 +55,7 @@ mirror_enum!(
     Mark,
     core::Mark,
     [
-        Bold, Italic, Underline, Strike, Code, Highlight, Link, Mention
+        Bold, Italic, Underline, Strike, Code, Highlight, Link, Mention, Math
     ]
 );
 

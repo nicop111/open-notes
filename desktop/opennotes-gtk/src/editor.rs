@@ -5,6 +5,8 @@
 //!   lines. Text tags (`p:<style>`, `ind:<n>`, `checked`) only render them.
 //! - Inline formatting are tags `m:<mark>` or `m:<mark>=<value>` (links, mentions, highlight
 //!   colors), converted to spans with UTF-16 offsets when saving.
+//! - Formulas (`math` spans) are a child anchor holding a [`FormulaView`] with the LaTeX source;
+//!   they turn back into source text plus a `math` span when saving.
 //! - List markers (checkbox, bullet, number) are widgets in a child anchor at the start of the
 //!   line; non-text blocks (attachments, dividers, tables, unknown blocks) are a line holding a
 //!   single child anchor and keep their original block so nothing is lost.
@@ -17,6 +19,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib, pango};
+
+use crate::formula::{self, FormulaResponse, FormulaView};
 use opennotes_app::opennotes_core::structure::{
     list_numbers, match_markdown_shortcut, number_label,
 };
@@ -49,6 +53,8 @@ enum AnchorKind {
     Marker(BlockStyle, gtk::Widget),
     /// A whole non-text block.
     Block(Block),
+    /// An inline formula; the widget holds its source.
+    Formula(FormulaView),
 }
 
 /// Paragraph level properties of a block.
@@ -109,6 +115,9 @@ pub struct Editor {
     images: RefCell<Vec<(gtk::Picture, (i32, i32))>>,
     /// The widget of each table anchor (GTK only reports anchor widgets after layout).
     tables: RefCell<Vec<(gtk::TextChildAnchor, gtk::Box)>>,
+    /// `rise:<px>` tags that lower formulas by their descent (text views put the bottom of
+    /// embedded widgets on the baseline and ignore widget baselines).
+    rise_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     host: Rc<dyn EditorHost>,
 }
 
@@ -210,6 +219,7 @@ impl Editor {
             on_change: RefCell::new(None),
             on_state: RefCell::new(None),
             tables: RefCell::new(Vec::new()),
+            rise_tags: RefCell::new(HashMap::new()),
             images: RefCell::new(Vec::new()),
             host,
         });
@@ -252,6 +262,10 @@ impl Editor {
         for (_, kind) in self.anchors.borrow().iter() {
             match kind {
                 AnchorKind::Marker(_, w) => w.set_sensitive(editable),
+                // Read-only formulas stay visible but can't be clicked to edit.
+                AnchorKind::Formula(view) => {
+                    view.set_cursor_from_name(editable.then_some("pointer"))
+                }
                 AnchorKind::Block(_) => {}
             }
         }
@@ -444,6 +458,8 @@ impl Editor {
                     tag.set_underline(pango::Underline::Single);
                 }
             }
+            // Formulas are anchors, never tags.
+            Mark::Math => {}
         }
         self.buffer.tag_table().add(&tag);
         tag
@@ -546,19 +562,30 @@ impl Editor {
         let mut units = 0i32;
         while iter < end {
             let c = iter.char();
-            if c != OBJECT {
-                let width = c.len_utf16() as i32;
-                for (mark, value) in Self::marks_of(&iter.tags()) {
-                    match spans
-                        .iter_mut()
-                        .rev()
-                        .find(|s| s.mark == mark && s.value == value && s.end == units)
-                    {
+            // A formula contributes its source, covered by its own math span.
+            let formula = (c == OBJECT)
+                .then(|| iter.child_anchor().and_then(|a| self.anchor_kind(&a)))
+                .flatten()
+                .and_then(|kind| match kind {
+                    AnchorKind::Formula(view) => Some(view.source()),
+                    _ => None,
+                });
+            if c != OBJECT || formula.is_some() {
+                let piece = formula.clone().unwrap_or_else(|| c.to_string());
+                let width = piece.encode_utf16().count() as i32;
+                let mut marks = Self::marks_of(&iter.tags());
+                if formula.is_some() {
+                    marks.push((Mark::Math, None));
+                }
+                for (mark, value) in marks {
+                    match spans.iter_mut().rev().find(|s| {
+                        s.mark == mark && s.value == value && s.end == units && mark != Mark::Math
+                    }) {
                         Some(span) => span.end += width,
                         None => spans.push(Span::new(units, units + width, mark, value)),
                     }
                 }
-                text.push(c);
+                text.push_str(&piece);
                 units += width;
             }
             iter.forward_char();
@@ -642,7 +669,7 @@ impl Editor {
         self.loading.set(false);
     }
 
-    fn insert_rich_text(&self, rich: &RichText) {
+    fn insert_rich_text(self: &Rc<Self>, rich: &RichText) {
         let line_start = self.buffer.end_iter().offset();
         let text = &rich.text;
         let mut iter = self.buffer.end_iter();
@@ -662,13 +689,193 @@ impl Editor {
                 .copied()
                 .unwrap_or(char_count)
         };
-        for span in &rich.normalized().spans {
+        let normalized = rich.normalized();
+        for span in normalized.spans.iter().filter(|s| s.mark != Mark::Math) {
             let tag = self.mark_tag(span.mark, span.value.as_deref());
             let s = self.buffer.iter_at_offset(line_start + to_char(span.start));
             let e = self.buffer.iter_at_offset(line_start + to_char(span.end));
             self.buffer.apply_tag(&tag, &s, &e);
         }
+        // Formulas replace their source text, from the back so earlier offsets stay valid.
+        let mut formulas: Vec<&Span> = normalized
+            .spans
+            .iter()
+            .filter(|s| s.mark == Mark::Math)
+            .collect();
+        formulas.sort_by_key(|s| std::cmp::Reverse(s.start));
+        for span in formulas {
+            let (a, b) = (to_char(span.start), to_char(span.end));
+            let mut s = self.buffer.iter_at_offset(line_start + a);
+            let mut e = self.buffer.iter_at_offset(line_start + b);
+            let source = self.buffer.text(&s, &e, false).to_string();
+            self.buffer.delete(&mut s, &mut e);
+            self.insert_formula_anchor(&mut s, &source);
+        }
     }
+
+    // region Formulas
+
+    /// Pixels per em of the text in a line of `style` (as the paragraph tags scale it).
+    fn font_px(&self, style: BlockStyle) -> f32 {
+        let points = self
+            .view
+            .pango_context()
+            .font_description()
+            .map(|d| {
+                let size = d.size() as f32 / pango::SCALE as f32;
+                if d.is_size_absolute() {
+                    size * 72.0 / 96.0
+                } else {
+                    size
+                }
+            })
+            .filter(|s| *s > 0.0)
+            .unwrap_or(11.0);
+        let dpi = gtk::Settings::default()
+            .map(|s| s.gtk_xft_dpi())
+            .filter(|d| *d > 0)
+            .map(|d| d as f32 / 1024.0)
+            .unwrap_or(96.0);
+        let scale = match style {
+            BlockStyle::Title => 1.7,
+            BlockStyle::Heading => 1.35,
+            BlockStyle::Subheading => 1.12,
+            _ => 1.0,
+        };
+        points * dpi / 72.0 * scale
+    }
+
+    fn insert_formula_anchor(self: &Rc<Self>, iter: &mut gtk::TextIter, source: &str) {
+        let style = self.line_meta(iter.line()).style;
+        let anchor = self.buffer.create_child_anchor(iter);
+        let view = FormulaView::new(source, self.font_px(style));
+        view.set_valign(gtk::Align::Baseline);
+        let this = Rc::downgrade(self);
+        let target = anchor.clone();
+        view.connect_activate(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.edit_formula(&target);
+            }
+        });
+        self.anchors
+            .borrow_mut()
+            .push((anchor.clone(), AnchorKind::Formula(view.clone())));
+        self.view.add_child_at_anchor(&view, &anchor);
+    }
+
+    fn rise_tag(&self, descent: i32) -> gtk::TextTag {
+        self.rise_tags
+            .borrow_mut()
+            .entry(descent)
+            .or_insert_with(|| {
+                let tag = gtk::TextTag::builder()
+                    .name(format!("rise:{descent}"))
+                    .rise(-descent * pango::SCALE)
+                    .build();
+                self.buffer.tag_table().add(&tag);
+                tag
+            })
+            .clone()
+    }
+
+    fn formula_view(&self, anchor: &gtk::TextChildAnchor) -> Option<FormulaView> {
+        match self.anchor_kind(anchor) {
+            Some(AnchorKind::Formula(view)) if !anchor.is_deleted() => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Opens the formula dialog for a new formula at the cursor; a selection becomes its source.
+    pub fn new_formula(self: &Rc<Self>) -> Option<adw::AlertDialog> {
+        if !self.view.is_editable() {
+            return None;
+        }
+        let selected = self
+            .buffer
+            .selection_bounds()
+            .map(|(s, e)| self.buffer.text(&s, &e, false).to_string())
+            .filter(|t| !t.contains('\n') && !t.contains(OBJECT))
+            .unwrap_or_default();
+        let this = self.clone();
+        Some(formula::edit_dialog(
+            &self.view,
+            &selected,
+            false,
+            move |response| {
+                if let FormulaResponse::Apply(source) = response {
+                    this.insert_formula(&source);
+                }
+            },
+        ))
+    }
+
+    /// Replaces the selection with a formula.
+    pub fn insert_formula(self: &Rc<Self>, source: &str) {
+        let source = source.to_owned();
+        self.edit(move |this| {
+            this.buffer.delete_selection(true, true);
+            let mut at = this.buffer.iter_at_mark(&this.buffer.get_insert());
+            if this.block_anchor_on_line(at.line()).is_some() {
+                return;
+            }
+            if at.starts_line()
+                && at
+                    .child_anchor()
+                    .is_some_and(|a| matches!(this.anchor_kind(&a), Some(AnchorKind::Marker(..))))
+            {
+                at.forward_char();
+            }
+            this.insert_formula_anchor(&mut at, &source);
+            this.buffer.place_cursor(&at);
+        });
+        self.view.grab_focus();
+    }
+
+    fn edit_formula(self: &Rc<Self>, anchor: &gtk::TextChildAnchor) {
+        let Some(view) = self.formula_view(anchor) else {
+            return;
+        };
+        if !self.view.is_editable() {
+            return;
+        }
+        let (this, anchor) = (self.clone(), anchor.clone());
+        formula::edit_dialog(&self.view, &view.source(), true, move |response| {
+            if anchor.is_deleted() {
+                return;
+            }
+            match response {
+                FormulaResponse::Apply(source) => {
+                    // Through `edit` so the line is normalized again (the descent may change).
+                    if source != view.source() {
+                        this.edit(|_| view.set_source(&source));
+                    }
+                }
+                FormulaResponse::Remove => this.edit(|this| {
+                    let mut s = this.buffer.iter_at_child_anchor(&anchor);
+                    let mut e = s;
+                    e.forward_char();
+                    this.buffer.delete(&mut s, &mut e);
+                }),
+            }
+        });
+    }
+
+    /// Sources of the formulas in the note, in order (for tests).
+    pub fn formula_sources(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut iter = self.buffer.start_iter();
+        loop {
+            if let Some(view) = iter.child_anchor().and_then(|a| self.formula_view(&a)) {
+                out.push(view.source());
+            }
+            if !iter.forward_char() {
+                break;
+            }
+        }
+        out
+    }
+
+    // endregion
 
     /// The current content as a document.
     pub fn document(&self) -> NoteDocument {
@@ -1172,11 +1379,13 @@ impl Editor {
         let mut iter = start;
         let mut block_at = None;
         let mut markers = Vec::new();
+        let mut formulas = Vec::new();
         while iter < end {
             if let Some(anchor) = iter.child_anchor() {
                 match self.anchor_kind(&anchor) {
                     Some(AnchorKind::Block(_)) => block_at = Some(iter.offset()),
                     Some(AnchorKind::Marker(..)) => markers.push(iter.offset()),
+                    Some(AnchorKind::Formula(view)) => formulas.push((iter.offset(), view)),
                     None => {}
                 }
             }
@@ -1210,6 +1419,22 @@ impl Editor {
         }
 
         let meta = self.line_meta(line);
+        let font_px = self.font_px(meta.style);
+        let mut line_end = end;
+        line_end.forward_char();
+        for tag in self.rise_tags.borrow().values() {
+            self.buffer.remove_tag(tag, &start, &line_end);
+        }
+        for (offset, view) in formulas {
+            view.set_font_px(font_px);
+            let descent = view.descent();
+            if descent > 0 {
+                let tag = self.rise_tag(descent);
+                let a = self.buffer.iter_at_offset(offset);
+                let b = self.buffer.iter_at_offset(offset + 1);
+                self.buffer.apply_tag(&tag, &a, &b);
+            }
+        }
         // Markers: exactly one, of the right kind, at the start of list lines.
         for m in markers.iter().rev() {
             let at_start = *m == start.offset();

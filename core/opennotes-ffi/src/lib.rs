@@ -7,6 +7,7 @@
 mod backup;
 mod crypto;
 mod document;
+mod math;
 mod records;
 
 uniffi::setup_scaffolding!();

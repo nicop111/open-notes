@@ -118,13 +118,14 @@ wire_enum!(
         Highlight = "highlight",
         Link = "link",
         Mention = "mention",
+        Math = "math",
     }
 );
 
 impl Mark {
-    /// Marks that identify a whole thing (a link target, a person) rather than a style.
+    /// Marks that identify a whole thing (a link target, a person, a formula) rather than a style.
     pub fn is_atomic(self) -> bool {
-        matches!(self, Mark::Link | Mark::Mention)
+        matches!(self, Mark::Link | Mark::Mention | Mark::Math)
     }
 }
 
@@ -231,8 +232,12 @@ impl RichText {
             group.sort_by_key(|s| s.start);
             let mut out: Vec<Span> = Vec::with_capacity(group.len());
             for span in group {
+                // Each formula is its own span: touching math spans stay separate.
+                let joins = |last: &Span| {
+                    span.start < last.end || (span.start == last.end && span.mark != Mark::Math)
+                };
                 match out.last_mut() {
-                    Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                    Some(last) if joins(last) => last.end = last.end.max(span.end),
                     _ => out.push(span),
                 }
             }

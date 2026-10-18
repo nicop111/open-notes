@@ -3,6 +3,7 @@
 pub mod dialogs;
 pub mod drawing;
 pub mod editor;
+pub mod formula;
 pub mod viewer;
 pub mod window;
 
