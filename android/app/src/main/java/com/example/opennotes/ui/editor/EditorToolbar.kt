@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Brush
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -119,7 +118,6 @@ fun EditorToolbar(
                 IconToggleButton(checked = showFormatting, onCheckedChange = { onToggleFormatting() }) {
                     Icon(Icons.Outlined.TextFields, "Formatting")
                 }
-                IconButton(onClick = state::toggleChecklist) { Icon(Icons.Outlined.CheckCircle, "Checklist") }
                 IconButton(onClick = { state.insertTable() }) { Icon(Icons.Outlined.TableChart, "Insert table") }
                 AttachMenu(onPickImage, onTakePhoto, onPickFile, onScan, onDivider = state::insertDivider)
                 IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }

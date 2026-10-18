@@ -16,6 +16,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -316,59 +319,79 @@ fun NoteEditorScreen(
             return@Scaffold
         }
         if (state == null) return@Scaffold
-        Column(
+        // The date above the note starts hidden and is revealed by scrolling up; tapping it
+        // switches between the modified and the created date.
+        val scrollState = rememberScrollState()
+        var dateHeight by remember { mutableIntStateOf(0) }
+        var showCreated by remember(note?.id) { mutableStateOf(false) }
+        LaunchedEffect(note?.id, dateHeight) {
+            if (dateHeight > 0 && scrollState.value == 0) scrollState.scrollTo(dateHeight)
+        }
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .padding(padding),
         ) {
-            NoteEditor(
-                state = state,
-                attachments = vm.attachments,
-                onOpenAttachment = { id ->
-                    scope.launch {
-                        val meta = vm.attachments.metadata(id)
-                        if (meta == null || meta.mimeType.startsWith("image/")) {
-                            viewingImage = id to vm.attachments.imageModel(id)
-                        } else {
-                            vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
-                        }
-                    }
-                },
-                onShareAttachment = { id ->
-                    scope.launch {
-                        val meta = vm.attachments.metadata(id)
-                        vm.attachments.shareableFile(id)?.let { shareAttachment(context, it, meta?.mimeType ?: "*/*") }
-                    }
-                },
-                header = {
-                    note?.let {
-                        Text(
-                            formatFullDate(it.updatedAt),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp),
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 840.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 20.dp),
-            )
-            // Tapping below the content continues writing at the end, like a sheet of paper.
-            Box(
+            // Room below the note so even short notes can scroll the date out of view.
+            val tapAreaHeight = maxOf(320.dp, maxHeight)
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .height(320.dp)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        state.focusEnd()
+                    .fillMaxSize()
+                    .verticalScroll(scrollState),
+            ) {
+                NoteEditor(
+                    state = state,
+                    attachments = vm.attachments,
+                    onOpenAttachment = { id ->
+                        scope.launch {
+                            val meta = vm.attachments.metadata(id)
+                            if (meta == null || meta.mimeType.startsWith("image/")) {
+                                viewingImage = id to vm.attachments.imageModel(id)
+                            } else {
+                                vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
+                            }
+                        }
                     },
-            )
+                    onShareAttachment = { id ->
+                        scope.launch {
+                            val meta = vm.attachments.metadata(id)
+                            vm.attachments.shareableFile(id)?.let { shareAttachment(context, it, meta?.mimeType ?: "*/*") }
+                        }
+                    },
+                    header = {
+                        note?.let {
+                            Text(
+                                if (showCreated) "Created ${formatFullDate(it.createdAt)}" else "Modified ${formatFullDate(it.updatedAt)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onSizeChanged { size -> dateHeight = size.height }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { showCreated = !showCreated }
+                                    .padding(top = 4.dp, bottom = 8.dp),
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 840.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 20.dp),
+                )
+                // Tapping below the content continues writing at the end, like a sheet of paper.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(tapAreaHeight)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            state.focusEnd()
+                        },
+                )
+            }
         }
     }
 
