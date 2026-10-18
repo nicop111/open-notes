@@ -19,8 +19,26 @@ pub const CSS: &str = "
    font's descent so markers line up with the text. */
 .note-marker { transform: translateY(5px); }
 .note-check { transform: translateY(4px); }
-.navigation-sidebar row:drop(active) { background-color: alpha(@accent_bg_color, 0.25); box-shadow: inset 0 0 0 2px @accent_bg_color; }
-.created-date { font-size: 0.85em; }
+.navigation-sidebar row:drop(active) { background-color: alpha(var(--accent-bg-color), 0.25); box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
+.note-dates { font-size: 0.85em; }
+
+/* The active folder and note use the accent color. */
+.folder-sidebar row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
+.folder-sidebar row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.8; }
+
+/* Notes as separate cards. */
+.note-list { background: none; padding: 4px 0 12px; }
+.note-list row {
+  margin: 4px 10px;
+  padding: 2px 4px;
+  border-radius: 12px;
+  background-color: var(--card-bg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 1px 3px 1px rgb(0 0 0 / 0.07);
+}
+.note-list row:hover { background-color: color-mix(in srgb, var(--card-bg-color), currentColor 4%); }
+.note-list row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }
+.note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
+.note-list row:drop(active) { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 .note-table { padding: 8px 12px; }
 .note-editor text { background: transparent; }
 .note-image { border-radius: 8px; }

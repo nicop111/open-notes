@@ -83,11 +83,11 @@ impl LineMeta {
 
 pub struct Editor {
     pub view: gtk::TextView,
-    /// The editor with the creation date above it, revealed by scrolling up at the top.
+    /// The editor with the note's dates above it, revealed by scrolling up at the top.
     pub widget: gtk::Box,
     scroller: gtk::ScrolledWindow,
-    created: gtk::Label,
-    created_revealer: gtk::Revealer,
+    dates: gtk::Label,
+    dates_revealer: gtk::Revealer,
     buffer: gtk::TextBuffer,
     anchors: RefCell<Vec<(gtk::TextChildAnchor, AnchorKind)>>,
     meta: RefCell<HashMap<String, LineMeta>>,
@@ -159,27 +159,27 @@ impl Editor {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
-        let created = gtk::Label::builder()
-            .css_classes(["dim-label", "created-date"])
+        let dates = gtk::Label::builder()
+            .css_classes(["dim-label", "note-dates", "numeric"])
             .margin_top(10)
             .margin_bottom(2)
-            .build();
-        let created_revealer = gtk::Revealer::builder()
-            .child(&created)
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
             .build();
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
-        widget.append(&created_revealer);
+        let dates_revealer = gtk::Revealer::builder()
+            .child(&dates)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .build();
+        widget.append(&dates_revealer);
         widget.append(&scroller);
 
         let editor = Rc::new(Editor {
             view,
             widget,
             scroller,
-            created,
-            created_revealer,
+            dates,
+            dates_revealer,
             buffer,
             anchors: RefCell::new(Vec::new()),
             meta: RefCell::new(HashMap::new()),
@@ -215,15 +215,25 @@ impl Editor {
         self.view.grab_focus();
     }
 
-    /// Sets the creation date shown above the note when scrolling up at the top.
-    pub fn set_created(&self, created_at_ms: i64) {
-        let text = glib::DateTime::from_unix_local(created_at_ms / 1000)
-            .ok()
-            .and_then(|d| d.format("Created %x, %H:%M").ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        self.created.set_text(&text);
-        self.created_revealer.set_reveal_child(false);
+    /// Sets "Modified … | Created …", shown above the note when scrolling up at its top.
+    pub fn set_dates(&self, modified_ms: i64, created_ms: i64) {
+        let format = |ms: i64| {
+            glib::DateTime::from_unix_local(ms / 1000)
+                .ok()
+                .and_then(|d| d.format("%x, %H:%M").ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        self.dates.set_text(&format!(
+            "Modified {} | Created {}",
+            format(modified_ms),
+            format(created_ms)
+        ));
+    }
+
+    /// Hides the dates (when another note is opened).
+    pub fn hide_dates(&self) {
+        self.dates_revealer.set_reveal_child(false);
     }
 
     // region Tags
@@ -988,7 +998,7 @@ impl Editor {
         });
         self.view.add_controller(click);
 
-        // Scrolling up at the very top reveals the creation date; scrolling down hides it.
+        // Scrolling up at the very top reveals the dates; scrolling down hides them.
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let this = Rc::downgrade(self);
         scroll.connect_scroll(move |_, _, dy| {
@@ -996,10 +1006,10 @@ impl Editor {
                 return glib::Propagation::Proceed;
             };
             let at_top = this.scroller.vadjustment().value() <= 0.0;
-            if dy < 0.0 && at_top && !this.created.text().is_empty() {
-                this.created_revealer.set_reveal_child(true);
-            } else if dy > 0.0 && this.created_revealer.reveals_child() {
-                this.created_revealer.set_reveal_child(false);
+            if dy < 0.0 && at_top && !this.dates.text().is_empty() {
+                this.dates_revealer.set_reveal_child(true);
+            } else if dy > 0.0 && this.dates_revealer.reveals_child() {
+                this.dates_revealer.set_reveal_child(false);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -1451,8 +1461,8 @@ impl Editor {
     }
 
     #[doc(hidden)]
-    pub fn reveal_created(&self) {
-        self.created_revealer.set_reveal_child(true);
+    pub fn reveal_dates(&self) {
+        self.dates_revealer.set_reveal_child(true);
     }
 
     #[doc(hidden)]

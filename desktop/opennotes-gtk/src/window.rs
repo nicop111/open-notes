@@ -159,7 +159,7 @@ impl Window {
     fn build(window: adw::ApplicationWindow, session: Session, editor: Rc<Editor>) -> Window {
         // Folders column.
         let sidebar = gtk::ListBox::builder()
-            .css_classes(["navigation-sidebar"])
+            .css_classes(["navigation-sidebar", "folder-sidebar"])
             .build();
         let sidebar_header = adw::HeaderBar::builder()
             .title_widget(&adw::WindowTitle::new("Open Notes", ""))
@@ -194,9 +194,7 @@ impl Window {
         ));
 
         // Notes column.
-        let list = gtk::ListBox::builder()
-            .css_classes(["navigation-sidebar", "note-list"])
-            .build();
+        let list = gtk::ListBox::builder().css_classes(["note-list"]).build();
         let list_title = adw::WindowTitle::new("All Notes", "");
         let list_header = adw::HeaderBar::builder().title_widget(&list_title).build();
         let show_sidebar = gtk::ToggleButton::builder()
@@ -1307,7 +1305,9 @@ impl Window {
         match document {
             Ok(document) => {
                 self.editor.set_document(&document);
-                self.editor.set_created(summary.created_at);
+                self.editor
+                    .set_dates(summary.updated_at, summary.created_at);
+                self.editor.hide_dates();
                 self.editor.set_editable(!in_trash);
                 self.editor_stack.set_visible_child_name("editor");
                 self.format_bar.set_visible(!in_trash);
@@ -1380,6 +1380,10 @@ impl Window {
         if let Err(e) = result {
             self.toast(&e.to_string());
             return;
+        }
+        if let Ok(summary) = self.session.borrow().store.note_summary(&id) {
+            self.editor
+                .set_dates(summary.updated_at, summary.created_at);
         }
         self.editor_page.set_title(&{
             let title = document.title();

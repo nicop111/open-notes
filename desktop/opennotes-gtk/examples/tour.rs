@@ -60,10 +60,7 @@ fn main() -> glib::ExitCode {
         let steps: Vec<Step> = vec![
             ("01-all-notes", Box::new(|_| {})),
             ("02-groceries", Box::new(|w| w.test_open_note("Groceries"))),
-            (
-                "02b-created-date",
-                Box::new(|w| w.editor().reveal_created()),
-            ),
+            ("02b-dates", Box::new(|w| w.editor().reveal_dates())),
             (
                 "03-folder-work",
                 Box::new(|w| w.test_select_sidebar("Work")),
