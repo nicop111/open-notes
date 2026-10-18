@@ -1,0 +1,29 @@
+[package]
+name = "opennotes-core"
+description = "Platform independent core of Open Notes: note format, derived data, Markdown export, encryption, backups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["fs"]
+# File based helpers (encrypting attachment files, writing backups to disk). Off for wasm.
+fs = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat"] }
+uuid = { version = "1", features = ["v4"] }
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+zeroize = "1"
+
+[dev-dependencies]
+hex = "0.4"
