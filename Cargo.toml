@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store", "core/opennotes-math", "core/opennotes-sync", "desktop/opennotes-app", "desktop/opennotes-gtk"]
+members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store", "core/opennotes-math", "core/opennotes-sync", "desktop/opennotes-app", "desktop/opennotes-gtk", "server/opennotes-server"]
 
 [workspace.package]
 version = "0.1.0"

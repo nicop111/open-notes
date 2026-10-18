@@ -150,6 +150,9 @@ Failed logins are rate limited per username (HTTP 429).
 - Otherwise the result is `conflict` with the current envelope. The client merges
   ([Conflict handling](#conflict-handling)) and pushes again with the new base. No timestamps
   are compared, so wrong device clocks cannot lose data.
+- If the record does not exist on the server although `baseRevision > 0` (e.g. the server was
+  restored from an older backup), the result is `conflict` **without** `current`: the client
+  pushes its version again as a new record (`baseRevision` 0).
 - `rejected`: the envelope is invalid (bad id/type, unknown `kind`, too large); retrying the same
   envelope will not help.
 - `seq` is the account's sequence number after the request.

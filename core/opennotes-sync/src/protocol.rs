@@ -156,8 +156,10 @@ pub enum PushResult {
         revision: i64,
         server_seq: i64,
     },
+    /// `current` is `None` if the record does not exist on the server (push it as new).
     Conflict {
-        current: Envelope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<Envelope>,
     },
     Rejected {
         error: String,

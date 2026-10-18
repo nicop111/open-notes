@@ -1,0 +1,33 @@
+[package]
+name = "opennotes-server"
+description = "Self-hostable sync server of Open Notes (spec/SYNC.md): stores and forwards end-to-end encrypted envelopes and blobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opennotes-sync.workspace = true
+opennotes-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tower-http = { version = "0.6", features = ["trace"] }
+rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
+argon2 = "0.6"
+sha2 = "0.11"
+hmac = "0.13"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+ureq = { version = "3", features = ["json"] }
+tungstenite = "0.30"
+tempfile = "3"

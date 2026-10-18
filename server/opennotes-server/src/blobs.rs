@@ -1,0 +1,129 @@
+//! Encrypted attachment blobs as files: `<blob_dir>/<account id>/<blob id>`, written to a
+//! temporary file and renamed, so a blob is either complete or absent. Later an S3 backend
+//! implements the same operations.
+
+use std::path::{Path, PathBuf};
+
+use futures_util::{Stream, StreamExt};
+use tokio::io::AsyncWriteExt;
+
+pub struct FileBlobStore {
+    root: PathBuf,
+}
+
+pub enum PutOutcome {
+    Created(u64),
+    Existed,
+    TooLarge,
+}
+
+impl FileBlobStore {
+    pub fn new(root: impl Into<PathBuf>) -> std::io::Result<FileBlobStore> {
+        let root = root.into();
+        std::fs::create_dir_all(&root)?;
+        Ok(FileBlobStore { root })
+    }
+
+    /// Ids are validated by the API (`names::is_valid_record_id`); account ids are UUIDs.
+    pub fn path(&self, account_id: &str, id: &str) -> PathBuf {
+        self.root.join(account_id).join(id)
+    }
+
+    pub async fn exists(&self, account_id: &str, id: &str) -> bool {
+        tokio::fs::try_exists(self.path(account_id, id))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Streams `body` into the blob unless it exists already (blobs are immutable).
+    pub async fn put<S, E>(
+        &self,
+        account_id: &str,
+        id: &str,
+        mut body: S,
+        max_bytes: u64,
+    ) -> std::io::Result<PutOutcome>
+    where
+        S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
+        let path = self.path(account_id, id);
+        if tokio::fs::try_exists(&path).await? {
+            return Ok(PutOutcome::Existed);
+        }
+        let dir = path.parent().expect("blob paths have a parent");
+        tokio::fs::create_dir_all(dir).await?;
+        let temp = dir.join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4()));
+        let result = async {
+            let mut file = tokio::fs::File::create(&temp).await?;
+            let mut size = 0u64;
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
+                size += chunk.len() as u64;
+                if size > max_bytes {
+                    return Ok(PutOutcome::TooLarge);
+                }
+                file.write_all(&chunk).await?;
+            }
+            file.sync_all().await?;
+            Ok(PutOutcome::Created(size))
+        }
+        .await;
+        match result {
+            Ok(PutOutcome::Created(size)) => {
+                tokio::fs::rename(&temp, &path).await?;
+                Ok(PutOutcome::Created(size))
+            }
+            other => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                other
+            }
+        }
+    }
+
+    pub async fn open(
+        &self,
+        account_id: &str,
+        id: &str,
+    ) -> std::io::Result<Option<(tokio::fs::File, u64)>> {
+        match tokio::fs::File::open(self.path(account_id, id)).await {
+            Ok(file) => {
+                let size = file.metadata().await?.len();
+                Ok(Some((file, size)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn delete(&self, account_id: &str, id: &str) -> std::io::Result<()> {
+        match tokio::fs::remove_file(self.path(account_id, id)).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Copies all blobs to `target` (for `opennotes-server backup`). Blobs are immutable, so
+    /// copying while the server runs is consistent per file.
+    pub fn copy_all(&self, target: &Path) -> std::io::Result<u64> {
+        fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
+            std::fs::create_dir_all(to)?;
+            let mut count = 0;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    count += copy_dir(&entry.path(), &to.join(&name))?;
+                } else {
+                    std::fs::copy(entry.path(), to.join(&name))?;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+        copy_dir(&self.root, target)
+    }
+}
