@@ -194,12 +194,22 @@ class NoteEditorViewModel(
         repo.onAttachmentAdded(noteId)
     }
 
-    /** Honors the "save new photos to gallery" setting; never for locked notes (that would leak them). */
+    /** Honors the "save new photos to gallery" setting (for locked notes too). */
     private suspend fun copyToGalleryIfEnabled(bytes: ByteArray, mimeType: String) {
         if (!app.container.settings.settings.first().saveCapturesToGallery) return
-        if (note?.locked != null) return
+        saveToGallery(bytes, mimeType)
+    }
+
+    private suspend fun saveToGallery(bytes: ByteArray, mimeType: String): Boolean {
         val extension = if (mimeType == "image/png") "png" else "jpg"
-        GallerySaver.saveImage(app, bytes, mimeType, "OpenNotes_${System.currentTimeMillis()}.$extension")
+        return GallerySaver.saveImage(app, bytes, mimeType, "OpenNotes_${System.currentTimeMillis()}.$extension")
+    }
+
+    /** Saves an image attachment to the phone's gallery (decrypted if the note is locked). */
+    suspend fun saveAttachmentToGallery(id: String): Boolean {
+        val meta = attachmentStore.get(id) ?: return false
+        val bytes = runCatching { repo.attachmentBytes(id) }.getOrNull() ?: return false
+        return saveToGallery(bytes, meta.mimeType)
     }
 
     fun addDrawing(png: ByteArray, width: Int, height: Int) = viewModelScope.launch {

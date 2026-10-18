@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -32,7 +33,7 @@ import coil3.compose.AsyncImage
 
 /** Full screen image with pinch to zoom; double tap toggles zoom. */
 @Composable
-fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit) {
+fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit, onSaveToGallery: (() -> Unit)? = null) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
@@ -76,6 +77,15 @@ fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit) {
                     .statusBarsPadding()
                     .padding(8.dp),
             ) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
+            if (onSaveToGallery != null) {
+                IconButton(
+                    onClick = onSaveToGallery,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(8.dp),
+                ) { Icon(Icons.Outlined.SaveAlt, "Save to gallery", tint = Color.White) }
+            }
         }
     }
 }

@@ -20,7 +20,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - **Tables** (add/remove rows and columns, header row)
   - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer;
     take photos directly from the note; optionally also save them to the gallery
-    (Settings → *Save new photos to gallery*, off by default)
+    (Settings → *Save new photos to gallery*, off by default) and save any photo to the gallery
+    from the full-screen viewer
   - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
     onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
     multiple pages per scan

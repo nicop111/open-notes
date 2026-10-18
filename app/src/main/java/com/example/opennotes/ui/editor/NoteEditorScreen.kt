@@ -122,7 +122,8 @@ fun NoteEditorScreen(
     var showMove by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDrawing by remember { mutableStateOf(false) }
-    var viewingImage by remember { mutableStateOf<Any?>(null) }
+    /** Attachment id and image model of the photo shown full screen. */
+    var viewingImage by remember { mutableStateOf<Pair<String, Any?>?>(null) }
     var findOpen by remember { mutableStateOf(false) }
     var lockStep by remember { mutableStateOf<LockStep?>(null) }
     val hasPassword by vm.hasPassword.collectAsStateWithLifecycle(false)
@@ -364,7 +365,7 @@ fun NoteEditorScreen(
                     scope.launch {
                         val meta = vm.attachments.metadata(id)
                         if (meta == null || meta.mimeType.startsWith("image/")) {
-                            viewingImage = vm.attachments.imageModel(id)
+                            viewingImage = id to vm.attachments.imageModel(id)
                         } else {
                             vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
                         }
@@ -489,8 +490,21 @@ fun NoteEditorScreen(
             },
         )
     }
-    viewingImage?.let { model ->
-        ImageViewerDialog(model = model, onDismiss = { viewingImage = null })
+    viewingImage?.let { (id, model) ->
+        ImageViewerDialog(
+            model = model,
+            onDismiss = { viewingImage = null },
+            onSaveToGallery = {
+                scope.launch {
+                    val saved = vm.saveAttachmentToGallery(id)
+                    Toast.makeText(
+                        context,
+                        if (saved) "Saved to Pictures/Open Notes" else "Could not save the image",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
     }
 }
 
