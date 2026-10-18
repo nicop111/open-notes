@@ -1,0 +1,80 @@
+//! UniFFI bindings of `opennotes-core` for Kotlin and Swift.
+//!
+//! The types mirror the core model with the same names; conversions happen at the boundary so
+//! the core crate stays free of FFI concerns (the Rust server uses it directly). Calls are
+//! coarse – load, save, encrypt, export – never per keystroke.
+
+mod backup;
+mod crypto;
+mod document;
+mod records;
+
+uniffi::setup_scaffolding!();
+
+use opennotes_core as core;
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CoreError {
+    #[error("invalid data: {message}")]
+    InvalidData { message: String },
+    #[error("wrong password or corrupted data")]
+    WrongKeyOrCorrupted,
+    #[error("a password is required")]
+    PasswordRequired,
+    #[error("unsupported: {message}")]
+    Unsupported { message: String },
+    #[error("i/o error: {message}")]
+    Io { message: String },
+    /// A callback implemented in Kotlin/Swift failed.
+    #[error("callback failed: {message}")]
+    Callback { message: String },
+}
+
+impl From<core::Error> for CoreError {
+    fn from(e: core::Error) -> Self {
+        match e {
+            core::Error::InvalidData(message) => CoreError::InvalidData { message },
+            core::Error::WrongKeyOrCorrupted => CoreError::WrongKeyOrCorrupted,
+            core::Error::PasswordRequired => CoreError::PasswordRequired,
+            core::Error::Unsupported(message) => CoreError::Unsupported { message },
+            core::Error::Io(message) => CoreError::Io { message },
+        }
+    }
+}
+
+impl From<CoreError> for core::Error {
+    fn from(e: CoreError) -> Self {
+        match e {
+            CoreError::InvalidData { message } => core::Error::InvalidData(message),
+            CoreError::WrongKeyOrCorrupted => core::Error::WrongKeyOrCorrupted,
+            CoreError::PasswordRequired => core::Error::PasswordRequired,
+            CoreError::Unsupported { message } => core::Error::Unsupported(message),
+            CoreError::Io { message } => core::Error::Io(message),
+            CoreError::Callback { message } => {
+                core::Error::Io(format!("callback failed: {message}"))
+            }
+        }
+    }
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for CoreError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        CoreError::Callback { message: e.reason }
+    }
+}
+
+impl From<serde_json::Error> for CoreError {
+    fn from(e: serde_json::Error) -> Self {
+        CoreError::InvalidData {
+            message: e.to_string(),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;
+
+/// A new random UUIDv4 string.
+#[uniffi::export]
+pub fn new_id() -> String {
+    core::new_id()
+}

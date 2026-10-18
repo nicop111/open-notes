@@ -15,7 +15,12 @@ pub const MAX_INDENT: i32 = 6;
 
 /// Random UUIDv4 string, used for every id so records can be created offline on any device.
 pub fn new_id() -> String {
-    uuid::Uuid::new_v4().to_string()
+    let bytes: [u8; 16] = crate::crypto::random_bytes(16)
+        .try_into()
+        .expect("16 bytes");
+    uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }
 
 macro_rules! wire_enum {

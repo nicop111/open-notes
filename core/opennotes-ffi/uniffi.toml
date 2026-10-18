@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "com.example.opennotes.ffi"
+cdylib_name = "opennotes_ffi"
+
+[bindings.swift]
+module_name = "OpenNotesCore"
+ffi_module_name = "OpenNotesCoreFFI"

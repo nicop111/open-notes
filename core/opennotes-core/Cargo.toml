@@ -17,7 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = "1"
 aes-gcm = "0.10"
 aes = "0.8"
 ctr = "0.9"
