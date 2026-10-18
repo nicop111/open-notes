@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 opennotes-core = { workspace = true, features = ["fs"] }
+opennotes-sync.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rusqlite = { version = "0.40", default-features = false, features = ["bundled-sqlcipher"] }
 sha2 = "0.10"

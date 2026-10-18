@@ -2265,7 +2265,9 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "opennotes-core",
+ "opennotes-sync",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "zeroize",
@@ -2283,6 +2285,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
+name = "opennotes-sync-client"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "opennotes-core",
+ "opennotes-server",
+ "opennotes-store",
+ "opennotes-sync",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tungstenite 0.30.0",
+ "ureq",
+ "webpki-roots 1.0.9",
  "zeroize",
 ]
 
@@ -3737,8 +3758,11 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.3",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror 2.0.21",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -3945,7 +3969,7 @@ dependencies = [
  "serde_json",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -4104,6 +4128,15 @@ checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]

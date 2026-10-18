@@ -1,0 +1,411 @@
+//! Two (or three) devices, each with its own encrypted store, syncing through a real server.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use opennotes_core::{Block, NoteDocument, RichText, crypto};
+use opennotes_server::testing::{self, FAST_KDF, TestServer};
+use opennotes_store::{NoteFilter, Store};
+use opennotes_sync_client::{SyncError, account, events, sync_once};
+
+struct Device {
+    store: Store,
+    _dir: tempfile::TempDir,
+}
+
+fn device() -> Device {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), &crypto::generate_data_key()).unwrap();
+    Device { store, _dir: dir }
+}
+
+fn server() -> (TestServer, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    (TestServer::start(testing::config(dir.path())), dir)
+}
+
+fn texts(store: &Store, id: &str) -> Vec<String> {
+    store
+        .document(id)
+        .unwrap()
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_text().map(|t| t.content.text.clone()))
+        .collect()
+}
+
+fn set_text(store: &mut Store, id: &str, index: usize, text: &str) {
+    let mut doc = store.document(id).unwrap();
+    if let Block::Text(t) = &mut doc.blocks[index] {
+        t.content = RichText::plain(text);
+    }
+    store.save_document(id, &doc).unwrap();
+}
+
+fn joined_pair(server: &TestServer) -> (Device, Device) {
+    let mut a = device();
+    account::register_with_params(
+        &mut a.store,
+        &server.url,
+        "ann",
+        "pw-1",
+        None,
+        "laptop",
+        &FAST_KDF,
+    )
+    .unwrap();
+    let mut b = device();
+    account::login(&mut b.store, &server.url, "Ann", "pw-1", "phone").unwrap();
+    (a, b)
+}
+
+#[test]
+fn records_and_attachments_reach_the_other_device() {
+    let (server, _dir) = server();
+    let mut a = device();
+    let folder = a.store.create_folder("Work", None).unwrap();
+    let note = a
+        .store
+        .create_note(
+            Some(&folder.id),
+            &NoteDocument::from_plain_text("Groceries\nMilk\nEggs"),
+        )
+        .unwrap();
+    let attachment = a
+        .store
+        .add_attachment(
+            &note,
+            b"\x89PNG fake image",
+            "image/png",
+            "milk.png",
+            Some(4),
+            Some(3),
+        )
+        .unwrap();
+    a.store
+        .save_smart_folder(None, "Weekend", &Default::default())
+        .unwrap();
+    account::register_with_params(
+        &mut a.store,
+        &server.url,
+        "ann",
+        "pw-1",
+        None,
+        "laptop",
+        &FAST_KDF,
+    )
+    .unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(report.pushed, 4, "{report:?}");
+    assert_eq!(report.blobs_uploaded, 1);
+    assert_eq!(a.store.dirty_count().unwrap(), 0);
+    // Nothing more to do on a second pass.
+    let again = sync_once(&mut a.store).unwrap();
+    assert_eq!((again.pushed, again.pulled), (0, 0), "{again:?}");
+
+    let mut b = device();
+    assert!(matches!(
+        account::login(&mut b.store, &server.url, "ann", "wrong", "phone"),
+        Err(SyncError::WrongCredentials)
+    ));
+    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    let report = sync_once(&mut b.store).unwrap();
+    assert_eq!(report.blobs_downloaded, 1, "{report:?}");
+    assert_eq!(texts(&b.store, &note), ["Groceries", "Milk", "Eggs"]);
+    assert_eq!(b.store.folder(&folder.id).unwrap().name, "Work");
+    assert_eq!(
+        b.store.note_summary(&note).unwrap().folder_id,
+        Some(folder.id.clone())
+    );
+    assert_eq!(
+        b.store.attachment_bytes(&attachment.id).unwrap().unwrap(),
+        b"\x89PNG fake image"
+    );
+    assert_eq!(b.store.smart_folders().unwrap().len(), 1);
+    assert_eq!(b.store.dirty_count().unwrap(), 0);
+    assert!(report.changed_notes().any(|id| id == note));
+    // B's pass did not create new versions on the server.
+    assert_eq!(sync_once(&mut a.store).unwrap().pulled, 0);
+}
+
+#[test]
+fn edits_in_different_blocks_merge_and_same_block_keeps_a_copy() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let note = a
+        .store
+        .create_note(
+            None,
+            &NoteDocument::from_plain_text("Plan\nMonday\nTuesday"),
+        )
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+
+    // Different blocks, both offline.
+    set_text(&mut a.store, &note, 1, "Monday 9:00");
+    set_text(&mut b.store, &note, 2, "Tuesday 10:00");
+    sync_once(&mut a.store).unwrap();
+    let report = sync_once(&mut b.store).unwrap();
+    assert_eq!(
+        report.conflicts, 0,
+        "B pulls first, merges, then pushes: {report:?}"
+    );
+    sync_once(&mut a.store).unwrap();
+    assert_eq!(
+        texts(&a.store, &note),
+        ["Plan", "Monday 9:00", "Tuesday 10:00"]
+    );
+    assert_eq!(texts(&b.store, &note), texts(&a.store, &note));
+
+    // The same block on both: the device that syncs later keeps its text, the other version
+    // stays as a copy below – on both devices, exactly once.
+    set_text(&mut a.store, &note, 0, "Plan (laptop)");
+    set_text(&mut b.store, &note, 0, "Plan (phone)");
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    let expected = [
+        "Plan (phone)",
+        "Plan (laptop)",
+        "Monday 9:00",
+        "Tuesday 10:00",
+    ];
+    assert_eq!(texts(&b.store, &note), expected);
+    assert_eq!(texts(&a.store, &note), expected);
+    assert_eq!(a.store.dirty_count().unwrap(), 0);
+    assert_eq!(b.store.dirty_count().unwrap(), 0);
+}
+
+#[test]
+fn push_conflicts_are_merged_and_retried() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let parent = a.store.create_folder("Parent", None).unwrap();
+    let folder = a.store.create_folder("Old", None).unwrap();
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    // B renames; A moves the folder without having seen the rename (its seq is current, its
+    // base is not), so A's push hits compare-and-swap, merges and retries.
+    b.store.rename_folder(&folder.id, "New").unwrap();
+    sync_once(&mut b.store).unwrap();
+    a.store.move_folder(&folder.id, Some(&parent.id)).unwrap();
+    let seq = b.store.sync_account().unwrap().unwrap().last_seq;
+    a.store.set_last_seq(seq).unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!((report.conflicts, report.pushed), (1, 1), "{report:?}");
+    let merged = a.store.folder(&folder.id).unwrap();
+    assert_eq!(
+        (merged.name.as_str(), merged.parent_id.as_deref()),
+        ("New", Some(parent.id.as_str()))
+    );
+    sync_once(&mut b.store).unwrap();
+    assert_eq!(b.store.folder(&folder.id).unwrap(), {
+        let mut f = merged.clone();
+        f.revision = b.store.folder(&folder.id).unwrap().revision;
+        f
+    });
+}
+
+#[test]
+fn deletions_propagate() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let keep = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Keep"))
+        .unwrap();
+    let gone = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Gone"))
+        .unwrap();
+    let attachment = a
+        .store
+        .add_attachment(&gone, b"bytes", "image/png", "x.png", None, None)
+        .unwrap();
+    // Never synced and deleted right away: never reaches the server.
+    let draft = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Draft"))
+        .unwrap();
+    a.store.delete_note_permanently(&draft).unwrap();
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert!(b.store.note(&draft).is_err());
+    assert!(b.store.attachment_bytes(&attachment.id).unwrap().is_some());
+
+    b.store.trash_note(&gone).unwrap();
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    assert_eq!(a.store.notes(&NoteFilter::Trash).unwrap().len(), 1);
+
+    a.store.delete_note_permanently(&gone).unwrap();
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert!(b.store.note(&gone).unwrap().deleted_at.is_some());
+    assert!(
+        b.store
+            .attachment(&attachment.id)
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
+    assert!(b.store.attachment_bytes(&attachment.id).unwrap().is_none());
+    assert_eq!(texts(&b.store, &keep), ["Keep"]);
+    assert_eq!(b.store.notes(&NoteFilter::All).unwrap().len(), 1);
+}
+
+#[test]
+fn a_joining_device_brings_its_own_notes() {
+    let (server, _dir) = server();
+    let mut a = device();
+    a.store
+        .create_note(None, &NoteDocument::from_plain_text("From laptop"))
+        .unwrap();
+    account::register_with_params(
+        &mut a.store,
+        &server.url,
+        "ann",
+        "pw-1",
+        None,
+        "laptop",
+        &FAST_KDF,
+    )
+    .unwrap();
+    sync_once(&mut a.store).unwrap();
+
+    let mut b = device();
+    let phone_note = b
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("From phone"))
+        .unwrap();
+    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    assert_eq!(a.store.notes(&NoteFilter::All).unwrap().len(), 2);
+    assert_eq!(texts(&a.store, &phone_note), ["From phone"]);
+    assert_eq!(b.store.notes(&NoteFilter::All).unwrap().len(), 2);
+}
+
+#[test]
+fn editor_saves_merge_with_changes_applied_meanwhile() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("T\none\ntwo"))
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+
+    // B's editor loaded the note, then sync applied A's change, then the editor saves.
+    let loaded = b.store.document(&note).unwrap();
+    set_text(&mut a.store, &note, 1, "one from laptop");
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    let mut edited = loaded.clone();
+    if let Block::Text(t) = &mut edited.blocks[2] {
+        t.content = RichText::plain("two typed on phone");
+    }
+    let merged = b
+        .store
+        .save_document_merging(&note, &loaded, &edited)
+        .unwrap();
+    assert!(merged.is_some());
+    assert_eq!(
+        texts(&b.store, &note),
+        ["T", "one from laptop", "two typed on phone"]
+    );
+    // Without a change underneath it is a plain save.
+    let now = b.store.document(&note).unwrap();
+    assert_eq!(
+        b.store.save_document_merging(&note, &now, &now).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn websocket_notifies_other_devices() {
+    let (server, _dir) = server();
+    let (mut a, b) = joined_pair(&server);
+    let account = b.store.sync_account().unwrap().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let listener = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            events::listen(&account.server_url, &account.token, &stop, |e| {
+                let _ = tx.send(e);
+            })
+        })
+    };
+    let wait =
+        |rx: &mpsc::Receiver<events::Event>| rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(wait(&rx), events::Event::Connected);
+    assert_eq!(wait(&rx), events::Event::Seq(0));
+    a.store
+        .create_note(None, &NoteDocument::from_plain_text("Ping"))
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    assert_eq!(wait(&rx), events::Event::Seq(1));
+    stop.store(true, Ordering::Relaxed);
+    listener.join().unwrap();
+
+    // A revoked token ends the listener.
+    account::logout(&mut a.store).unwrap();
+    assert!(a.store.sync_account().unwrap().is_none());
+    let (tx, rx) = mpsc::channel();
+    let token = "not-a-token";
+    events::listen(&server.url, token, &AtomicBool::new(false), |e| {
+        let _ = tx.send(e);
+    });
+    assert_eq!(rx.try_recv().unwrap(), events::Event::Unauthorized);
+}
+
+#[test]
+fn logged_out_devices_are_refused() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let token = b.store.sync_account().unwrap().unwrap().token;
+    let client = opennotes_sync_client::HttpClient::new(&server.url, Some(&token));
+    let account = client.account().unwrap();
+    let other = account
+        .devices
+        .iter()
+        .find(|d| !d.current)
+        .unwrap()
+        .id
+        .clone();
+    // A revokes B.
+    let a_token = a.store.sync_account().unwrap().unwrap().token;
+    let a_client = opennotes_sync_client::HttpClient::new(&server.url, Some(&a_token));
+    assert_eq!(
+        other,
+        a_client
+            .account()
+            .unwrap()
+            .devices
+            .iter()
+            .find(|d| d.current)
+            .unwrap()
+            .id
+    );
+    let b_device = account
+        .devices
+        .iter()
+        .find(|d| d.current)
+        .unwrap()
+        .id
+        .clone();
+    let response = ureq::delete(format!("{}/v1/devices/{b_device}", server.url))
+        .header("Authorization", &format!("Bearer {a_token}"))
+        .call()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 204);
+    assert!(matches!(
+        sync_once(&mut b.store),
+        Err(SyncError::Unauthorized)
+    ));
+    sync_once(&mut a.store).unwrap();
+}

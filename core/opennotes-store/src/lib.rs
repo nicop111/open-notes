@@ -3,7 +3,8 @@
 //! - One SQLCipher database (`notes.db`) keyed with the 256 bit data key (spec/CRYPTO.md).
 //! - Attachment files in `attachments/<id>`, each `nonce || AES-256-GCM(dataKey, bytes) || tag`.
 //! - All writes go through [`Store`] so derived columns, revisions, tombstones and tags stay
-//!   consistent – the sync engine will rely on that later.
+//!   consistent – the sync engine relies on that (`sync.rs`: sync account, per-record server
+//!   revision and base, apply/merge of remote records).
 //!
 //! The behaviour follows the Android repository: deleting a folder moves its notes (and those of
 //! its subfolders) to Recently Deleted, trash is kept for 30 days, and permanently deleted notes
@@ -27,9 +28,13 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub use opennotes_core;
+pub use sync::{OutgoingRecord, SyncAccount};
+
+mod sync;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i32 = 1;
+/// 1: records, tags, FTS; 2: sync tables (`sync.rs`).
+const SCHEMA_VERSION: i32 = 2;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Notes stay in Recently Deleted for this many days.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
@@ -285,11 +290,20 @@ impl Store {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| StoreError::WrongKey)?;
-        conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA journal_mode = WAL;")
-            .map_err(|_| StoreError::WrongKey)?;
+        // busy_timeout: the sync engine writes through its own connection (another thread).
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|_| StoreError::WrongKey)?;
         if version == 0 {
             conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                "BEGIN; {SCHEMA} {} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
+                sync::SCHEMA_V2
+            ))?;
+        } else if version == 1 {
+            conn.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = 2; COMMIT;",
+                sync::SCHEMA_V2
             ))?;
         } else if version > SCHEMA_VERSION {
             return Err(StoreError::Core(opennotes_core::Error::Unsupported(
@@ -704,6 +718,25 @@ impl Store {
             )?;
             s.replace_tags(id, &derived.tags)
         })
+    }
+
+    /// Saves `edited`, which the editor derived from `loaded`. If the stored document changed in
+    /// the meantime (sync applied a change from another device), the three versions are merged
+    /// by block id and the merged document is saved and returned, so the editor can show it.
+    pub fn save_document_merging(
+        &mut self,
+        id: &str,
+        loaded: &NoteDocument,
+        edited: &NoteDocument,
+    ) -> Result<Option<NoteDocument>> {
+        let stored = self.document(id)?;
+        if &stored == loaded {
+            self.save_document(id, edited)?;
+            return Ok(None);
+        }
+        let merged = opennotes_sync::merge::merge_documents(Some(loaded), edited, &stored);
+        self.save_document(id, &merged)?;
+        Ok(Some(merged))
     }
 
     fn write_derived(&self, id: &str, d: &Derived) -> Result<()> {
