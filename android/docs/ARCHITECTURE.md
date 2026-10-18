@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-open-notes/
+open-notes/android/
 ├── core/   Pure Kotlin (JVM) – note model, JSON codec, rich text ops, Markdown export.
 │           No Android dependencies → can become a Kotlin Multiplatform `commonMain`.
 └── app/    Android app – Room storage, attachment files, Jetpack Compose UI.
@@ -21,7 +21,7 @@ Dependencies are wired manually in `AppContainer`.
 
 ## Storage model
 
-The note body is stored as the canonical JSON document (see [FORMAT.md](FORMAT.md)) in
+The note body is stored as the canonical JSON document (see [FORMAT.md](../../spec/FORMAT.md)) in
 `notes.content`. Columns such as `title`, `preview`, `plainText`, `checklistDone` are
 *derived* on every save so lists and search never parse JSON. They can always be rebuilt
 from `content`, so they are not part of the sync/backup format.
@@ -62,7 +62,8 @@ The prototype is offline-only, but the data model is prepared for it:
 Suggested next steps:
 
 - Move `:core` to Kotlin Multiplatform (`commonMain`) so iOS/desktop/web share model + codec.
-- Add a `SyncEngine` behind `NotesRepository` that exchanges encrypted records.
+- Add a `SyncEngine` behind `NotesRepository` that exchanges encrypted records (draft protocol:
+  [SYNC.md](../../spec/SYNC.md)).
 - Local data is already encrypted at rest (SQLCipher + AES-GCM attachments, see
-  [FORMAT.md](FORMAT.md#encryption-at-rest)); the password-protected copy of the data key is
+  [CRYPTO.md](../../spec/CRYPTO.md#encryption-at-rest)); the password-protected copy of the data key is
   what other devices will use to join sync.

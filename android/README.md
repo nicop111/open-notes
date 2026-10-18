@@ -4,7 +4,7 @@ An offline-first note taking app for Android, modelled on Apple Notes and built 
 Material You (Material 3, dynamic color) and Jetpack Compose.
 
 This is the first prototype. Sync, end-to-end encryption and apps for other platforms are
-planned; the data model is already designed for them (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+planned; the data model is already designed for them (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [../spec/](../spec/)).
 
 ## Features
 
@@ -68,5 +68,6 @@ The app targets Android 15+ (`minSdk 35`).
 
 - `core/` – platform independent note model, JSON format, rich text operations, Markdown export
 - `app/` – Android app (Room, Compose UI)
-- `docs/FORMAT.md` – specification of the note and backup format
-- `docs/ARCHITECTURE.md` – architecture and the plan for sync/E2EE
+- `docs/ARCHITECTURE.md` – architecture of the Android app
+- `../spec/` – cross-platform specs shared with the other Open Notes components: note and backup
+  format (`FORMAT.md`), encryption (`CRYPTO.md`), sync draft (`SYNC.md`) and test vectors

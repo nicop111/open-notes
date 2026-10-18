@@ -3,7 +3,7 @@ package com.example.opennotes.core.model
 import kotlinx.serialization.Serializable
 
 /**
- * Encrypted body of a locked note. See docs/FORMAT.md ("Locked notes") for the exact scheme:
+ * Encrypted body of a locked note. See spec/CRYPTO.md ("Legacy: locked notes") for the exact scheme:
  * the UTF-8 JSON of the [NoteDocument] is encrypted with AES-256-GCM using a key derived from
  * the notes password with PBKDF2-HMAC-SHA256. Binary values are standard Base64.
  */

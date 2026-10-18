@@ -35,7 +35,7 @@ data class PasswordWrappedKey(
     val hint: String? = null,
 )
 
-/** Contents of `files/encryption.json`. See docs/FORMAT.md ("Encryption at rest"). */
+/** Contents of `files/encryption.json`. See spec/CRYPTO.md ("Encryption at rest"). */
 @Serializable
 data class KeyFile(
     val version: Int = 1,

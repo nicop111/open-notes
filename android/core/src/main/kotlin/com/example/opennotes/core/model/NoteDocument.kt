@@ -5,7 +5,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * The content of a note. This is the canonical, platform independent representation that
- * is stored locally and – later – encrypted and synced. See `docs/FORMAT.md`.
+ * is stored locally and – later – encrypted and synced. See `spec/FORMAT.md`.
  */
 @Serializable
 data class NoteDocument(
