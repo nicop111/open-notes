@@ -51,10 +51,7 @@ class BackupManager(
             json("notes.json", NoteJson.encodeToString(ListSerializer(Note.serializer()), noteList))
             json("attachments.json", NoteJson.encodeToString(ListSerializer(Attachment.serializer()), attachmentList))
             json("smartFolders.json", NoteJson.encodeToString(ListSerializer(SmartFolder.serializer()), smartFolders))
-            for (smart in smartFolders) {
-                val local = db.smartFolderDao().get(smart.id)
-                if (local == null || smart.updatedAt > local.updatedAt) db.smartFolderDao().upsert(smart.toEntity())
-            }
+            // Files are copied as stored: attachments of locked notes stay encrypted.
             for (attachment in attachmentList) {
                 val file = attachments.file(attachment.id)
                 if (attachment.deletedAt != null || !file.exists()) continue
