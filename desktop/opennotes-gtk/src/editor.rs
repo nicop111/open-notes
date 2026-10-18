@@ -22,7 +22,7 @@ use opennotes_app::opennotes_core::structure::{
 };
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, MAX_INDENT, Mark, NoteDocument, RichText,
-    Span, TextBlock, new_id,
+    Span, TableBlock, TableRow, TextBlock, new_id,
 };
 
 const OBJECT: char = '\u{FFFC}';
@@ -37,6 +37,8 @@ pub trait EditorHost {
     fn attachment(&self, id: &str) -> Option<(Vec<u8>, String, String)>;
     /// A note link (`opennotes://note/<id>`) or web link was activated.
     fn open_link(&self, url: &str);
+    /// A (non-image) attachment card was clicked.
+    fn open_attachment(&self, id: &str);
 }
 
 #[derive(Clone)]
@@ -100,6 +102,11 @@ pub struct Editor {
     /// Marks toggled with an empty selection, used for the next typed text.
     pending_marks: RefCell<Option<MarkSet>>,
     on_change: RefCell<Option<Box<dyn Fn()>>>,
+    on_state: RefCell<Option<Box<dyn Fn()>>>,
+    /// Images in the note with their pixel size, resized when the view width changes.
+    images: RefCell<Vec<(gtk::Picture, (i32, i32))>>,
+    /// The widget of each table anchor (GTK only reports anchor widgets after layout).
+    tables: RefCell<Vec<(gtk::TextChildAnchor, gtk::Box)>>,
     host: Rc<dyn EditorHost>,
 }
 
@@ -160,9 +167,11 @@ impl Editor {
             .tightening_threshold(600)
             .child(&view)
             .build();
+        // External (not Never): wide embedded widgets must not set a minimum window width; images
+        // follow the available width instead (see `image_width`).
         let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
-            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
             .vexpand(true)
             .build();
         let dates = gtk::Label::builder()
@@ -197,10 +206,26 @@ impl Editor {
             pending_unlist: RefCell::new(None),
             pending_marks: RefCell::new(None),
             on_change: RefCell::new(None),
+            on_state: RefCell::new(None),
+            tables: RefCell::new(Vec::new()),
+            images: RefCell::new(Vec::new()),
             host,
         });
         editor.create_tags();
         editor.connect_signals();
+        // Keep images within the view when it gets narrower or wider.
+        let this = Rc::downgrade(&editor);
+        editor
+            .scroller
+            .hadjustment()
+            .connect_page_size_notify(move |_| {
+                if let Some(this) = this.upgrade() {
+                    let width = this.image_width();
+                    for (picture, size) in this.images.borrow().iter() {
+                        Self::size_picture(picture, *size, width);
+                    }
+                }
+            });
         // Recolor links when switching between light and dark.
         let buffer = editor.buffer.clone();
         adw::StyleManager::default().connect_dark_notify(move |_| {
@@ -223,14 +248,93 @@ impl Editor {
     pub fn set_editable(&self, editable: bool) {
         self.view.set_editable(editable);
         for (_, kind) in self.anchors.borrow().iter() {
-            if let AnchorKind::Marker(_, w) = kind {
-                w.set_sensitive(editable);
+            match kind {
+                AnchorKind::Marker(_, w) => w.set_sensitive(editable),
+                AnchorKind::Block(_) => {}
             }
         }
+        for (_, table) in self.tables.borrow().iter() {
+            table.set_sensitive(editable);
+        }
+    }
+
+    pub fn undo(&self) {
+        if self.view.is_editable() && self.buffer.can_undo() {
+            self.buffer.undo();
+        }
+    }
+
+    pub fn redo(&self) {
+        if self.view.is_editable() && self.buffer.can_redo() {
+            self.buffer.redo();
+        }
+    }
+
+    /// Keeps the sensitivity of undo/redo buttons in sync with the buffer's history.
+    pub fn bind_undo_buttons(&self, undo: &impl IsA<gtk::Widget>, redo: &impl IsA<gtk::Widget>) {
+        self.buffer
+            .bind_property("can-undo", undo, "sensitive")
+            .sync_create()
+            .build();
+        self.buffer
+            .bind_property("can-redo", redo, "sensitive")
+            .sync_create()
+            .build();
+    }
+
+    /// Called when the paragraph style or the marks at the cursor may have changed.
+    pub fn connect_state_changed(&self, f: impl Fn() + 'static) {
+        *self.on_state.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn notify_state(&self) {
+        if let Some(f) = self.on_state.borrow().as_ref() {
+            f();
+        }
+    }
+
+    /// The paragraph style at the cursor.
+    pub fn current_style(&self) -> BlockStyle {
+        self.line_meta(self.cursor_line()).style
+    }
+
+    /// Marks that apply at the cursor (pending toggles, or the whole selection, or the character
+    /// before the cursor).
+    pub fn active_marks(&self) -> Vec<Mark> {
+        if let Some(pending) = self.pending_marks.borrow().as_ref() {
+            return pending.iter().map(|(m, _)| *m).collect();
+        }
+        let marks = match self.buffer.selection_bounds() {
+            Some((s, _)) => Self::marks_of(&s.tags()),
+            None => {
+                let mut before = self.buffer.iter_at_mark(&self.buffer.get_insert());
+                if before.starts_line() || !before.backward_char() {
+                    Vec::new()
+                } else {
+                    Self::marks_of(&before.tags())
+                }
+            }
+        };
+        marks.into_iter().map(|(m, _)| m).collect()
     }
 
     pub fn grab_focus(&self) {
         self.view.grab_focus();
+    }
+
+    fn size_picture(picture: &gtk::Picture, (width, height): (i32, i32), max_width: i32) {
+        let scale = (max_width as f64 / width.max(1) as f64).min(1.0);
+        picture.set_size_request(
+            (width as f64 * scale) as i32,
+            (height as f64 * scale) as i32,
+        );
+    }
+
+    /// Width available for images: at most 520 px and never wider than the text area.
+    fn image_width(&self) -> i32 {
+        let page = self.scroller.hadjustment().page_size() as i32;
+        let available = if page > 0 { page.min(820) - 64 } else { 520 };
+        available.clamp(80, 520)
     }
 
     /// Sets "Modified … | Created …", shown above the note when scrolling up at its top.
@@ -477,6 +581,8 @@ impl Editor {
         self.meta.borrow_mut().clear();
         self.buffer.set_text("");
         self.anchors.borrow_mut().clear();
+        self.tables.borrow_mut().clear();
+        self.images.borrow_mut().clear();
         self.version.set(document.version);
         *self.pending_marks.borrow_mut() = None;
         *self.pending_insert.borrow_mut() = None;
@@ -595,13 +701,20 @@ impl Editor {
 
     // region Anchors
 
-    fn insert_block_anchor(&self, iter: &mut gtk::TextIter, block: Block) {
+    fn insert_block_anchor(self: &Rc<Self>, iter: &mut gtk::TextIter, block: Block) {
         let anchor = self.buffer.create_child_anchor(iter);
-        let widget = self.block_widget(&block);
-        self.view.add_child_at_anchor(&widget, &anchor);
+        let is_table = matches!(block, Block::Table(_));
+        let widget = if is_table {
+            None
+        } else {
+            Some(self.block_widget(&block))
+        };
+        // Registered first: the table widget reads its data from the anchor.
         self.anchors
             .borrow_mut()
-            .push((anchor, AnchorKind::Block(block)));
+            .push((anchor.clone(), AnchorKind::Block(block)));
+        let widget = widget.unwrap_or_else(|| self.table_widget(&anchor));
+        self.view.add_child_at_anchor(&widget, &anchor);
     }
 
     fn block_widget(&self, block: &Block) -> gtk::Widget {
@@ -614,29 +727,8 @@ impl Editor {
                 sep.set_margin_bottom(10);
                 sep.upcast()
             }
-            Block::Table(t) => {
-                let grid = gtk::Grid::builder()
-                    .column_spacing(24)
-                    .row_spacing(8)
-                    .css_classes(["card", "note-table"])
-                    .build();
-                for (r, row) in t.rows.iter().enumerate() {
-                    for c in 0..t.column_count() {
-                        let text = row
-                            .cells
-                            .get(c)
-                            .map(|cell| cell.text.clone())
-                            .unwrap_or_default();
-                        let label = gtk::Label::builder().label(&text).xalign(0.0).build();
-                        if r == 0 && t.header_row {
-                            label.add_css_class("heading");
-                        }
-                        grid.attach(&label, c as i32, r as i32, 1, 1);
-                    }
-                }
-                grid.set_tooltip_text(Some("Tables can be edited in the Android app for now"));
-                grid.upcast()
-            }
+            // Tables are built by `table_widget`, which needs the anchor.
+            Block::Table(_) => gtk::Label::new(None).upcast(),
             Block::Unknown(u) => gtk::Label::builder()
                 .label(format!("Content from a newer version ({})", u.block_type))
                 .css_classes(["dim-label"])
@@ -652,14 +744,16 @@ impl Editor {
             && mime.starts_with("image/")
             && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes))
         {
-            let scale = (520.0 / texture.width() as f64).min(1.0);
-            let picture = gtk::Picture::for_paintable(&texture);
-            picture.set_size_request(
-                (texture.width() as f64 * scale) as i32,
-                (texture.height() as f64 * scale) as i32,
-            );
-            picture.set_can_shrink(true);
-            picture.add_css_class("note-image");
+            // Text views give embedded widgets their minimum size, so the picture gets a size
+            // request: at most 520 px and never wider than the view (updated on resize).
+            let picture = gtk::Picture::builder()
+                .paintable(&texture)
+                .can_shrink(true)
+                .css_classes(["note-image"])
+                .build();
+            let size = (texture.width(), texture.height());
+            Self::size_picture(&picture, size, self.image_width());
+            self.images.borrow_mut().push((picture.clone(), size));
             return picture.upcast();
         }
         let name = loaded
@@ -677,8 +771,181 @@ impl Editor {
                 .margin_bottom(8)
                 .build(),
         );
+        let click = gtk::GestureClick::new();
+        let host = self.host.clone();
+        let id = a.attachment_id.clone();
+        click.connect_released(move |_, _, _, _| host.open_attachment(&id));
+        card.add_controller(click);
+        card.set_cursor_from_name(Some("pointer"));
+        card.set_tooltip_text(Some("Open"));
         card.upcast()
     }
+
+    // region Tables
+
+    fn table_block(&self, anchor: &gtk::TextChildAnchor) -> Option<TableBlock> {
+        match self.anchor_kind(anchor) {
+            Some(AnchorKind::Block(Block::Table(t))) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn set_table_block(&self, anchor: &gtk::TextChildAnchor, table: TableBlock) {
+        if let Some(entry) = self
+            .anchors
+            .borrow_mut()
+            .iter_mut()
+            .find(|(a, _)| a == anchor)
+        {
+            entry.1 = AnchorKind::Block(Block::Table(table));
+        }
+    }
+
+    /// An editable table: one entry per cell and buttons to add or remove rows and columns.
+    fn table_widget(self: &Rc<Self>, anchor: &gtk::TextChildAnchor) -> gtk::Widget {
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .css_classes(["card", "note-table"])
+            .build();
+        self.fill_table(&container, anchor);
+        self.tables
+            .borrow_mut()
+            .push((anchor.clone(), container.clone()));
+        container.upcast()
+    }
+
+    fn fill_table(self: &Rc<Self>, container: &gtk::Box, anchor: &gtk::TextChildAnchor) {
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+        let Some(table) = self.table_block(anchor) else {
+            return;
+        };
+        let columns = table.column_count().max(1);
+        let grid = gtk::Grid::builder()
+            .column_spacing(6)
+            .row_spacing(6)
+            .build();
+        for (r, row) in table.rows.iter().enumerate() {
+            for c in 0..columns {
+                let text = row
+                    .cells
+                    .get(c)
+                    .map(|cell| cell.text.clone())
+                    .unwrap_or_default();
+                let entry = gtk::Entry::builder()
+                    .text(&text)
+                    .width_chars(6)
+                    .hexpand(true)
+                    .build();
+                entry.add_css_class("table-cell");
+                if r == 0 && table.header_row {
+                    entry.add_css_class("table-header");
+                }
+                let this = Rc::downgrade(self);
+                let anchor = anchor.clone();
+                entry.connect_changed(move |entry| {
+                    let Some(this) = this.upgrade() else { return };
+                    let Some(mut table) = this.table_block(&anchor) else {
+                        return;
+                    };
+                    let Some(row) = table.rows.get_mut(r) else {
+                        return;
+                    };
+                    while row.cells.len() <= c {
+                        row.cells.push(RichText::default());
+                    }
+                    if row.cells[c].text != entry.text().as_str() {
+                        // Inline formatting of an edited cell is not kept (cells are plain here).
+                        row.cells[c] = RichText::plain(entry.text().as_str());
+                        this.set_table_block(&anchor, table);
+                        this.notify();
+                    }
+                });
+                grid.attach(&entry, c as i32, r as i32, 1, 1);
+            }
+        }
+        container.append(&grid);
+
+        let actions = gtk::Box::builder().spacing(4).build();
+        let header = gtk::CheckButton::builder()
+            .label("Header row")
+            .active(table.header_row)
+            .build();
+        actions.append(&header);
+        actions.append(&gtk::Box::builder().hexpand(true).build());
+        let this = Rc::downgrade(self);
+        let (anchor_h, container_h) = (anchor.clone(), container.clone());
+        header.connect_toggled(move |check| {
+            if let Some(this) = this.upgrade() {
+                this.change_table(&container_h, &anchor_h, |t| {
+                    t.header_row = check.is_active()
+                });
+            }
+        });
+        let button = |icon: &str, tooltip: &str, change: fn(&mut TableBlock)| {
+            let b = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .css_classes(["flat", "circular"])
+                .build();
+            let this = Rc::downgrade(self);
+            let (anchor, container) = (anchor.clone(), container.clone());
+            b.connect_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.change_table(&container, &anchor, change);
+                }
+            });
+            actions.append(&b);
+        };
+        button("table-row-add-symbolic", "Add Row", |t| {
+            let columns = t.column_count().max(1);
+            t.rows.push(TableRow {
+                id: new_id(),
+                cells: vec![RichText::default(); columns],
+            });
+        });
+        button("table-row-remove-symbolic", "Remove Last Row", |t| {
+            if t.rows.len() > 1 {
+                t.rows.pop();
+            }
+        });
+        button("table-column-add-symbolic", "Add Column", |t| {
+            t.rows
+                .iter_mut()
+                .for_each(|r| r.cells.push(RichText::default()))
+        });
+        button("table-column-remove-symbolic", "Remove Last Column", |t| {
+            let columns = t.column_count();
+            if columns > 1 {
+                t.rows
+                    .iter_mut()
+                    .for_each(|r| r.cells.truncate(columns - 1));
+            }
+        });
+        container.append(&actions);
+        container.set_sensitive(self.view.is_editable());
+    }
+
+    fn change_table(
+        self: &Rc<Self>,
+        container: &gtk::Box,
+        anchor: &gtk::TextChildAnchor,
+        change: impl FnOnce(&mut TableBlock),
+    ) {
+        let Some(mut table) = self.table_block(anchor) else {
+            return;
+        };
+        change(&mut table);
+        self.set_table_block(anchor, table);
+        // Rebuild after the current signal handler returns.
+        let (this, container, anchor) = (self.clone(), container.clone(), anchor.clone());
+        glib::idle_add_local_once(move || this.fill_table(&container, &anchor));
+        self.notify();
+    }
+
+    // endregion
 
     fn marker_widget(self: &Rc<Self>, style: BlockStyle) -> gtk::Widget {
         let widget: gtk::Widget = match style {
@@ -989,6 +1256,7 @@ impl Editor {
             if !this.inserting.get() && !this.busy.get() && mark.name().as_deref() == Some("insert")
             {
                 *this.pending_marks.borrow_mut() = None;
+                this.notify_state();
             }
         });
 
@@ -1207,6 +1475,7 @@ impl Editor {
         if let Some(f) = self.on_change.borrow().as_ref() {
             f();
         }
+        self.notify_state();
     }
 
     /// Inserted text gets the marks of the character before it (links and mentions do not
@@ -1377,6 +1646,7 @@ impl Editor {
                 current.push((mark, None));
             }
             *self.pending_marks.borrow_mut() = Some(current);
+            self.notify_state();
             return;
         };
         let tag = self.mark_tag(mark, None);
@@ -1399,6 +1669,27 @@ impl Editor {
                 this.buffer.remove_tag(&tag, &s, &e);
             } else {
                 this.buffer.apply_tag(&tag, &s, &e);
+            }
+        });
+    }
+
+    /// Removes all inline formatting (bold, links …) from the selection.
+    pub fn clear_formatting(self: &Rc<Self>) {
+        let Some((s, e)) = self.buffer.selection_bounds() else {
+            *self.pending_marks.borrow_mut() = Some(Vec::new());
+            self.notify_state();
+            return;
+        };
+        let (so, eo) = (s.offset(), e.offset());
+        self.edit(|this| {
+            let (s, e) = (
+                this.buffer.iter_at_offset(so),
+                this.buffer.iter_at_offset(eo),
+            );
+            for tag in Self::tags_in(&s, &e) {
+                if tag.name().is_some_and(|n| n.starts_with("m:")) {
+                    this.buffer.remove_tag(&tag, &s, &e);
+                }
             }
         });
     }
@@ -1476,6 +1767,50 @@ impl Editor {
         self.buffer.begin_user_action();
         self.buffer.insert_interactive_at_cursor(text, true);
         self.buffer.end_user_action();
+    }
+
+    /// Types into a cell of the first table (for tests).
+    #[doc(hidden)]
+    pub fn set_table_cell(&self, row: usize, column: usize, text: &str) {
+        let Some(widget) = self
+            .tables
+            .borrow()
+            .first()
+            .map(|(_, w)| w.clone().upcast::<gtk::Widget>())
+        else {
+            return;
+        };
+        let mut entries = Vec::new();
+        let mut stack = vec![widget];
+        while let Some(w) = stack.pop() {
+            if let Ok(entry) = w.clone().downcast::<gtk::Entry>() {
+                entries.push(entry);
+            }
+            let mut child = w.last_child();
+            while let Some(c) = child {
+                child = c.prev_sibling();
+                stack.push(c);
+            }
+        }
+        // Grid children are visited in insertion order: row by row.
+        let columns = self.table_block_count_columns();
+        if let Some(entry) = entries.get(row * columns + column) {
+            entry.set_text(text);
+        }
+    }
+
+    fn table_block_count_columns(&self) -> usize {
+        self.anchors
+            .borrow()
+            .iter()
+            .find_map(|(_, k)| {
+                if let AnchorKind::Block(Block::Table(t)) = k {
+                    Some(t.column_count().max(1))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(1)
     }
 
     #[doc(hidden)]

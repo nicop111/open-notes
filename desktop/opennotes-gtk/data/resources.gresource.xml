@@ -2,5 +2,15 @@
 <gresources>
   <gresource prefix="/com/example/OpenNotes">
     <file preprocess="xml-stripblanks">icons/scalable/actions/folders-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/table-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/draw-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/highlight-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/code-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/quote-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/list-dashed-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/table-row-add-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/table-row-remove-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/table-column-add-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/table-column-remove-symbolic.svg</file>
   </gresource>
 </gresources>

@@ -27,6 +27,11 @@ impl KeyStore for MemoryKeys {
 
 type Step = (&'static str, Box<dyn Fn(&Rc<Window>)>);
 
+thread_local! {
+    // The drawing dialog opened in one step and closed in the next.
+    static DIALOG: RefCell<Option<adw::Dialog>> = const { RefCell::new(None) };
+}
+
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "tour".into()));
@@ -115,6 +120,41 @@ fn main() -> glib::ExitCode {
                     w.editor().backspace_at_start_of("two");
                     w.editor().check_item("buy milk");
                 }),
+            ),
+            (
+                "04c-text-options-table",
+                Box::new(|w| {
+                    w.test_show_text_options(true);
+                    w.editor().move_to_end();
+                    w.test_action("insert-table");
+                    w.editor().set_table_cell(0, 0, "Item");
+                    w.editor().set_table_cell(0, 1, "Price");
+                    w.editor().set_table_cell(1, 0, "Bread");
+                    w.editor().set_table_cell(1, 1, "2.50");
+                }),
+            ),
+            (
+                "04d-drawing-dialog",
+                Box::new(|w| {
+                    let dialog = w.test_open_drawing_dialog();
+                    DIALOG.with(|d| *d.borrow_mut() = Some(dialog));
+                }),
+            ),
+            (
+                "04e-drawing-inserted-pinned",
+                Box::new(|w| {
+                    if let Some(d) = DIALOG.with(|d| d.borrow_mut().take()) {
+                        d.close();
+                    }
+                    w.test_show_text_options(false);
+                    w.test_insert_drawing();
+                    w.test_set_pinned(true);
+                }),
+            ),
+            ("04f-expanded", Box::new(|w| w.test_action("toggle-expand"))),
+            (
+                "04g-collapsed-again",
+                Box::new(|w| w.test_action("toggle-expand")),
             ),
             ("05-search", Box::new(|w| w.test_search("milk"))),
             (

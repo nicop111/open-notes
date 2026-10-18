@@ -1,6 +1,7 @@
 //! Open Notes for the GNOME desktop (GTK 4 + libadwaita).
 
 pub mod dialogs;
+pub mod drawing;
 pub mod editor;
 pub mod window;
 
@@ -89,6 +90,9 @@ const CSS: &str = "
 .note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
 .note-list row:drop(active) { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 .note-table { padding: 8px 12px; }
+.table-header { font-weight: bold; }
+.format-chip { border-radius: 999px; padding: 2px 14px; }
+.drawing-paper { box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); margin: 12px; }
 .note-editor text { background: transparent; }
 .note-image { border-radius: 8px; }
 .note-thumbnail { border-radius: 6px; }
@@ -185,6 +189,8 @@ fn activate(app: &adw::Application) {
 }
 
 fn open_main(app: &adw::Application, mut session: opennotes_app::Session) {
+    // Plain copies of attachments opened in other apps are temporary.
+    let _ = std::fs::remove_dir_all(session.paths().cache_dir.join("open"));
     let _ = session.store.purge_expired_trash();
     let window = window::Window::new(app, session);
     window.window.present();

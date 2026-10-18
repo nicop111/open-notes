@@ -12,6 +12,7 @@ use opennotes_app::Session;
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, derived,
 };
+use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError};
 
 use crate::editor::{Editor, EditorHost};
@@ -19,6 +20,14 @@ use crate::editor::{Editor, EditorHost};
 const SAVE_DELAY_MS: u64 = 400;
 
 type WindowAction = Box<dyn Fn(&Rc<Window>)>;
+
+/// What a toggle in the formatting panel shows (and switches).
+#[derive(Clone, Copy, PartialEq)]
+enum FormatControl {
+    Style(BlockStyle),
+    Mark(Mark),
+    Link,
+}
 type FolderAction = Box<dyn Fn(&Rc<Window>, String)>;
 
 #[derive(Clone)]
@@ -45,9 +54,16 @@ pub struct Window {
     editor_page: adw::NavigationPage,
     editor_stack: gtk::Stack,
     format_bar: gtk::Box,
+    format_controls: Vec<(FormatControl, gtk::ToggleButton)>,
     trash_bar: gtk::Box,
+    editor_header: adw::HeaderBar,
     note_menu_button: gtk::MenuButton,
-    pin_button: gtk::ToggleButton,
+    undo_button: gtk::Button,
+    redo_button: gtk::Button,
+    expand_button: gtk::ToggleButton,
+    pin_action: gio::SimpleAction,
+    /// Split view state before expanding the note: (outer collapsed, sidebar shown, inner collapsed).
+    saved_layout: Cell<Option<(bool, bool, bool)>>,
     filter: RefCell<NoteFilter>,
     current: RefCell<Option<String>>,
     save_generation: Cell<u32>,
@@ -59,6 +75,45 @@ pub struct Window {
 struct Host(Weak<Window>);
 
 impl EditorHost for Host {
+    /// Decrypts the attachment into the cache (removed at the next start) and opens it.
+    fn open_attachment(&self, id: &str) {
+        let Some(window) = self.0.upgrade() else {
+            return;
+        };
+        let path = {
+            let session = window.session.borrow();
+            let (Ok(record), Ok(Some(bytes))) = (
+                session.store.attachment(id),
+                session.store.attachment_bytes(id),
+            ) else {
+                return window.toast("The attachment is missing");
+            };
+            let dir = session.paths().cache_dir.join("open");
+            let name: String = record
+                .file_name
+                .chars()
+                .filter(|c| !matches!(c, '/' | '\\' | '\0'))
+                .collect();
+            let path = dir.join(if name.trim().is_empty() {
+                id.to_owned()
+            } else {
+                name
+            });
+            if std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&path, bytes))
+                .is_err()
+            {
+                return window.toast("Could not open the attachment");
+            }
+            path
+        };
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+            Some(&window.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
+    }
+
     fn attachment(&self, id: &str) -> Option<(Vec<u8>, String, String)> {
         let window = self.0.upgrade()?;
         let session = window.session.borrow();
@@ -255,18 +310,25 @@ impl Window {
             .build();
 
         // Note column.
+        // Note header: undo, redo, expand, menu (packed from the right).
         let editor_header = adw::HeaderBar::builder().show_title(false).build();
-        let pin_button = gtk::ToggleButton::builder()
-            .icon_name("view-pin-symbolic")
-            .tooltip_text("Pin Note")
+        let undo_button = icon_button("edit-undo-symbolic", "Undo (Ctrl+Z)");
+        let redo_button = icon_button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
+        let expand_button = gtk::ToggleButton::builder()
+            .icon_name("view-fullscreen-symbolic")
+            .tooltip_text("Expand Note")
             .build();
         let note_menu_button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text("Note Menu")
             .build();
         editor_header.pack_end(&note_menu_button);
-        editor_header.pack_end(&pin_button);
-        let format_bar = Self::build_format_bar(&editor);
+        editor_header.pack_end(&expand_button);
+        editor_header.pack_end(&redo_button);
+        editor_header.pack_end(&undo_button);
+        editor.bind_undo_buttons(&undo_button, &redo_button);
+        let pin_action = gio::SimpleAction::new_stateful("pin-note", None, &false.to_variant());
+        let (format_bar, format_controls) = Self::build_format_bar(&editor);
         let trash_bar = gtk::Box::builder()
             .spacing(6)
             .halign(gtk::Align::Center)
@@ -309,18 +371,7 @@ impl Window {
         editor_view.add_css_class("note-pane");
         editor_view.add_top_bar(&editor_header);
         editor_view.set_content(Some(&editor_stack));
-        // Scrolls horizontally when the window is narrower than the bar.
-        let format_scroller = gtk::ScrolledWindow::builder()
-            .child(&format_bar)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .hscrollbar_policy(gtk::PolicyType::External)
-            .propagate_natural_height(true)
-            .build();
-        format_bar
-            .bind_property("visible", &format_scroller, "visible")
-            .sync_create()
-            .build();
-        editor_view.add_bottom_bar(&format_scroller);
+        editor_view.add_bottom_bar(&format_bar);
         editor_view.add_bottom_bar(&trash_bar);
         let editor_page = adw::NavigationPage::builder()
             .title("Note")
@@ -383,9 +434,15 @@ impl Window {
             editor_page,
             editor_stack,
             format_bar,
+            format_controls,
             trash_bar,
+            editor_header,
             note_menu_button,
-            pin_button,
+            undo_button,
+            redo_button,
+            expand_button,
+            pin_action,
+            saved_layout: Cell::new(None),
             filter: RefCell::new(NoteFilter::All),
             current: RefCell::new(None),
             save_generation: Cell::new(0),
@@ -395,51 +452,64 @@ impl Window {
         }
     }
 
-    fn build_format_bar(editor: &Rc<Editor>) -> gtk::Box {
-        let bar = gtk::Box::builder()
-            .spacing(4)
-            .halign(gtk::Align::Center)
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        let styles = [
+    /// The bottom bar like in the Android app: text options (revealing the formatting panel),
+    /// table, attachments and drawing.
+    fn build_format_bar(
+        editor: &Rc<Editor>,
+    ) -> (gtk::Box, Vec<(FormatControl, gtk::ToggleButton)>) {
+        let mut controls = Vec::new();
+        let row = || {
+            gtk::Box::builder()
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .margin_start(8)
+                .margin_end(8)
+                .build()
+        };
+        let scroll = |content: &gtk::Box| {
+            gtk::ScrolledWindow::builder()
+                .child(content)
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .hscrollbar_policy(gtk::PolicyType::External)
+                .propagate_natural_height(true)
+                .build()
+        };
+        let toggle = |icon: Option<&str>, label: &str| {
+            let b = gtk::ToggleButton::builder().tooltip_text(label).build();
+            match icon {
+                Some(icon) => {
+                    b.set_icon_name(icon);
+                    b.add_css_class("circular");
+                }
+                None => {
+                    b.set_label(label);
+                    b.add_css_class("format-chip");
+                }
+            }
+            b
+        };
+
+        // Paragraph styles.
+        let styles = row();
+        for (label, style) in [
             ("Title", BlockStyle::Title),
             ("Heading", BlockStyle::Heading),
             ("Subheading", BlockStyle::Subheading),
             ("Body", BlockStyle::Body),
             ("Monospaced", BlockStyle::Monospaced),
-            ("Quote", BlockStyle::Quote),
-        ];
-        let style_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .build();
-        let style_popover = gtk::Popover::builder().child(&style_box).build();
-        for (label, style) in styles {
-            let button = gtk::Button::builder()
-                .label(label)
-                .css_classes(["flat"])
-                .build();
-            if let Some(l) = button.child().and_downcast::<gtk::Label>() {
-                l.set_xalign(0.0)
-            }
-            let editor = editor.clone();
-            let popover = style_popover.clone();
-            button.connect_clicked(move |_| {
-                popover.popdown();
-                editor.set_style(style);
-                editor.grab_focus();
+        ] {
+            let b = toggle(None, label);
+            let e = editor.clone();
+            b.connect_clicked(move |_| {
+                e.set_style(style);
+                e.grab_focus();
             });
-            style_box.append(&button);
+            styles.append(&b);
+            controls.push((FormatControl::Style(style), b));
         }
-        let style_button = gtk::MenuButton::builder()
-            .label("Aa")
-            .tooltip_text("Paragraph Style")
-            .popover(&style_popover)
-            .css_classes(["flat"])
-            .build();
-        bar.append(&style_button);
-        bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        for (icon, tooltip, mark) in [
+        // Inline marks.
+        let marks = row();
+        for (icon, label, mark) in [
             ("format-text-bold-symbolic", "Bold (Ctrl+B)", Mark::Bold),
             (
                 "format-text-italic-symbolic",
@@ -456,67 +526,190 @@ impl Window {
                 "Strikethrough",
                 Mark::Strike,
             ),
+            ("highlight-symbolic", "Highlight", Mark::Highlight),
+            ("code-symbolic", "Inline Code", Mark::Code),
         ] {
-            let button = icon_button(icon, tooltip);
-            button.add_css_class("flat");
-            let editor = editor.clone();
-            button.connect_clicked(move |_| {
-                editor.toggle_mark(mark);
-                editor.grab_focus();
+            let b = toggle(Some(icon), label);
+            let e = editor.clone();
+            b.connect_clicked(move |_| {
+                e.toggle_mark(mark);
+                e.grab_focus();
             });
-            bar.append(&button);
+            marks.append(&b);
+            controls.push((FormatControl::Mark(mark), b));
         }
-        bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        for (icon, tooltip, style) in [
-            (
-                "checkbox-checked-symbolic",
-                "Checklist",
-                BlockStyle::Checklist,
-            ),
+        let link = toggle(Some("insert-link-symbolic"), "Link (Ctrl+K)");
+        link.set_action_name(Some("win.link"));
+        marks.append(&link);
+        controls.push((FormatControl::Link, link));
+        let clear = icon_button("edit-clear-symbolic", "Clear Formatting");
+        clear.add_css_class("flat");
+        clear.add_css_class("circular");
+        let e = editor.clone();
+        clear.connect_clicked(move |_| {
+            e.clear_formatting();
+            e.grab_focus();
+        });
+        marks.append(&clear);
+        // Lists, quote and indentation.
+        let lists = row();
+        for (icon, label, style) in [
             (
                 "view-list-bullet-symbolic",
                 "Bulleted List",
                 BlockStyle::Bullet,
             ),
+            ("list-dashed-symbolic", "Dashed List", BlockStyle::Dashed),
             (
                 "view-list-ordered-symbolic",
                 "Numbered List",
                 BlockStyle::Numbered,
             ),
+            (
+                "checkbox-checked-symbolic",
+                "Checklist",
+                BlockStyle::Checklist,
+            ),
+            ("quote-symbolic", "Block Quote", BlockStyle::Quote),
         ] {
-            let button = icon_button(icon, tooltip);
-            button.add_css_class("flat");
-            let editor = editor.clone();
-            button.connect_clicked(move |_| {
-                editor.toggle_list(style);
-                editor.grab_focus();
+            let b = toggle(Some(icon), label);
+            let e = editor.clone();
+            b.connect_clicked(move |_| {
+                e.toggle_list(style);
+                e.grab_focus();
             });
-            bar.append(&button);
+            lists.append(&b);
+            controls.push((FormatControl::Style(style), b));
         }
-        for (icon, tooltip, delta) in [
-            ("format-indent-less-symbolic", "Outdent", -1),
-            ("format-indent-more-symbolic", "Indent", 1),
+        lists.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        for (icon, label, delta) in [
+            ("format-indent-less-symbolic", "Decrease Indent", -1),
+            ("format-indent-more-symbolic", "Increase Indent", 1),
         ] {
-            let button = icon_button(icon, tooltip);
-            button.add_css_class("flat");
-            let editor = editor.clone();
-            button.connect_clicked(move |_| {
-                editor.indent(delta);
-                editor.grab_focus();
+            let b = icon_button(icon, label);
+            b.add_css_class("flat");
+            b.add_css_class("circular");
+            let e = editor.clone();
+            b.connect_clicked(move |_| {
+                e.indent(delta);
+                e.grab_focus();
             });
-            bar.append(&button);
+            lists.append(&b);
         }
-        bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        for (icon, tooltip, action) in [
-            ("insert-link-symbolic", "Link (Ctrl+K)", "win.link"),
-            ("insert-image-symbolic", "Insert Image", "win.insert-image"),
-        ] {
-            let button = icon_button(icon, tooltip);
-            button.add_css_class("flat");
-            button.set_action_name(Some(action));
-            bar.append(&button);
+        let panel = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(8)
+            .margin_bottom(4)
+            .build();
+        panel.append(&scroll(&styles));
+        panel.append(&scroll(&marks));
+        panel.append(&scroll(&lists));
+        let revealer = gtk::Revealer::builder()
+            .child(&panel)
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .build();
+
+        // The bar itself.
+        let bar = gtk::Box::builder()
+            .homogeneous(true)
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+        let text_options = gtk::ToggleButton::builder()
+            .icon_name("format-text-rich-symbolic")
+            .tooltip_text("Text Options")
+            .halign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        text_options
+            .bind_property("active", &revealer, "reveal-child")
+            .sync_create()
+            .build();
+        bar.append(&text_options);
+        let table = icon_button("table-symbolic", "Insert Table");
+        table.set_action_name(Some("win.insert-table"));
+        table.set_halign(gtk::Align::Center);
+        table.add_css_class("flat");
+        bar.append(&table);
+        let attach_menu = gio::Menu::new();
+        attach_menu.append(Some("_Image…"), Some("win.insert-image"));
+        attach_menu.append(Some("_File…"), Some("win.insert-file"));
+        attach_menu.append(Some("_Divider"), Some("win.insert-divider"));
+        let attach = gtk::MenuButton::builder()
+            .icon_name("mail-attachment-symbolic")
+            .tooltip_text("Attach")
+            .menu_model(&attach_menu)
+            .halign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        bar.append(&attach);
+        let draw = icon_button("draw-symbolic", "Drawing");
+        draw.set_action_name(Some("win.draw"));
+        draw.set_halign(gtk::Align::Center);
+        draw.add_css_class("flat");
+        bar.append(&draw);
+
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        container.append(&revealer);
+        container.append(&bar);
+        (container, controls)
+    }
+
+    /// Shows the paragraph style and marks at the cursor in the formatting panel.
+    fn sync_format_controls(&self) {
+        let style = self.editor.current_style();
+        let marks = self.editor.active_marks();
+        let link = self.editor.link_at_cursor().is_some();
+        for (control, button) in &self.format_controls {
+            let active = match control {
+                FormatControl::Style(s) => *s == style,
+                FormatControl::Mark(m) => marks.contains(m),
+                FormatControl::Link => link,
+            };
+            if button.is_active() != active {
+                button.set_active(active);
+            }
         }
-        bar
+    }
+
+    /// The note fills the window: folders and notes columns are hidden (not full screen).
+    fn set_expanded(self: &Rc<Self>, expanded: bool) {
+        if expanded {
+            if self.saved_layout.get().is_none() {
+                self.saved_layout.set(Some((
+                    self.outer.is_collapsed(),
+                    self.outer.shows_sidebar(),
+                    self.inner.is_collapsed(),
+                )));
+            }
+            self.outer.set_collapsed(true);
+            self.outer.set_show_sidebar(false);
+            self.inner.set_collapsed(true);
+            self.inner.set_show_content(true);
+            self.editor_header.set_show_back_button(false);
+            self.expand_button.set_icon_name("view-restore-symbolic");
+            self.expand_button
+                .set_tooltip_text(Some("Show Folders and Notes"));
+        } else {
+            if let Some((outer_collapsed, sidebar_shown, inner_collapsed)) =
+                self.saved_layout.take()
+            {
+                self.inner.set_collapsed(inner_collapsed);
+                self.outer.set_collapsed(outer_collapsed);
+                self.outer.set_show_sidebar(sidebar_shown);
+            }
+            self.editor_header.set_show_back_button(true);
+            self.expand_button.set_icon_name("view-fullscreen-symbolic");
+            self.expand_button.set_tooltip_text(Some("Expand Note"));
+        }
+        if self.expand_button.is_active() != expanded {
+            self.expand_button.set_active(expanded);
+        }
     }
 
     fn connect(self: &Rc<Self>) {
@@ -616,21 +809,36 @@ impl Window {
         });
 
         let this = Rc::downgrade(self);
-        self.pin_button.connect_toggled(move |button| {
-            let Some(this) = this.upgrade() else { return };
-            if this.updating.get() {
+        self.pin_action.connect_change_state(move |action, value| {
+            let (Some(this), Some(pinned)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+            else {
                 return;
-            }
+            };
+            action.set_state(&pinned.to_variant());
             let Some(id) = this.current.borrow().clone() else {
                 return;
             };
-            let result = this
-                .session
-                .borrow_mut()
-                .store
-                .set_pinned(&id, button.is_active());
+            let result = this.session.borrow_mut().store.set_pinned(&id, pinned);
             this.report(result);
             this.refresh_list();
+        });
+        self.window.add_action(&self.pin_action);
+
+        let editor = self.editor.clone();
+        self.undo_button.connect_clicked(move |_| editor.undo());
+        let editor = self.editor.clone();
+        self.redo_button.connect_clicked(move |_| editor.redo());
+        let this = Rc::downgrade(self);
+        self.expand_button.connect_toggled(move |button| {
+            if let Some(this) = this.upgrade() {
+                this.set_expanded(button.is_active());
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.editor.connect_state_changed(move || {
+            if let Some(this) = this.upgrade() {
+                this.sync_format_controls();
+            }
         });
 
         let this = Rc::downgrade(self);
@@ -709,6 +917,18 @@ impl Window {
         );
         add("link", &["<Ctrl>k"], Box::new(|w| w.link_dialog()));
         add("insert-image", &[], Box::new(|w| w.insert_image()));
+        add("insert-file", &[], Box::new(|w| w.insert_file()));
+        add("insert-table", &[], Box::new(|w| w.insert_table()));
+        add("draw", &[], Box::new(|w| w.open_drawing()));
+        add(
+            "toggle-expand",
+            &["<Ctrl><Shift>e"],
+            Box::new(|w| {
+                if w.current.borrow().is_some() {
+                    w.set_expanded(!w.expand_button.is_active());
+                }
+            }),
+        );
         add(
             "insert-divider",
             &[],
@@ -1279,7 +1499,9 @@ impl Window {
             self.editor_stack.set_visible_child_name("empty");
             self.format_bar.set_visible(false);
             self.trash_bar.set_visible(false);
-            self.pin_button.set_visible(false);
+            self.undo_button.set_visible(false);
+            self.redo_button.set_visible(false);
+            self.expand_button.set_visible(false);
             self.note_menu_button.set_visible(false);
             self.editor_page.set_title("Note");
             return;
@@ -1293,9 +1515,11 @@ impl Window {
         };
         let in_trash = summary.trashed_at.is_some();
         self.updating.set(true);
-        self.pin_button.set_active(summary.pinned);
+        self.pin_action.set_state(&summary.pinned.to_variant());
         self.updating.set(false);
-        self.pin_button.set_visible(!in_trash);
+        self.undo_button.set_visible(!in_trash);
+        self.redo_button.set_visible(!in_trash);
+        self.expand_button.set_visible(true);
         self.note_menu_button.set_visible(!in_trash);
         self.note_menu_button
             .set_menu_model(Some(&self.note_menu()));
@@ -1325,6 +1549,9 @@ impl Window {
 
     fn note_menu(&self) -> gio::Menu {
         let menu = gio::Menu::new();
+        let pin = gio::Menu::new();
+        pin.append(Some("_Pin Note"), Some("win.pin-note"));
+        menu.append_section(None, &pin);
         let move_menu = gio::Menu::new();
         let notes = gio::MenuItem::new(Some("Notes"), None);
         notes.set_action_and_target_value(Some("win.move-note"), Some(&"".to_variant()));
@@ -1483,6 +1710,7 @@ impl Window {
     }
 
     fn after_note_removed(self: &Rc<Self>) {
+        self.set_expanded(false);
         *self.current.borrow_mut() = None;
         self.show_note(None);
         self.refresh_list();
@@ -1569,6 +1797,84 @@ impl Window {
             _ => {}
         });
         dialog.present(Some(&self.window));
+    }
+
+    fn can_edit_current(&self) -> bool {
+        self.current.borrow().is_some() && self.editor.view.is_editable()
+    }
+
+    fn insert_table(self: &Rc<Self>) {
+        if !self.can_edit_current() {
+            return;
+        }
+        let row = || TableRow {
+            id: new_id(),
+            cells: vec![RichText::default(); 2],
+        };
+        self.editor.insert_block(Block::Table(TableBlock {
+            id: new_id(),
+            rows: vec![row(), row()],
+            header_row: false,
+        }));
+    }
+
+    /// Stores bytes as an attachment of the current note and inserts it at the cursor.
+    fn attach_bytes(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
+        let Some(note) = self.current.borrow().clone() else {
+            return;
+        };
+        let texture = mime
+            .starts_with("image/")
+            .then(|| gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok())
+            .flatten();
+        let result = self.session.borrow_mut().store.add_attachment(
+            &note,
+            bytes,
+            mime,
+            name,
+            texture.as_ref().map(|t| t.width()),
+            texture.as_ref().map(|t| t.height()),
+        );
+        match result {
+            Ok(attachment) => self.editor.insert_block(Block::Attachment(AttachmentBlock {
+                id: String::new(),
+                attachment_id: attachment.id,
+                caption: String::new(),
+            })),
+            Err(e) => self.toast(&e.to_string()),
+        }
+    }
+
+    fn insert_file(self: &Rc<Self>) {
+        if !self.can_edit_current() {
+            return;
+        }
+        self.open_file("Attach File", |w, path| {
+            let Ok(bytes) = std::fs::read(&path) else {
+                return w.toast("Could not read the file");
+            };
+            let guessed = gio::content_type_guess(Some(&path), Some(bytes.as_slice())).0;
+            let mime = gio::content_type_get_mime_type(&guessed)
+                .map(|m| m.to_string())
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            w.attach_bytes(&bytes, &mime, &name);
+        });
+    }
+
+    fn open_drawing(self: &Rc<Self>) {
+        if !self.can_edit_current() {
+            return;
+        }
+        let this = Rc::downgrade(self);
+        crate::drawing::open(&self.window, move |png, _, _| {
+            if let Some(this) = this.upgrade() {
+                this.attach_bytes(&png, "image/png", "Drawing.png");
+            }
+        });
     }
 
     fn insert_image(self: &Rc<Self>) {
@@ -1983,6 +2289,38 @@ impl Window {
         if let (Some(id), Some(filter)) = (id, filter) {
             self.drop_note(&id, &filter);
         }
+    }
+
+    #[doc(hidden)]
+    pub fn test_action(&self, name: &str) {
+        let _ =
+            gtk::prelude::WidgetExt::activate_action(&self.window, &format!("win.{name}"), None);
+    }
+
+    #[doc(hidden)]
+    pub fn test_show_text_options(&self, show: bool) {
+        if let Some(container) = self
+            .format_bar
+            .first_child()
+            .and_downcast::<gtk::Revealer>()
+        {
+            container.set_reveal_child(show);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn test_insert_drawing(self: &Rc<Self>) {
+        self.attach_bytes(&crate::drawing::test_png(), "image/png", "Drawing.png");
+    }
+
+    #[doc(hidden)]
+    pub fn test_open_drawing_dialog(self: &Rc<Self>) -> adw::Dialog {
+        crate::drawing::open(&self.window, |_, _, _| {})
+    }
+
+    #[doc(hidden)]
+    pub fn test_set_pinned(&self, pinned: bool) {
+        self.pin_action.change_state(&pinned.to_variant());
     }
 
     #[doc(hidden)]

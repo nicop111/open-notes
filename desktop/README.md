@@ -29,7 +29,13 @@ bulleted/dashed/numbered lists with indentation, links (Ctrl+click opens; note l
 note), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
 (compatible with Android), `.opennote` sharing, Markdown export, encryption password.
 
-Not yet: editing tables (shown read-only and preserved), drawings, editing smart folders, sync.
+The note header has undo, redo, expand (the note fills the window, Ctrl+Shift+E) and a menu
+(pin, move, duplicate, divider, share, export, delete). The bottom bar matches the Android app:
+text options (paragraph styles, marks, lists, indentation), table, attachments (image, file,
+divider) and drawing. Tables are editable (cells, rows, columns, header row); drawings are
+stored as PNG images like on Android; file attachments open in the default app.
+
+Not yet: editing smart folders, image captions, sync.
 
 ## Tests
 
