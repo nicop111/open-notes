@@ -83,6 +83,8 @@ import com.example.opennotes.data.repo.NotesRepository
 import com.example.opennotes.data.settings.NoteSort
 import com.example.opennotes.data.settings.NotesLayout
 import com.example.opennotes.ui.common.ConfirmDialog
+import com.example.opennotes.core.model.folderPath
+import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.FolderPickerSheet
 import com.example.opennotes.ui.common.formatListDate
 import com.example.opennotes.ui.folders.SectionHeader
@@ -119,9 +121,18 @@ fun NotesListScreen(
     }
 
     val shownFolderId = (filter as? NoteFilter.InFolder)?.folderId
+    fun pathLabel(folderId: String, below: String? = null) =
+        folderPath(folderId, state.folderParents, below).mapNotNull { state.folderNames[it] }.joinToString(" / ")
     val actions = NoteActions(
         folderLabel = { note ->
-            if (shownFolderId != null && note.folderId != shownFolderId) note.folderId?.let { state.folderNames[it] } else null
+            val folderId = note.folderId
+            when {
+                // All Notes: the full path, e.g. "A / B / C".
+                filter == NoteFilter.All -> if (folderId == null) DEFAULT_FOLDER_NAME else pathLabel(folderId)
+                // Inside a folder: the path below it for notes in subfolders, e.g. "B / C" in A.
+                shownFolderId != null && folderId != null && folderId != shownFolderId -> pathLabel(folderId, below = shownFolderId)
+                else -> null
+            }?.ifEmpty { null }
         },
         selectedId = selectedNoteId,
         open = { note -> if (isTrash) trashedNote = note else onOpenNote(note.id) },
