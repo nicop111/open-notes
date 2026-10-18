@@ -7,11 +7,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Base64
-import javax.crypto.Cipher
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 
-/** Runs the shared crypto fixtures in `spec/test-vectors/crypto`. */
+/** Runs the shared crypto fixtures in `spec/test-vectors/crypto` through the app's crypto API (the Rust core). */
 class CryptoVectorsTest {
     private val dir = File(checkNotNull(System.getProperty("openNotes.testVectors")) { "openNotes.testVectors not set" }, "crypto")
 
@@ -26,7 +25,7 @@ class CryptoVectorsTest {
             val key = case.hex("key")
             val nonce = case.hex("nonce")
             val blob = case.hex("blob")
-            assertContentEquals(nonce + Aead.cipher(Cipher.ENCRYPT_MODE, key, nonce).doFinal(case.hex("plaintext")), blob, case.toString())
+            assertContentEquals(nonce, blob.copyOfRange(0, Aead.NONCE_BYTES), case.toString())
             assertContentEquals(case.hex("plaintext"), Aead.decrypt(key, blob), case.toString())
         }
     }

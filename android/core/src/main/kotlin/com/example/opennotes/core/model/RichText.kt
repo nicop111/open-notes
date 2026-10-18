@@ -1,15 +1,11 @@
 package com.example.opennotes.core.model
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-
 /**
  * Inline formatting that can be applied to a range of characters.
  *
- * Serialized by its [wireName]; unknown names written by newer clients decode to [Unknown]
- * and are dropped, so older clients keep working instead of failing to open the note.
+ * [wireName] is the name in the JSON format; spans of unknown types are dropped when a note is
+ * read, so older clients keep working instead of failing to open the note.
  */
-@Serializable(with = MarkSerializer::class)
 enum class Mark(val wireName: String) {
     Bold("bold"),
     Italic("italic"),
@@ -19,15 +15,11 @@ enum class Mark(val wireName: String) {
     Highlight("highlight"),
     Link("link"),
     /** A mention of a person; the value is the display name. */
-    Mention("mention"),
-    Unknown("unknown");
+    Mention("mention");
 
     /** Marks that identify a whole thing (a link target, a person) rather than a text style. */
     val isAtomic: Boolean get() = this == Link || this == Mention
 
-    companion object {
-        fun fromWireName(name: String): Mark = entries.firstOrNull { it.wireName == name } ?: Unknown
-    }
 }
 
 /**
@@ -39,11 +31,10 @@ enum class Mark(val wireName: String) {
  * [value] carries mark specific data: the URL for [Mark.Link], an optional color name for
  * [Mark.Highlight].
  */
-@Serializable
 data class Span(
     val start: Int,
     val end: Int,
-    @SerialName("type") val mark: Mark,
+    val mark: Mark,
     val value: String? = null,
 ) {
     val isEmpty: Boolean get() = end <= start
@@ -56,10 +47,9 @@ data class MarkSpec(val mark: Mark, val value: String? = null) {
 }
 
 /** Plain text plus a list of formatted ranges. Immutable; every operation returns a copy. */
-@Serializable
 data class RichText(
     val text: String = "",
-    @Serializable(with = KnownSpansSerializer::class) val spans: List<Span> = emptyList(),
+    val spans: List<Span> = emptyList(),
 ) {
     val length: Int get() = text.length
 
@@ -194,7 +184,6 @@ data class RichText(
         val len = text.length
         val merged = spans
             .asSequence()
-            .filter { it.mark != Mark.Unknown }
             .map { it.copy(start = it.start.coerceIn(0, len), end = it.end.coerceIn(0, len)) }
             .filterNot { it.isEmpty }
             .groupBy { MarkSpec(it.mark, it.value) }

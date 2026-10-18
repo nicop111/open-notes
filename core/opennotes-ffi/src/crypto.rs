@@ -100,3 +100,22 @@ pub fn wrap_key_with_password(
 pub fn unwrap_key_with_password(wrapped: PasswordWrappedKey, password: String) -> Result<Vec<u8>> {
     Ok(c::unwrap_key_with_password(&wrapped.into(), &password)?.to_vec())
 }
+
+/// PBKDF2-HMAC-SHA256 of the UTF-8 password → 256 bit key. Only needed for legacy locked notes;
+/// new code uses [`wrap_key_with_password`] / [`unwrap_key_with_password`].
+#[uniffi::export]
+pub fn derive_key_pbkdf2(password: String, salt: Vec<u8>, iterations: u32) -> Result<Vec<u8>> {
+    Ok(c::derive_key_pbkdf2(&password, &salt, iterations)?.to_vec())
+}
+
+/// Whether `prefix` (the first bytes of a file, at least 27) starts an encrypted backup.
+#[uniffi::export]
+pub fn is_encrypted_backup(prefix: Vec<u8>) -> bool {
+    c::is_encrypted_backup(&prefix)
+}
+
+/// Number of bytes [`is_encrypted_backup`] needs.
+#[uniffi::export]
+pub fn encrypted_backup_magic_length() -> u32 {
+    c::ENCRYPTED_BACKUP_MAGIC.len() as u32
+}

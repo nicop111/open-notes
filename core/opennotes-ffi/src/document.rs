@@ -249,7 +249,7 @@ impl TryFrom<Block> for core::Block {
                     serde_json::Value::Object(map) => map,
                     _ => {
                         return Err(crate::CoreError::InvalidData {
-                            message: "unknown block JSON must be an object".into(),
+                            details: "unknown block JSON must be an object".into(),
                         });
                     }
                 };

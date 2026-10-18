@@ -5,7 +5,6 @@ import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.DividerBlock
 import com.example.opennotes.core.model.LockedContent
 import com.example.opennotes.core.model.NoteCodec
-import com.example.opennotes.core.model.NoteJson
 import com.example.opennotes.data.crypto.NoteCrypto
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.TableBlock
@@ -435,7 +434,7 @@ class NotesRepository(
             checklistDone = 0,
             checklistTotal = 0,
             hasMentions = false,
-            locked = NoteJson.encodeToString(LockedContent.serializer(), locked),
+            locked = locked.toJson(),
         )
 
         /** Turns user input into an FTS prefix query: every word must match the start of a word. */

@@ -2,7 +2,6 @@ package com.example.opennotes.core
 
 import com.example.opennotes.core.export.MarkdownExporter
 import com.example.opennotes.core.model.NoteCodec
-import com.example.opennotes.core.model.NoteJson
 import com.example.opennotes.core.text.hiddenByCollapse
 import com.example.opennotes.core.text.listNumbers
 import kotlinx.serialization.json.Json
@@ -19,13 +18,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs the shared document fixtures in `spec/test-vectors/document` (see its README).
- * `./gradlew :core:test -PupdateVectors` rewrites their `expected` part from this implementation.
+ * Runs the shared document fixtures in `spec/test-vectors/document` (see its README) through the
+ * Kotlin model: checks the conversions to and from the Rust core and the Kotlin display helpers
+ * (`listNumbers`, `hiddenByCollapse`) used while rendering the editor.
  */
 class DocumentVectorsTest {
     private val dir = File(checkNotNull(System.getProperty("openNotes.testVectors")) { "openNotes.testVectors not set" }, "document")
-    private val update = System.getProperty("openNotes.updateVectors") == "true"
-    private val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     @Test
     fun documentVectors() {
@@ -34,10 +32,6 @@ class DocumentVectorsTest {
         for (file in files) {
             val vector = Json.parseToJsonElement(file.readText()).jsonObject
             val actual = evaluate(vector.getValue("input"))
-            if (update) {
-                file.writeText(pretty.encodeToString(JsonElement.serializer(), JsonObject(vector + ("expected" to actual))) + "\n")
-                continue
-            }
             val expected = vector["expected"]?.jsonObject ?: error("${file.name}: no expected values")
             for ((key, value) in expected) {
                 assertEquals(value, actual[key], "${file.name}: $key")
@@ -49,7 +43,7 @@ class DocumentVectorsTest {
         val doc = NoteCodec.decode(input.toString())
         val (done, total) = doc.checklistProgress()
         return buildJsonObject {
-            put("encoded", NoteJson.parseToJsonElement(NoteCodec.encode(doc)))
+            put("encoded", Json.parseToJsonElement(NoteCodec.encode(doc)))
             put("title", JsonPrimitive(doc.title))
             put("plainText", JsonPrimitive(doc.plainText()))
             put("preview", JsonPrimitive(doc.previewText()))

@@ -1,28 +1,26 @@
 package com.example.opennotes.core.model
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
+import com.example.opennotes.ffi.decodeSmartFilter
+import com.example.opennotes.ffi.encodeSmartFilter
+import com.example.opennotes.ffi.smartFilterMatches
 
 /** Relative date ranges for smart folder filters. */
-@Serializable
 enum class DateFilter(val days: Int) {
-    @SerialName("today") Today(1),
-    @SerialName("7d") Last7Days(7),
-    @SerialName("30d") Last30Days(30),
-    @SerialName("365d") LastYear(365),
+    Today(1),
+    Last7Days(7),
+    Last30Days(30),
+    LastYear(365),
 }
 
-@Serializable
 enum class TagMatch {
-    @SerialName("any") Any,
-    @SerialName("all") All,
+    Any,
+    All,
 }
 
 /**
  * Criteria of a smart folder. Every criterion that is set must match (logical AND);
  * unset criteria are ignored. An empty filter matches all notes.
  */
-@Serializable
 data class SmartFilter(
     val tags: List<String> = emptyList(),
     val tagMatch: TagMatch = TagMatch.Any,
@@ -48,21 +46,11 @@ data class SmartFilter(
         val hasMentions: Boolean = false,
     )
 
-    fun matches(note: Candidate, now: Long): Boolean {
-        if (tags.isNotEmpty()) {
-            val wanted = tags.map { it.lowercase() }
-            val ok = if (tagMatch == TagMatch.All) wanted.all { it in note.tags } else wanted.any { it in note.tags }
-            if (!ok) return false
-        }
-        if (edited != null && note.updatedAt < now - edited.days * DAY_MS) return false
-        if (created != null && note.createdAt < now - created.days * DAY_MS) return false
-        if (hasChecklist != null && note.hasChecklist != hasChecklist) return false
-        if (hasAttachments != null && note.hasAttachments != hasAttachments) return false
-        if (pinned != null && note.pinned != pinned) return false
-        if (hasMentions != null && note.hasMentions != hasMentions) return false
-        if (folderIds.isNotEmpty() && (note.folderId ?: "") !in folderIds) return false
-        return true
-    }
+    /** Evaluated by the shared core, so smart folders match the same notes on every platform. */
+    fun matches(note: Candidate, now: Long): Boolean = smartFilterMatches(toFfi(), note.toFfi(), now)
+
+    /** The JSON form stored in the database and in backups. */
+    fun toJson(): String = encodeSmartFilter(toFfi())
 
     /** Short human readable description, e.g. "#work · edited in the last 7 days". */
     fun describe(): String = buildList {
@@ -84,11 +72,10 @@ data class SmartFilter(
     }
 
     companion object {
-        private const val DAY_MS = 24L * 60 * 60 * 1000
+        fun fromJson(json: String): SmartFilter = decodeSmartFilter(json).toModel()
     }
 }
 
-@Serializable
 data class SmartFolder(
     val id: String = newId(),
     val name: String,

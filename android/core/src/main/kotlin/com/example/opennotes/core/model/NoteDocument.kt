@@ -1,64 +1,46 @@
 package com.example.opennotes.core.model
 
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import com.example.opennotes.ffi.DocumentInfo
+import com.example.opennotes.ffi.decodeDocument
+import com.example.opennotes.ffi.documentInfo
+import com.example.opennotes.ffi.encodeDocument
 
 /**
- * The content of a note. This is the canonical, platform independent representation that
- * is stored locally and – later – encrypted and synced. See `spec/FORMAT.md`.
+ * The content of a note, as edited in the app. Reading/writing JSON and all derived values
+ * (title, preview, search text, tags …) come from the shared Rust core so every platform gets
+ * identical results. See `spec/FORMAT.md`.
  */
-@Serializable
 data class NoteDocument(
     val version: Int = CURRENT_VERSION,
     val blocks: List<Block> = emptyList(),
 ) {
-    /** The first line of the note, as shown in the note list. */
-    val title: String
-        get() = lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    /** Derived values, computed once per (immutable) document by the core. */
+    private val info: DocumentInfo by lazy { documentInfo(toFfi(), PREVIEW_LENGTH.toUInt()) }
 
-    /** All text without the title line, for previews. */
-    fun previewText(maxLength: Int = 200): String {
-        val all = lines().filter { it.isNotBlank() }
-        return all.drop(1).joinToString(" ") { it.trim() }.take(maxLength)
-    }
+    /** The first non-blank line of the note, as shown in the note list. */
+    val title: String get() = info.title
 
-    /** One entry per visual line of text, including table cells. */
-    fun lines(): List<String> = blocks.flatMap { block ->
-        when (block) {
-            is TextBlock -> block.content.text.split('\n')
-            is TableBlock -> block.rows.map { row -> row.cells.joinToString(" ") { it.text } }
-            is AttachmentBlock -> listOf(block.caption)
-            is DividerBlock, is UnknownBlock -> emptyList()
-        }
-    }
+    /** All text after the title line, for previews. */
+    fun previewText(maxLength: Int = PREVIEW_LENGTH): String =
+        if (maxLength == PREVIEW_LENGTH) info.preview else documentInfo(toFfi(), maxLength.toUInt()).preview
 
     /** Plain text used for full text search. */
-    fun plainText(): String = lines().joinToString("\n")
+    fun plainText(): String = info.plainText
 
-    fun isEmpty(): Boolean = blocks.all {
-        when (it) {
-            is TextBlock -> it.content.isBlank()
-            is TableBlock -> it.rows.all { row -> row.cells.all(RichText::isBlank) }
-            else -> false
-        }
-    }
+    /** Whether the note has no content worth keeping. */
+    fun isEmpty(): Boolean = info.isEmpty
 
     /** `#tags` used in the note, lower-cased and without the leading `#`. */
-    fun tags(): Set<String> = TAG_REGEX.findAll(plainText()).map { it.groupValues[1].lowercase() }.toSet()
+    fun tags(): Set<String> = info.tags.toCollection(LinkedHashSet())
 
     /** Names of people mentioned with @mentions. */
-    fun mentions(): Set<String> = blocks.flatMap { block ->
-        when (block) {
-            is TextBlock -> listOf(block.content)
-            is TableBlock -> block.rows.flatMap { it.cells }
-            else -> emptyList()
-        }
-    }.flatMap { rich -> rich.spans.filter { it.mark == Mark.Mention }.mapNotNull { it.value } }.toSet()
+    fun mentions(): Set<String> = info.mentions.toCollection(LinkedHashSet())
 
-    fun checklistProgress(): Pair<Int, Int> {
-        val items = blocks.filterIsInstance<TextBlock>().filter { it.style == BlockStyle.Checklist }
-        return items.count { it.checked } to items.size
-    }
+    /** Ids of all notes this document links to. */
+    fun linkedNoteIds(): Set<String> = info.linkedNoteIds.toCollection(LinkedHashSet())
+
+    /** `checked to total` over checklist paragraphs. */
+    fun checklistProgress(): Pair<Int, Int> = info.checklistDone.toInt() to info.checklistTotal.toInt()
 
     /** Copy with attachment references rewritten, e.g. after importing attachments under new ids. */
     fun mapAttachmentIds(transform: (String) -> String): NoteDocument = copy(
@@ -67,8 +49,7 @@ data class NoteDocument(
 
     companion object {
         const val CURRENT_VERSION = 1
-
-        private val TAG_REGEX = Regex("""(?<![\w#])#([\p{L}\p{N}_\-/]{1,64})""")
+        const val PREVIEW_LENGTH = 200
 
         /** A new empty note: a single title line, like Apple Notes. */
         fun new(): NoteDocument = NoteDocument(blocks = listOf(TextBlock(style = BlockStyle.Title)))
@@ -84,17 +65,10 @@ data class NoteDocument(
     }
 }
 
-/** JSON configuration shared by everything that reads or writes notes. */
-val NoteJson: Json = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    explicitNulls = false
-}
-
+/** Reads and writes note documents in the JSON format of `spec/FORMAT.md` (via the Rust core). */
 object NoteCodec {
-    fun encode(document: NoteDocument): String = NoteJson.encodeToString(NoteDocument.serializer(), document)
+    fun encode(document: NoteDocument): String = encodeDocument(document.toFfi())
 
-    fun decode(json: String): NoteDocument =
-        if (json.isBlank()) NoteDocument.new()
-        else NoteJson.decodeFromString(NoteDocument.serializer(), json)
+    /** Blank input yields a new empty note. */
+    fun decode(json: String): NoteDocument = decodeDocument(json).toModel()
 }

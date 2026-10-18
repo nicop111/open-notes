@@ -30,6 +30,9 @@ class AttachmentStore(
 
     suspend fun get(id: String): AttachmentEntity? = dao.get(id)
 
+    /** Whether the attachment's file exists. */
+    fun exists(id: String): Boolean = file(id).exists()
+
     /** Plain content of an attachment, or null if its file is missing. */
     suspend fun readBytes(id: String): ByteArray? = withContext(Dispatchers.IO) {
         val f = file(id)

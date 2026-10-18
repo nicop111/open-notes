@@ -1,4 +1,6 @@
-//! Runs the shared fixtures in spec/test-vectors.
+//! Runs the shared fixtures in spec/test-vectors. The Rust core is the reference implementation:
+//! `UPDATE_VECTORS=1 cargo test --test vectors` rewrites the expected values of the document and
+//! record vectors (review the diff – a changed expectation is a format change).
 
 use opennotes_core::{codec, crypto, markdown, structure};
 use serde_json::{Value, json};
@@ -23,6 +25,18 @@ fn vectors(dir: &str) -> Vec<(String, Value)> {
             )
         })
         .collect()
+}
+
+fn update_mode() -> bool {
+    std::env::var("UPDATE_VECTORS").is_ok_and(|v| v == "1")
+}
+
+fn write_vector(dir: &str, name: &str, vector: &Value) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../spec/test-vectors")
+        .join(dir)
+        .join(name);
+    std::fs::write(path, serde_json::to_string_pretty(vector).unwrap() + "\n").unwrap();
 }
 
 fn hex(v: &Value) -> Vec<u8> {
@@ -50,6 +64,12 @@ fn document_vectors() {
             "hidden": structure::hidden_by_collapse(&doc.blocks),
             "markdown": markdown::export_markdown(&doc, |_| None),
         });
+        if update_mode() {
+            let mut updated = vector.clone();
+            updated["expected"] = actual;
+            write_vector("document", &name, &updated);
+            continue;
+        }
         for (key, expected) in vector["expected"].as_object().unwrap() {
             assert_eq!(&actual[key], expected, "{name}: {key}");
         }
@@ -89,10 +109,16 @@ fn record_vectors() {
         let record: T = codec::decode(&input.to_string()).unwrap();
         serde_json::from_str(&codec::encode(&record).unwrap()).unwrap()
     }
-    for (name, vector) in vectors("records") {
-        for (i, case) in vector["cases"].as_array().unwrap().iter().enumerate() {
+    for (name, mut vector) in vectors("records") {
+        let kind = vector["type"].as_str().unwrap().to_owned();
+        for (i, case) in vector["cases"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
             let input = &case["input"];
-            let actual = match vector["type"].as_str().unwrap() {
+            let actual = match kind.as_str() {
                 "folder" => round_trip::<Folder>(input),
                 "note" => round_trip::<Note>(input),
                 "attachment" => round_trip::<Attachment>(input),
@@ -100,7 +126,14 @@ fn record_vectors() {
                 "manifest" => round_trip::<BackupManifest>(input),
                 other => panic!("unknown record type {other}"),
             };
-            assert_eq!(actual, case["expected"]["encoded"], "{name} case {i}");
+            if update_mode() {
+                case["expected"] = json!({ "encoded": actual });
+            } else {
+                assert_eq!(actual, case["expected"]["encoded"], "{name} case {i}");
+            }
+        }
+        if update_mode() {
+            write_vector("records", &name, &vector);
         }
     }
 }

@@ -3,10 +3,12 @@ package com.example.opennotes.data.crypto
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import com.example.opennotes.core.model.NoteJson
+import com.example.opennotes.ffi.unwrapKeyWithPassword
+import com.example.opennotes.ffi.wrapKeyWithPassword
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.KeyStore
 import java.util.Base64
@@ -122,21 +124,11 @@ class EncryptionManager(context: Context, private val iterations: Int = DEFAULT_
     }
 
     /** Opens a password-protected data key, e.g. from an encrypted backup. */
-    fun unwrapWithPassword(wrapped: PasswordWrappedKey, password: String): ByteArray {
-        val passwordKey = Aead.deriveKey(password, Base64.getDecoder().decode(wrapped.salt), wrapped.iterations)
-        return Aead.decrypt(passwordKey, Base64.getDecoder().decode(wrapped.wrappedKey))
-    }
+    fun unwrapWithPassword(wrapped: PasswordWrappedKey, password: String): ByteArray =
+        wrongPassword { unwrapKeyWithPassword(wrapped.toFfi(), password) }
 
-    private fun passwordWrap(key: ByteArray, password: String, hint: String?): PasswordWrappedKey {
-        val salt = Aead.randomBytes(16)
-        val passwordKey = Aead.deriveKey(password, salt, iterations)
-        return PasswordWrappedKey(
-            iterations = iterations,
-            salt = Base64.getEncoder().encodeToString(salt),
-            wrappedKey = Base64.getEncoder().encodeToString(Aead.encrypt(passwordKey, key)),
-            hint = hint?.trim()?.ifEmpty { null },
-        )
-    }
+    private fun passwordWrap(key: ByteArray, password: String, hint: String?): PasswordWrappedKey =
+        wrapKeyWithPassword(key, password, iterations.toUInt(), hint).toModel()
 
     // region Android Keystore
 
@@ -176,17 +168,22 @@ class EncryptionManager(context: Context, private val iterations: Int = DEFAULT_
     // endregion
 
     private fun read(): KeyFile? =
-        if (keyFile.exists()) NoteJson.decodeFromString(KeyFile.serializer(), keyFile.readText()) else null
+        if (keyFile.exists()) json.decodeFromString(KeyFile.serializer(), keyFile.readText()) else null
 
     private fun write(file: KeyFile, target: File) {
         val tmp = File(target.path + ".tmp")
-        tmp.writeText(NoteJson.encodeToString(KeyFile.serializer(), file))
+        tmp.writeText(json.encodeToString(KeyFile.serializer(), file))
         check(tmp.renameTo(target)) { "Could not store the key" }
     }
 
     companion object {
         const val DEFAULT_ITERATIONS = 210_000
+        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "open-notes-device-key"
     }
 }
+
+fun PasswordWrappedKey.toFfi() = com.example.opennotes.ffi.PasswordWrappedKey(kdf, iterations, salt, wrappedKey, hint)
+
+fun com.example.opennotes.ffi.PasswordWrappedKey.toModel() = PasswordWrappedKey(kdf, iterations, salt, wrappedKey, hint)

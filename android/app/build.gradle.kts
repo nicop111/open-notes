@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -10,6 +12,8 @@ android {
     compileSdk {
         version = release(37)
     }
+    // For building the Rust core (see `cargoNdk` below).
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.example.opennotes"
@@ -19,6 +23,11 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // The ABIs the Rust core is built for (`cargoNdk`); drops the extra ones bundled by JNA.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -46,6 +55,8 @@ ksp {
 
 dependencies {
     implementation(project(":core"))
+    // JNA (used by the generated bindings of the Rust core), with its Android native libraries.
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -74,14 +85,78 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
+    testImplementation(libs.jna)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.room.testing)
 }
 
-// Shared conformance fixtures of all Open Notes components (spec/test-vectors).
+// The Rust core (../../core) compiled for the device ABIs with cargo-ndk and packaged as
+// jniLibs. Needs rustup targets aarch64-linux-android, armv7-linux-androideabi,
+// x86_64-linux-android and `cargo install cargo-ndk` (see android/CLAUDE.md).
+abstract class CargoNdkTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustSources: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val repoRoot: DirectoryProperty
+
+    @get:Internal
+    abstract val ndkDirectory: DirectoryProperty
+
+    @get:Input
+    abstract val cargoHome: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    @TaskAction
+    fun build() {
+        val cargoBin = "${cargoHome.get()}/bin"
+        exec.exec {
+            workingDir = repoRoot.get().asFile
+            environment("PATH", "$cargoBin:${System.getenv("PATH")}")
+            environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path)
+            commandLine(
+                "$cargoBin/cargo", "ndk",
+                "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64",
+                "-P", "35", "-o", outputDir.get().asFile.path,
+                "build", "--release", "-p", "opennotes-ffi",
+            )
+        }
+    }
+}
+
+val monorepoRoot = layout.projectDirectory.dir("../..")
+val cargoHomeDir = providers.environmentVariable("CARGO_HOME").orElse("${System.getProperty("user.home")}/.cargo")
+val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
+    group = "rust"
+    repoRoot.set(monorepoRoot)
+    rustSources.from(
+        monorepoRoot.dir("core/opennotes-core"), monorepoRoot.dir("core/opennotes-ffi"),
+        monorepoRoot.file("Cargo.toml"), monorepoRoot.file("Cargo.lock"),
+    )
+    ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
+    cargoHome.set(cargoHomeDir)
+    outputDir.set(layout.buildDirectory.dir("rustJniLibs"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::outputDir)
+    }
+}
+
+// Shared conformance fixtures of all Open Notes components (spec/test-vectors). JVM unit tests
+// load the Rust core built for this machine by `:core:buildRustHost`.
 val testVectors = layout.projectDirectory.dir("../../spec/test-vectors")
 tasks.withType<Test>().configureEach {
+    dependsOn(":core:buildRustHost")
+    systemProperty("jna.library.path", monorepoRoot.dir("target/debug").asFile.path)
     systemProperty("openNotes.testVectors", testVectors.asFile.absolutePath)
     inputs.dir(testVectors)
 }

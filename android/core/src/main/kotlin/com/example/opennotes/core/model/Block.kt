@@ -1,11 +1,6 @@
 package com.example.opennotes.core.model
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
-
 /** Paragraph level style of a [TextBlock]. Mirrors the paragraph styles of Apple Notes. */
-@Serializable(with = BlockStyleSerializer::class)
 enum class BlockStyle(val wireName: String) {
     Title("title"),
     Heading("heading"),
@@ -37,13 +32,10 @@ enum class BlockStyle(val wireName: String) {
  * One element of a note. Every block has a stable [id] so that a future sync engine can
  * merge concurrent edits on a per-block basis.
  */
-@Serializable(with = BlockSerializer::class)
 sealed interface Block {
     val id: String
 }
 
-@Serializable
-@SerialName("text")
 data class TextBlock(
     override val id: String = newId(),
     val style: BlockStyle = BlockStyle.Body,
@@ -60,14 +52,11 @@ data class TextBlock(
     }
 }
 
-@Serializable
 data class TableRow(
     val id: String = newId(),
     val cells: List<RichText>,
 )
 
-@Serializable
-@SerialName("table")
 data class TableBlock(
     override val id: String = newId(),
     val rows: List<TableRow>,
@@ -84,26 +73,22 @@ data class TableBlock(
 }
 
 /** An embedded file (image, scan, drawing …). The bytes live in the attachment store, keyed by [attachmentId]. */
-@Serializable
-@SerialName("attachment")
 data class AttachmentBlock(
     override val id: String = newId(),
     val attachmentId: String,
     val caption: String = "",
 ) : Block
 
-@Serializable
-@SerialName("divider")
 data class DividerBlock(
     override val id: String = newId(),
 ) : Block
 
 /**
  * A block type this client does not understand (written by a newer version or another platform).
- * The raw JSON is kept so the block survives being opened and saved again.
+ * The complete JSON object is kept so the block survives being opened and saved again.
  */
 data class UnknownBlock(
     override val id: String,
     val type: String,
-    val raw: JsonObject,
+    val rawJson: String,
 ) : Block

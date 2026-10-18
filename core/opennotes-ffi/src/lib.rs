@@ -15,29 +15,29 @@ use opennotes_core as core;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("invalid data: {message}")]
-    InvalidData { message: String },
+    #[error("invalid data: {details}")]
+    InvalidData { details: String },
     #[error("wrong password or corrupted data")]
     WrongKeyOrCorrupted,
     #[error("a password is required")]
     PasswordRequired,
-    #[error("unsupported: {message}")]
-    Unsupported { message: String },
-    #[error("i/o error: {message}")]
-    Io { message: String },
+    #[error("unsupported: {details}")]
+    Unsupported { details: String },
+    #[error("i/o error: {details}")]
+    Io { details: String },
     /// A callback implemented in Kotlin/Swift failed.
-    #[error("callback failed: {message}")]
-    Callback { message: String },
+    #[error("callback failed: {details}")]
+    Callback { details: String },
 }
 
 impl From<core::Error> for CoreError {
     fn from(e: core::Error) -> Self {
         match e {
-            core::Error::InvalidData(message) => CoreError::InvalidData { message },
+            core::Error::InvalidData(message) => CoreError::InvalidData { details: message },
             core::Error::WrongKeyOrCorrupted => CoreError::WrongKeyOrCorrupted,
             core::Error::PasswordRequired => CoreError::PasswordRequired,
-            core::Error::Unsupported(message) => CoreError::Unsupported { message },
-            core::Error::Io(message) => CoreError::Io { message },
+            core::Error::Unsupported(message) => CoreError::Unsupported { details: message },
+            core::Error::Io(message) => CoreError::Io { details: message },
         }
     }
 }
@@ -45,12 +45,12 @@ impl From<core::Error> for CoreError {
 impl From<CoreError> for core::Error {
     fn from(e: CoreError) -> Self {
         match e {
-            CoreError::InvalidData { message } => core::Error::InvalidData(message),
+            CoreError::InvalidData { details: message } => core::Error::InvalidData(message),
             CoreError::WrongKeyOrCorrupted => core::Error::WrongKeyOrCorrupted,
             CoreError::PasswordRequired => core::Error::PasswordRequired,
-            CoreError::Unsupported { message } => core::Error::Unsupported(message),
-            CoreError::Io { message } => core::Error::Io(message),
-            CoreError::Callback { message } => {
+            CoreError::Unsupported { details: message } => core::Error::Unsupported(message),
+            CoreError::Io { details: message } => core::Error::Io(message),
+            CoreError::Callback { details: message } => {
                 core::Error::Io(format!("callback failed: {message}"))
             }
         }
@@ -59,14 +59,14 @@ impl From<CoreError> for core::Error {
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for CoreError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        CoreError::Callback { message: e.reason }
+        CoreError::Callback { details: e.reason }
     }
 }
 
 impl From<serde_json::Error> for CoreError {
     fn from(e: serde_json::Error) -> Self {
         CoreError::InvalidData {
-            message: e.to_string(),
+            details: e.to_string(),
         }
     }
 }

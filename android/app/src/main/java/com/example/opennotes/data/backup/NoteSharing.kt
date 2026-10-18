@@ -2,22 +2,26 @@ package com.example.opennotes.data.backup
 
 import android.content.Context
 import android.net.Uri
-import com.example.opennotes.core.model.Attachment
 import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.BackupManifest
-import com.example.opennotes.core.model.Note
-import com.example.opennotes.core.model.NoteJson
+import com.example.opennotes.core.model.toFfi
+import com.example.opennotes.core.model.toModel
 import com.example.opennotes.data.db.AppDatabase
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.repo.NotesRepository
 import com.example.opennotes.data.repo.toModel
+import com.example.opennotes.ffi.AttachmentSink
+import com.example.opennotes.ffi.AttachmentSource
+import com.example.opennotes.ffi.BackupContents
+import com.example.opennotes.ffi.BackupUnlock
+import com.example.opennotes.ffi.CoreException
+import com.example.opennotes.ffi.exportBackupFile
+import com.example.opennotes.ffi.importBackupFile
+import com.example.opennotes.ffi.noteFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 class NotAnOpenNotesFileException(message: String) : Exception(message)
 
@@ -43,68 +47,57 @@ class NoteSharing(
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val name = note.title.replace(Regex("""[^\p{L}\p{N} _-]"""), "").trim().take(60).ifEmpty { "Note" }
         val file = File(dir, "$name.opennote")
-        ZipOutputStream(file.outputStream().buffered()).use { zip ->
-            fun put(path: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(path))
-                zip.write(bytes)
-                zip.closeEntry()
-            }
-            val manifest = BackupManifest(format = BackupManifest.NOTE_FORMAT, exportedAt = clock(), noteCount = 1)
-            put("manifest.json", NoteJson.encodeToString(BackupManifest.serializer(), manifest).toByteArray())
-            put("notes.json", NoteJson.encodeToString(ListSerializer(Note.serializer()), listOf(note)).toByteArray())
-            put(
-                "attachments.json",
-                NoteJson.encodeToString(
-                    ListSerializer(Attachment.serializer()),
-                    attachmentRecords.map { it.toModel().copy(encrypted = false) },
-                ).toByteArray(),
-            )
-            for (attachment in attachmentRecords) {
-                val bytes = notes.attachmentBytes(attachment.id) ?: continue
-                put("attachments/${attachment.id}", bytes)
-            }
+        val manifest = BackupManifest(format = BackupManifest.NOTE_FORMAT, exportedAt = clock(), noteCount = 1)
+        val contents = BackupContents(
+            manifest = manifest.toFfi(),
+            folders = emptyList(),
+            notes = listOf(note.toFfi()),
+            attachments = attachmentRecords.map { it.toModel().copy(encrypted = false).toFfi() },
+            smartFolders = emptyList(),
+        )
+        val source = object : AttachmentSource {
+            override fun read(attachmentId: String): ByteArray? = runBlocking { notes.attachmentBytes(attachmentId) }
         }
+        exportBackupFile(file.path, contents, source, null)
         file
     }
 
     /** Imports a shared note as a new note in the default folder and returns its id. */
     suspend fun importNote(source: Uri): String = withContext(Dispatchers.IO) {
-        var manifest: BackupManifest? = null
-        var noteList = emptyList<Note>()
-        var attachmentList = emptyList<Attachment>()
-        val blobs = mutableMapOf<String, ByteArray>()
-        val input = context.contentResolver.openInputStream(source) ?: error("Cannot read file")
+        val stagingDir = File(context.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
         try {
-            ZipInputStream(input.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    when {
-                        entry.name == "manifest.json" ->
-                            manifest = NoteJson.decodeFromString(BackupManifest.serializer(), zip.readBytes().decodeToString())
-                        entry.name == "notes.json" ->
-                            noteList = NoteJson.decodeFromString(ListSerializer(Note.serializer()), zip.readBytes().decodeToString())
-                        entry.name == "attachments.json" ->
-                            attachmentList = NoteJson.decodeFromString(ListSerializer(Attachment.serializer()), zip.readBytes().decodeToString())
-                        entry.name.startsWith("attachments/") -> blobs[entry.name.removePrefix("attachments/")] = zip.readBytes()
-                    }
+            val copy = File(stagingDir, "source")
+            val input = context.contentResolver.openInputStream(source) ?: error("Cannot read file")
+            input.use { inp -> copy.outputStream().use { inp.copyTo(it) } }
+            val blobs = mutableMapOf<String, ByteArray>()
+            val sink = object : AttachmentSink {
+                override fun write(attachmentId: String, data: ByteArray) {
+                    blobs[attachmentId] = data
                 }
             }
-        } catch (e: Exception) {
-            throw NotAnOpenNotesFileException("Not an Open Notes file")
-        }
-        val m = manifest ?: throw NotAnOpenNotesFileException("Not an Open Notes file")
-        if (m.format != BackupManifest.NOTE_FORMAT) throw NotAnOpenNotesFileException("Not a shared note (${m.format})")
-        if (m.version > BackupManifest.VERSION) throw NotAnOpenNotesFileException("Shared from a newer app version")
-        val note = noteList.firstOrNull() ?: throw NotAnOpenNotesFileException("The file contains no note")
+            val contents = try {
+                importBackupFile(copy.path, noteFormat(), BackupUnlock.None, stagingDir.path, sink)
+            } catch (e: CoreException) {
+                throw NotAnOpenNotesFileException(
+                    when (e) {
+                        is CoreException.Unsupported -> "Shared from a newer app version"
+                        else -> "Not an Open Notes file"
+                    },
+                )
+            }
+            val note = contents.notes.first().toModel()
 
-        val newNoteId = notes.createNote(folderId = null)
-        val idMap = mutableMapOf<String, String>()
-        for (attachment in attachmentList) {
-            val bytes = blobs[attachment.id] ?: continue
-            val saved = attachments.save(newNoteId, bytes, attachment.mimeType, attachment.width, attachment.height)
-            idMap[attachment.id] = saved.id
+            val newNoteId = notes.createNote(folderId = null)
+            val idMap = mutableMapOf<String, String>()
+            for (attachment in contents.attachments) {
+                val bytes = blobs[attachment.id] ?: continue
+                val saved = attachments.save(newNoteId, bytes, attachment.mimeType, attachment.width, attachment.height)
+                idMap[attachment.id] = saved.id
+            }
+            notes.saveDocument(newNoteId, note.document.mapAttachmentIds { idMap[it] ?: it })
+            newNoteId
+        } finally {
+            stagingDir.deleteRecursively()
         }
-        notes.saveDocument(newNoteId, note.document.mapAttachmentIds { idMap[it] ?: it })
-        newNoteId
     }
 }
