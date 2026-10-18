@@ -1,0 +1,7 @@
+# Build context of server/Dockerfile (the repository root): only the Cargo workspace is needed.
+target
+android
+.git
+**/node_modules
+**/.gradle
+**/build

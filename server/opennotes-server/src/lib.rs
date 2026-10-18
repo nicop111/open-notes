@@ -43,8 +43,12 @@ pub struct AppState {
 impl AppState {
     /// Opens the database and blob store. The returned sender shuts WebSockets down.
     pub fn open(config: Config) -> Result<(Arc<AppState>, watch::Sender<bool>), String> {
-        let storage = SqliteStorage::open(&config.database_path)
-            .map_err(|e| format!("cannot open {}: {e}", config.database_path.display()))?;
+        let storage = SqliteStorage::open(&config.database_path).map_err(|e| {
+            format!(
+                "cannot open {}: {e} (is the data directory writable by this user, e.g. uid 10001 in Docker?)",
+                config.database_path.display()
+            )
+        })?;
         let blobs = blobs::FileBlobStore::new(&config.blob_dir)
             .map_err(|e| format!("cannot open {}: {e}", config.blob_dir.display()))?;
         let secret = storage.server_secret().map_err(|e| e.to_string())?;

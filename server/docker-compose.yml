@@ -1,0 +1,35 @@
+# Open Notes sync server on one VPS: the server plus Caddy for HTTPS (spec/SYNC.md,
+# "Small setup: one VPS"). Setup: see server/README.md.
+#
+#   cp .env.example .env        # set OPENNOTES_DOMAIN
+#   mkdir -p data && sudo chown 10001:10001 data
+#   docker compose up -d
+#   docker compose logs opennotes   # shows the invite code for the first account
+
+services:
+  opennotes:
+    image: ghcr.io/nicop111/open-notes-server:1
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    environment:
+      OPENNOTES_PUBLIC_URL: https://${OPENNOTES_DOMAIN:?set OPENNOTES_DOMAIN in .env}
+      OPENNOTES_REGISTRATION: ${OPENNOTES_REGISTRATION:-invite}
+      OPENNOTES_LOG: ${OPENNOTES_LOG:-info}
+    volumes:
+      - ./data:/data            # SQLite database + encrypted blobs (back this up)
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from ${OPENNOTES_DOMAIN} --to opennotes:8080
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./caddy/data:/data      # certificates
+      - ./caddy/config:/config
+    depends_on:
+      - opennotes
+    restart: unless-stopped
