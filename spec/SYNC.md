@@ -219,6 +219,12 @@ Every client follows the same loop (the Rust implementation is `core/opennotes-s
 Records that were never synced and are deleted locally simply disappear; once synced, a deletion
 is a tombstone.
 
+**Server restored from an older backup**: a pull answering a `seq` lower than the client's means
+the server went back in time. The client then forgets all server revisions and bases (everything
+becomes dirty, seq 0) and syncs again; merges without a base keep both versions of paragraphs
+that changed after the backup, so nothing is lost. A push conflict whose `current.revision` is not
+higher than the client's base is handled the same way for that record.
+
 ## Conflict handling
 
 A merge takes three versions of a record: **base** (last synced), **local** and **remote** (the

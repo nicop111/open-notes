@@ -410,6 +410,76 @@ fn logged_out_devices_are_refused() {
     sync_once(&mut a.store).unwrap();
 }
 
+#[test]
+fn a_server_restored_from_a_backup_gets_everything_again() {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (data, backup) = (dir.path().join("data"), dir.path().join("backup"));
+    let server = TestServer::start(testing::config(&data));
+    let address = server.url.trim_start_matches("http://").to_owned();
+    let mut a = device();
+    account::register_with_params(
+        &mut a.store,
+        &server.url,
+        "ann",
+        "pw-1",
+        None,
+        "laptop",
+        &FAST_KDF,
+    )
+    .unwrap();
+    let first = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("First\noriginal"))
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    drop(server);
+    copy_dir(&data, &backup);
+
+    // Work continues after the backup …
+    let server = TestServer::start_at(testing::config(&data), &address);
+    set_text(&mut a.store, &first, 1, "edited after the backup");
+    let second = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Second"))
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    drop(server);
+
+    // … then the server is restored from the backup.
+    std::fs::remove_dir_all(&data).unwrap();
+    copy_dir(&backup, &data);
+    let server = TestServer::start_at(testing::config(&data), &address);
+    let report = sync_once(&mut a.store).unwrap();
+    assert!(
+        report.problems.iter().any(|p| p.contains("back in time")),
+        "{report:?}"
+    );
+    assert_eq!(a.store.dirty_count().unwrap(), 0);
+    // Nothing typed is lost; without a common base the old version is kept as a copy.
+    assert_eq!(
+        texts(&a.store, &first),
+        ["First", "edited after the backup", "original"]
+    );
+
+    // A new device gets everything from the restored server.
+    let mut b = device();
+    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert_eq!(texts(&b.store, &first), texts(&a.store, &first));
+    assert_eq!(texts(&b.store, &second), ["Second"]);
+}
+
 /// Against a separately running server (e.g. the Docker image):
 /// `OPENNOTES_TEST_SERVER=http://127.0.0.1:18080 OPENNOTES_TEST_INVITE=… cargo test -p opennotes-sync-client --test sync -- --ignored`
 #[test]

@@ -216,6 +216,17 @@ impl Store {
         })
     }
 
+    /// Forgets what the server is known to have (all records dirty, seq 0) but keeps the
+    /// account: used when the server went back in time (restored from a backup). The next pass
+    /// merges everything without a base, so no change is lost.
+    pub fn restart_sync(&mut self) -> Result<()> {
+        self.transaction(|s| {
+            s.reset_sync_state()?;
+            s.conn.execute("UPDATE sync_account SET last_seq = 0", [])?;
+            Ok(())
+        })
+    }
+
     fn reset_sync_state(&self) -> Result<()> {
         self.conn.execute_batch(
             "DELETE FROM sync_records; DELETE FROM sync_unreadable; \

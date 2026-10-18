@@ -143,6 +143,12 @@ pub mod testing {
 
     impl TestServer {
         pub fn start(config: Config) -> TestServer {
+            Self::start_at(config, "127.0.0.1:0")
+        }
+
+        /// On a given address, e.g. to restart a server on the same port.
+        pub fn start_at(config: Config, address: &str) -> TestServer {
+            let address = address.to_owned();
             let (url_tx, url_rx) = std::sync::mpsc::channel();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             let thread = std::thread::spawn(move || {
@@ -152,7 +158,9 @@ pub mod testing {
                     .build()
                     .unwrap();
                 runtime.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let listener = tokio::net::TcpListener::bind(address.as_str())
+                        .await
+                        .unwrap();
                     url_tx
                         .send(format!("http://{}", listener.local_addr().unwrap()))
                         .unwrap();

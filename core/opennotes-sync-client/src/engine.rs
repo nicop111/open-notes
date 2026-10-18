@@ -94,6 +94,11 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
                     current: Some(current),
                 } => {
                     report.conflicts += 1;
+                    if current.revision <= record.server_revision {
+                        // The server lost newer versions of this record: our base is not on
+                        // the server any more, merge without it.
+                        store.forget_server_revision(record.record_type, &record.id)?;
+                    }
                     apply_envelope(store, &key, &current, &mut report)?;
                 }
                 PushResult::Conflict { current: None } => {
@@ -138,6 +143,15 @@ fn pull_all(
 ) -> Result<i64> {
     loop {
         let page = client.pull(after)?;
+        if page.seq < after {
+            // The server knows less than we do: it was restored from an older backup.
+            report.problems.push(
+                "the server went back in time (restored backup?): merging everything again".into(),
+            );
+            store.restart_sync()?;
+            after = 0;
+            continue;
+        }
         for envelope in &page.envelopes {
             report.pulled += 1;
             apply_envelope(store, key, envelope, report)?;
