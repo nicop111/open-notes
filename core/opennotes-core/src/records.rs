@@ -60,13 +60,23 @@ impl Note {
     }
 
     pub fn is_newer_than(&self, other: &Note) -> bool {
-        is_newer(self.updated_at, self.revision, other.updated_at, other.revision)
+        is_newer(
+            self.updated_at,
+            self.revision,
+            other.updated_at,
+            other.revision,
+        )
     }
 }
 
 /// Last-writer-wins rule for imports (and, initially, sync): the newer `updatedAt` wins, then
 /// the higher `revision`.
-pub fn is_newer(updated_at: i64, revision: i64, other_updated_at: i64, other_revision: i64) -> bool {
+pub fn is_newer(
+    updated_at: i64,
+    revision: i64,
+    other_updated_at: i64,
+    other_revision: i64,
+) -> bool {
     updated_at > other_updated_at || (updated_at == other_updated_at && revision > other_revision)
 }
 

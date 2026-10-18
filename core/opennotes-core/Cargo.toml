@@ -19,12 +19,15 @@ thiserror = "2"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat"] }
 uuid = { version = "1", features = ["v4"] }
 aes-gcm = "0.10"
+aes = "0.8"
+ctr = "0.9"
+ghash = "0.5"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 zeroize = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 hex = "0.4"

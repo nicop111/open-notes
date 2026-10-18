@@ -37,10 +37,10 @@ pub fn hidden_by_collapse(blocks: &[Block]) -> Vec<bool> {
         .map(|block| {
             let text = block.as_text();
             let level = text.and_then(|t| t.style.heading_level());
-            if let (Some(l), Some(c)) = (level, collapsed_level) {
-                if l <= c {
-                    collapsed_level = None;
-                }
+            if let (Some(l), Some(c)) = (level, collapsed_level)
+                && l <= c
+            {
+                collapsed_level = None;
             }
             let hidden = collapsed_level.is_some();
             if !hidden && level.is_some() && text.is_some_and(|t| t.collapsed) {
@@ -73,8 +73,19 @@ fn alpha(n: u32) -> String {
 
 fn roman(n: u32) -> String {
     const TABLE: [(u32, &str); 13] = [
-        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"),
-        (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
     ];
     let mut x = n;
     let mut out = String::new();
@@ -125,7 +136,10 @@ mod tests {
     #[test]
     fn shortcuts() {
         assert_eq!(match_markdown_shortcut("- "), Some((2, BlockStyle::Dashed)));
-        assert_eq!(match_markdown_shortcut("[] buy"), Some((3, BlockStyle::Checklist)));
+        assert_eq!(
+            match_markdown_shortcut("[] buy"),
+            Some((3, BlockStyle::Checklist))
+        );
         assert_eq!(match_markdown_shortcut("-x"), None);
     }
 }

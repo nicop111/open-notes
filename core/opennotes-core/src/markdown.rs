@@ -9,21 +9,29 @@ use crate::text::{slice_utf16, trim_end, utf16_len};
 
 /// Converts a document to Markdown. `attachment_name` maps an attachment id to the file name
 /// used in the image link; when it returns `None` the id itself is used.
-pub fn export_markdown(document: &NoteDocument, attachment_name: impl Fn(&str) -> Option<String>) -> String {
+pub fn export_markdown(
+    document: &NoteDocument,
+    attachment_name: impl Fn(&str) -> Option<String>,
+) -> String {
     let numbers = list_numbers(&document.blocks);
     let mut out = String::new();
     let mut previous_was_list = false;
     for (index, block) in document.blocks.iter().enumerate() {
         let is_list = block.as_text().is_some_and(|t| t.style.is_list());
         if !out.is_empty() {
-            out.push_str(if is_list && previous_was_list { "\n" } else { "\n\n" });
+            out.push_str(if is_list && previous_was_list {
+                "\n"
+            } else {
+                "\n\n"
+            });
         }
         previous_was_list = is_list;
         match block {
             Block::Text(b) => out.push_str(&text_block(b, numbers[index])),
             Block::Table(b) => out.push_str(&table(b)),
             Block::Attachment(b) => {
-                let name = attachment_name(&b.attachment_id).unwrap_or_else(|| b.attachment_id.clone());
+                let name =
+                    attachment_name(&b.attachment_id).unwrap_or_else(|| b.attachment_id.clone());
                 out.push_str(&format!("![{}]({})", escape(&b.caption), name));
             }
             Block::Divider(_) => out.push_str("---"),
@@ -45,7 +53,10 @@ fn text_block(block: &TextBlock, number: Option<u32>) -> String {
         BlockStyle::Bullet => format!("{indent}* {text}"),
         BlockStyle::Dashed => format!("{indent}- {text}"),
         BlockStyle::Numbered => format!("{indent}{}. {text}", number.unwrap_or(1)),
-        BlockStyle::Checklist => format!("{indent}- [{}] {text}", if block.checked { "x" } else { " " }),
+        BlockStyle::Checklist => format!(
+            "{indent}- [{}] {text}",
+            if block.checked { "x" } else { " " }
+        ),
         BlockStyle::Quote => format!("{}{text}", "> ".repeat(block.indent.max(0) as usize + 1)),
     }
 }
@@ -56,8 +67,14 @@ fn table(block: &TableBlock) -> String {
         return String::new();
     }
     let row = |cells: &[RichText]| {
-        let rendered: Vec<String> =
-            (0..columns).map(|c| cells.get(c).map(|cell| inline(cell).replace('|', "\\|")).unwrap_or_default()).collect();
+        let rendered: Vec<String> = (0..columns)
+            .map(|c| {
+                cells
+                    .get(c)
+                    .map(|cell| inline(cell).replace('|', "\\|"))
+                    .unwrap_or_default()
+            })
+            .collect();
         format!("| {} |", rendered.join(" | "))
     };
     let separator = format!("|{}", " --- |".repeat(columns));
@@ -86,7 +103,13 @@ pub fn inline(text: &RichText) -> String {
         return escape(&rich.text);
     }
     let len = utf16_len(&rich.text) as i32;
-    let mut points: Vec<i32> = rich.spans.iter().flat_map(|s| [s.start, s.end]).chain([0, len]).map(|p| p.clamp(0, len)).collect();
+    let mut points: Vec<i32> = rich
+        .spans
+        .iter()
+        .flat_map(|s| [s.start, s.end])
+        .chain([0, len])
+        .map(|p| p.clamp(0, len))
+        .collect();
     points.sort_unstable();
     points.dedup();
     let mut out = String::new();
@@ -96,9 +119,17 @@ pub fn inline(text: &RichText) -> String {
         if segment.is_empty() {
             continue;
         }
-        let mut marks: Vec<_> = rich.spans.iter().filter(|s| s.start <= a && s.end >= b).collect();
+        let mut marks: Vec<_> = rich
+            .spans
+            .iter()
+            .filter(|s| s.start <= a && s.end >= b)
+            .collect();
         marks.sort_by_key(|s| s.mark);
-        let piece = if marks.iter().any(|s| s.mark == Mark::Code) { format!("`{segment}`") } else { escape(segment) };
+        let piece = if marks.iter().any(|s| s.mark == Mark::Code) {
+            format!("`{segment}`")
+        } else {
+            escape(segment)
+        };
         // Markdown emphasis cannot start or end with whitespace, so keep spaces outside.
         let core = piece.trim_start_matches(' ');
         let leading = &piece[..piece.len() - core.len()];

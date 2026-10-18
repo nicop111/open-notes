@@ -5,10 +5,24 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn vectors(dir: &str) -> Vec<(String, Value)> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/test-vectors").join(dir);
-    let mut files: Vec<_> = std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../spec/test-vectors")
+        .join(dir);
+    let mut files: Vec<_> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
     files.sort();
-    files.into_iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap())).collect()
+    files
+        .into_iter()
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap(),
+            )
+        })
+        .collect()
 }
 
 fn hex(v: &Value) -> Vec<u8> {
@@ -47,11 +61,19 @@ fn crypto_vectors() {
     for (_, file) in vectors("crypto") {
         for case in file["cases"].as_array().unwrap() {
             if let Some(blob) = case.get("blob") {
-                let (key, nonce, plain) = (hex(&case["key"]), hex(&case["nonce"]), hex(&case["plaintext"]));
-                assert_eq!(crypto::encrypt_with_nonce(&key, &nonce, &plain, &[]).unwrap(), hex(blob));
+                let (key, nonce, plain) = (
+                    hex(&case["key"]),
+                    hex(&case["nonce"]),
+                    hex(&case["plaintext"]),
+                );
+                assert_eq!(
+                    crypto::encrypt_with_nonce(&key, &nonce, &plain, &[]).unwrap(),
+                    hex(blob)
+                );
                 assert_eq!(crypto::decrypt(&key, &hex(blob), &[]).unwrap(), plain);
             } else {
-                let wrapped: crypto::PasswordWrappedKey = serde_json::from_value(case["key"].clone()).unwrap();
+                let wrapped: crypto::PasswordWrappedKey =
+                    serde_json::from_value(case["key"].clone()).unwrap();
                 let password = case["password"].as_str().unwrap();
                 let data_key = crypto::unwrap_key_with_password(&wrapped, password).unwrap();
                 assert_eq!(*data_key, hex(&case["dataKey"]), "{}", case["name"]);

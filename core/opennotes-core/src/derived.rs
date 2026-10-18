@@ -32,9 +32,13 @@ impl NoteDocument {
         for block in &self.blocks {
             match block {
                 Block::Text(b) => lines.extend(b.content.text.split('\n').map(str::to_owned)),
-                Block::Table(b) => lines.extend(
-                    b.rows.iter().map(|row| row.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")),
-                ),
+                Block::Table(b) => lines.extend(b.rows.iter().map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|c| c.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })),
                 Block::Attachment(b) => lines.push(b.caption.clone()),
                 Block::Divider(_) | Block::Unknown(_) => {}
             }
@@ -44,13 +48,24 @@ impl NoteDocument {
 
     /// The first non-blank line, trimmed.
     pub fn title(&self) -> String {
-        self.lines().iter().find(|l| !is_blank(l)).map(|l| trim(l).to_owned()).unwrap_or_default()
+        self.lines()
+            .iter()
+            .find(|l| !is_blank(l))
+            .map(|l| trim(l).to_owned())
+            .unwrap_or_default()
     }
 
     /// All non-blank lines after the title, trimmed and joined by spaces, at most `max_length`
     /// UTF-16 code units (never splitting a surrogate pair).
     pub fn preview_text(&self, max_length: usize) -> String {
-        let joined = self.lines().iter().filter(|l| !is_blank(l)).skip(1).map(|l| trim(l)).collect::<Vec<_>>().join(" ");
+        let joined = self
+            .lines()
+            .iter()
+            .filter(|l| !is_blank(l))
+            .skip(1)
+            .map(|l| trim(l))
+            .collect::<Vec<_>>()
+            .join(" ");
         take_utf16(&joined, max_length).to_owned()
     }
 
@@ -78,10 +93,10 @@ impl NoteDocument {
         let mut out: Vec<String> = Vec::new();
         for rich in self.blocks.iter().flat_map(Block::rich_texts) {
             for span in rich.spans.iter().filter(|s| s.mark == Mark::Mention) {
-                if let Some(name) = &span.value {
-                    if !out.contains(name) {
-                        out.push(name.clone());
-                    }
+                if let Some(name) = &span.value
+                    && !out.contains(name)
+                {
+                    out.push(name.clone());
                 }
             }
         }
@@ -93,10 +108,10 @@ impl NoteDocument {
         let mut out: Vec<String> = Vec::new();
         for rich in self.blocks.iter().flat_map(Block::rich_texts) {
             for span in rich.spans.iter().filter(|s| s.mark == Mark::Link) {
-                if let Some(id) = span.value.as_deref().and_then(note_id_from_link) {
-                    if !out.iter().any(|x| x == id) {
-                        out.push(id.to_owned());
-                    }
+                if let Some(id) = span.value.as_deref().and_then(note_id_from_link)
+                    && !out.iter().any(|x| x == id)
+                {
+                    out.push(id.to_owned());
                 }
             }
         }
@@ -105,12 +120,20 @@ impl NoteDocument {
 
     /// `(checked, total)` over checklist paragraphs.
     pub fn checklist_progress(&self) -> (u32, u32) {
-        let items = self.blocks.iter().filter_map(Block::as_text).filter(|b| b.style == crate::model::BlockStyle::Checklist);
-        items.fold((0, 0), |(done, total), b| (done + b.checked as u32, total + 1))
+        let items = self
+            .blocks
+            .iter()
+            .filter_map(Block::as_text)
+            .filter(|b| b.style == crate::model::BlockStyle::Checklist);
+        items.fold((0, 0), |(done, total), b| {
+            (done + b.checked as u32, total + 1)
+        })
     }
 
     pub fn has_attachments(&self) -> bool {
-        self.blocks.iter().any(|b| matches!(b, Block::Attachment(_)))
+        self.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Attachment(_)))
     }
 
     pub fn attachment_ids(&self) -> Vec<String> {
@@ -124,7 +147,8 @@ impl NoteDocument {
     }
 }
 
-static TAG_BODY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_\-/]{1,64}").unwrap());
+static TAG_BODY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_\-/]{1,64}").unwrap());
 
 /// Finds `#tags`: a `#` not preceded by an ASCII word character or another `#`, followed by
 /// 1–64 letters, digits, `_`, `-` or `/` (longer runs are cut at 64 characters).
@@ -134,18 +158,20 @@ pub fn extract_tags(text: &str) -> Vec<String> {
     let mut index = 0;
     while index < text.len() {
         let c = text[index..].chars().next().unwrap();
-        let preceded_ok = !matches!(previous, Some(p) if p == '#' || p == '_' || p.is_ascii_alphanumeric());
-        if c == '#' && preceded_ok {
-            if let Some(m) = TAG_BODY.find(&text[index + 1..]) {
-                let tag = m.as_str().to_lowercase();
-                if !out.contains(&tag) {
-                    out.push(tag);
-                }
-                let end = index + 1 + m.end();
-                previous = text[..end].chars().next_back();
-                index = end;
-                continue;
+        let preceded_ok =
+            !matches!(previous, Some(p) if p == '#' || p == '_' || p.is_ascii_alphanumeric());
+        if c == '#'
+            && preceded_ok
+            && let Some(m) = TAG_BODY.find(&text[index + 1..])
+        {
+            let tag = m.as_str().to_lowercase();
+            if !out.contains(&tag) {
+                out.push(tag);
             }
+            let end = index + 1 + m.end();
+            previous = text[..end].chars().next_back();
+            index = end;
+            continue;
         }
         previous = Some(c);
         index += c.len_utf8();
@@ -159,7 +185,10 @@ mod tests {
 
     #[test]
     fn tags() {
-        assert_eq!(extract_tags("#Work and #home, x#no ##no #a#b #ü-1/2"), vec!["work", "home", "a", "ü-1/2"]);
+        assert_eq!(
+            extract_tags("#Work and #home, x#no ##no #a#b #ü-1/2"),
+            vec!["work", "home", "a", "ü-1/2"]
+        );
         let long = format!("#{}", "a".repeat(70));
         assert_eq!(extract_tags(&long), vec!["a".repeat(64)]);
     }

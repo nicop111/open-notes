@@ -33,9 +33,14 @@ impl DateFilter {
     }
 
     pub fn from_wire_name(name: &str) -> Option<Self> {
-        [DateFilter::Today, DateFilter::Last7Days, DateFilter::Last30Days, DateFilter::LastYear]
-            .into_iter()
-            .find(|d| d.wire_name() == name)
+        [
+            DateFilter::Today,
+            DateFilter::Last7Days,
+            DateFilter::Last30Days,
+            DateFilter::LastYear,
+        ]
+        .into_iter()
+        .find(|d| d.wire_name() == name)
     }
 }
 
@@ -57,7 +62,11 @@ impl Serialize for TagMatch {
 
 impl<'de> Deserialize<'de> for TagMatch {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(if String::deserialize(d)? == "all" { TagMatch::All } else { TagMatch::Any })
+        Ok(if String::deserialize(d)? == "all" {
+            TagMatch::All
+        } else {
+            TagMatch::Any
+        })
     }
 }
 
@@ -69,7 +78,9 @@ fn serialize_date<S: Serializer>(value: &Option<DateFilter>, s: S) -> Result<S::
 }
 
 fn deserialize_date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateFilter>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.as_deref().and_then(DateFilter::from_wire_name))
+    Ok(Option::<String>::deserialize(d)?
+        .as_deref()
+        .and_then(DateFilter::from_wire_name))
 }
 
 /// Criteria of a smart folder. Every criterion that is set must match; an empty filter
@@ -81,9 +92,19 @@ pub struct SmartFilter {
     pub tags: Vec<String>,
     #[serde(default)]
     pub tag_match: TagMatch,
-    #[serde(default, serialize_with = "serialize_date", deserialize_with = "deserialize_date", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        serialize_with = "serialize_date",
+        deserialize_with = "deserialize_date",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edited: Option<DateFilter>,
-    #[serde(default, serialize_with = "serialize_date", deserialize_with = "deserialize_date", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        serialize_with = "serialize_date",
+        deserialize_with = "deserialize_date",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub created: Option<DateFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_checklist: Option<bool>,
@@ -125,10 +146,16 @@ impl SmartFilter {
                 return false;
             }
         }
-        if self.edited.is_some_and(|d| note.updated_at < now - d.days() * DAY_MS) {
+        if self
+            .edited
+            .is_some_and(|d| note.updated_at < now - d.days() * DAY_MS)
+        {
             return false;
         }
-        if self.created.is_some_and(|d| note.created_at < now - d.days() * DAY_MS) {
+        if self
+            .created
+            .is_some_and(|d| note.created_at < now - d.days() * DAY_MS)
+        {
             return false;
         }
         let differs = |wanted: Option<bool>, actual: bool| wanted.is_some_and(|w| w != actual);

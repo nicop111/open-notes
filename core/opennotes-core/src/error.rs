@@ -8,6 +8,9 @@ pub enum Error {
     /// Decryption failed: wrong password or key, or the data was modified.
     #[error("wrong password or corrupted data")]
     WrongKeyOrCorrupted,
+    /// The data is encrypted and a password (or key) is needed to open it.
+    #[error("a password is required")]
+    PasswordRequired,
     /// Valid data this version cannot handle (newer format, unknown algorithm …).
     #[error("unsupported: {0}")]
     Unsupported(String),
