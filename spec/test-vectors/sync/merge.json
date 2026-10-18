@@ -1,0 +1,1776 @@
+{
+  "description": "Three-way merge (spec/SYNC.md, \"Conflict handling\"). documents: merge base (null = none), local and remote note documents by block id; the result must equal expected (as JSON values, block order matters). records: merge FORMAT.md record JSON of the given type field by field. Expected values come from the reference implementation (UPDATE_VECTORS=1 cargo test -p opennotes-sync --test vectors) and were reviewed against the spec.",
+  "documents": [
+    {
+      "name": "edits in different blocks merge cleanly",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title edited",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": true,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title edited",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": true,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "same block changed on both sides: local wins, remote copy below",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "Plan",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "Monday",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "Plan",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "Monday 9:00",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "Plan",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "Monday 10:00",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "Plan",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "Monday 9:00",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "47c62705-9f76-8f49-a31f-0264746fc379",
+            "style": "body",
+            "content": {
+              "text": "Monday 10:00",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "deleted on one side, edited on the other: the edit survives",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "two",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "two!",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "two!",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "deleted on both sides / deleted on one side",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "two",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "one",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "three",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "blocks added on both sides follow their predecessors",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "x",
+            "style": "body",
+            "content": {
+              "text": "start",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "l",
+            "style": "body",
+            "content": {
+              "text": "after 1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "r1",
+            "style": "body",
+            "content": {
+              "text": "end 1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "r2",
+            "style": "body",
+            "content": {
+              "text": "end 2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "x",
+            "style": "body",
+            "content": {
+              "text": "start",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "l",
+            "style": "body",
+            "content": {
+              "text": "after 1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "r1",
+            "style": "body",
+            "content": {
+              "text": "end 1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "r2",
+            "style": "body",
+            "content": {
+              "text": "end 2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "local moved blocks, remote edited: local order",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2 edited",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2 edited",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "both moved blocks: remote order",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "2",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "1",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "3",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "no base (same note created on two devices)",
+      "base": null,
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "same",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "mine",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "same",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "theirs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "only remote",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "body",
+            "content": {
+              "text": "same",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "body",
+            "content": {
+              "text": "mine",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "48520be8-9a7e-8d37-bac0-66670aef2d87",
+            "style": "body",
+            "content": {
+              "text": "theirs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "only remote",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "tables and unknown blocks are whole units; unknown blocks survive",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "table",
+            "id": "t",
+            "rows": [
+              {
+                "id": "r1",
+                "cells": [
+                  {
+                    "text": "a",
+                    "spans": []
+                  }
+                ]
+              }
+            ],
+            "headerRow": false
+          },
+          {
+            "type": "poll",
+            "id": "p",
+            "question": "Lunch?",
+            "future": {
+              "x": 1
+            }
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "table",
+            "id": "t",
+            "rows": [
+              {
+                "id": "r1",
+                "cells": [
+                  {
+                    "text": "a local",
+                    "spans": []
+                  }
+                ]
+              }
+            ],
+            "headerRow": false
+          },
+          {
+            "type": "poll",
+            "id": "p",
+            "question": "Lunch?",
+            "future": {
+              "x": 1
+            }
+          }
+        ]
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "table",
+            "id": "t",
+            "rows": [
+              {
+                "id": "r1",
+                "cells": [
+                  {
+                    "text": "a remote",
+                    "spans": []
+                  }
+                ]
+              }
+            ],
+            "headerRow": false
+          },
+          {
+            "type": "poll",
+            "id": "p",
+            "question": "Dinner?",
+            "future": {
+              "x": 2
+            }
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "table",
+            "id": "t",
+            "rows": [
+              {
+                "id": "r1",
+                "cells": [
+                  {
+                    "text": "a local",
+                    "spans": []
+                  }
+                ]
+              }
+            ],
+            "headerRow": false
+          },
+          {
+            "type": "table",
+            "id": "1cc45774-8e57-8add-9c20-93cb394ef312",
+            "rows": [
+              {
+                "id": "r1",
+                "cells": [
+                  {
+                    "text": "a remote",
+                    "spans": []
+                  }
+                ]
+              }
+            ],
+            "headerRow": false
+          },
+          {
+            "type": "poll",
+            "id": "p",
+            "question": "Dinner?",
+            "future": {
+              "x": 2
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "records": [
+    {
+      "name": "folder: per-field merge, later updatedAt, earlier createdAt",
+      "type": "folder",
+      "base": {
+        "id": "f",
+        "name": "Work",
+        "sortOrder": 1,
+        "createdAt": 100,
+        "updatedAt": 200,
+        "revision": 2
+      },
+      "local": {
+        "id": "f",
+        "name": "Work",
+        "parentId": "p",
+        "sortOrder": 1,
+        "createdAt": 100,
+        "updatedAt": 300,
+        "revision": 5
+      },
+      "remote": {
+        "id": "f",
+        "name": "Job",
+        "sortOrder": 1,
+        "createdAt": 100,
+        "updatedAt": 250,
+        "revision": 9
+      },
+      "expected": {
+        "id": "f",
+        "name": "Job",
+        "parentId": "p",
+        "sortOrder": 1,
+        "createdAt": 100,
+        "updatedAt": 300,
+        "revision": 5
+      }
+    },
+    {
+      "name": "smart folder: same field on both sides, local wins",
+      "type": "smartFolder",
+      "base": {
+        "id": "s",
+        "name": "Weekend",
+        "filter": {
+          "tags": [
+            "weekend"
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 1,
+        "revision": 1
+      },
+      "local": {
+        "id": "s",
+        "name": "Weekend!",
+        "filter": {
+          "tags": [
+            "weekend"
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 3,
+        "revision": 2
+      },
+      "remote": {
+        "id": "s",
+        "name": "Saturday",
+        "filter": {
+          "tags": [
+            "sat"
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 1
+      },
+      "expected": {
+        "id": "s",
+        "name": "Weekend!",
+        "filter": {
+          "tags": [
+            "sat"
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 3,
+        "revision": 2
+      }
+    },
+    {
+      "name": "note: document merged by block, fields by field",
+      "type": "note",
+      "base": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b",
+              "style": "body",
+              "content": {
+                "text": "y",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": false,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "revision": 1
+      },
+      "local": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x local",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b",
+              "style": "body",
+              "content": {
+                "text": "y",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": true,
+        "createdAt": 1,
+        "updatedAt": 5,
+        "revision": 4
+      },
+      "remote": {
+        "id": "n",
+        "folderId": "f",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b",
+              "style": "body",
+              "content": {
+                "text": "y remote",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": false,
+        "createdAt": 1,
+        "updatedAt": 3,
+        "revision": 2
+      },
+      "expected": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x local",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b",
+              "style": "body",
+              "content": {
+                "text": "y remote",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": true,
+        "createdAt": 1,
+        "updatedAt": 5,
+        "revision": 4,
+        "folderId": "f"
+      }
+    },
+    {
+      "name": "note: remote tombstone loses against local edits",
+      "type": "note",
+      "base": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 1,
+        "revision": 1
+      },
+      "local": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x typed",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 4,
+        "revision": 3
+      },
+      "remote": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": []
+        },
+        "createdAt": 1,
+        "updatedAt": 2,
+        "deletedAt": 2,
+        "revision": 1
+      },
+      "expected": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x typed",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "createdAt": 1,
+        "updatedAt": 4,
+        "revision": 3
+      }
+    },
+    {
+      "name": "note: local tombstone wins against remote field changes",
+      "type": "note",
+      "base": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": false,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "revision": 1
+      },
+      "local": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": []
+        },
+        "createdAt": 1,
+        "updatedAt": 4,
+        "deletedAt": 4,
+        "revision": 3
+      },
+      "remote": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "a",
+              "style": "body",
+              "content": {
+                "text": "x",
+                "spans": []
+              },
+              "indent": 0,
+              "checked": false,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": true,
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 1
+      },
+      "expected": {
+        "id": "n",
+        "document": {
+          "version": 1,
+          "blocks": []
+        },
+        "createdAt": 1,
+        "updatedAt": 4,
+        "deletedAt": 4,
+        "revision": 3
+      }
+    }
+  ]
+}
