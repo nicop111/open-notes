@@ -12,7 +12,7 @@ import com.example.opennotes.core.export.MarkdownExporter
 import com.example.opennotes.core.model.NoteCodec
 import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.data.db.NoteEntity
-import com.example.opennotes.data.repo.NoteLockedException
+import com.example.opennotes.data.repo.LegacyLockedNoteException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
@@ -39,24 +39,15 @@ class NoteEditorViewModel(
 
     val attachments = object : AttachmentResolver {
         override suspend fun metadata(id: String): AttachmentEntity? = attachmentStore.get(id)
-        override suspend fun imageModel(id: String): Any? {
-            val meta = attachmentStore.get(id) ?: return attachmentStore.file(id)
-            if (!meta.encrypted) return attachmentStore.file(id)
-            return runCatching { repo.attachmentBytes(id) }.getOrNull()
-        }
-
+        override suspend fun imageModel(id: String): Any? = attachmentStore.imageModel(id)
         override suspend fun shareableFile(id: String): File? {
             val meta = attachmentStore.get(id) ?: return null
-            if (!meta.encrypted) return attachmentStore.file(id)
-            val bytes = runCatching { repo.attachmentBytes(id) }.getOrNull() ?: return null
-            return attachmentStore.exportCopy(id, bytes, meta.fileName)
+            return attachmentStore.exportCopy(id, meta.fileName)
         }
     }
 
-    private val lock = app.container.lock
-
-    /** The note is locked and the session is not unlocked: show the lock screen instead of the editor. */
-    var needsUnlock by mutableStateOf(false)
+    /** The note is still locked by an older app version and must be converted in Settings first. */
+    var legacyLocked by mutableStateOf(false)
         private set
 
     private var sortChecked = false
@@ -67,62 +58,20 @@ class NoteEditorViewModel(
             note = entity
             launch { app.container.settings.settings.collect { sortChecked = it.sortCheckedItems } }
             launch { repo.observeNote(noteId).collect { if (it != null) note = it } }
-            // (Re)load whenever the lock session changes.
-            launch {
-                lock.isUnlocked.collect { unlocked ->
-                    val current = repo.getNote(noteId) ?: return@collect
-                    if (current.locked == null) {
-                        if (editor == null) load()
-                    } else if (unlocked) {
-                        if (editor == null) load()
-                    } else {
-                        editor = null
-                        needsUnlock = true
-                    }
-                }
-            }
+            load()
         }
     }
 
     private suspend fun load() {
         val document = try {
             repo.getDocument(noteId) ?: return
-        } catch (_: NoteLockedException) {
-            needsUnlock = true
+        } catch (_: LegacyLockedNoteException) {
+            legacyLocked = true
             return
         }
-        needsUnlock = false
         val state = EditorState(document, sortCheckedItems = { sortChecked })
         editor = state
         observe(state)
-    }
-
-    suspend fun unlock(password: String): Boolean = lock.unlock(password)
-
-    val hasPassword = lock.hasPassword
-    val passwordHint = lock.hint
-    val sessionUnlocked = lock.isUnlocked
-
-    /** Locks this note (the session must be unlocked). */
-    fun lockNote() = viewModelScope.launch {
-        save()
-        repo.lockNote(noteId)
-    }
-
-    fun removeLock() = viewModelScope.launch {
-        save()
-        repo.removeLock(noteId)
-    }
-
-    suspend fun setPasswordAndLock(password: String, hint: String?) {
-        lock.setPassword(password, hint)
-        lockNote()
-    }
-
-    /** Saves and locks all locked notes again. */
-    fun lockNow() = viewModelScope.launch {
-        save()
-        lock.lockNow()
     }
 
     @OptIn(FlowPreview::class)
@@ -140,8 +89,7 @@ class NoteEditorViewModel(
         val state = editor ?: return
         try {
             repo.saveDocument(noteId, state.toDocument())
-        } catch (_: NoteLockedException) {
-            // The session was locked meanwhile; the last autosave already persisted the content.
+        } catch (_: LegacyLockedNoteException) {
         }
     }
 
@@ -171,15 +119,13 @@ class NoteEditorViewModel(
     fun addAttachment(uri: Uri) = viewModelScope.launch {
         val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
         editor?.insertAttachment(attachment.id)
-        repo.onAttachmentAdded(noteId)
     }
 
     /** A photo taken with the camera from the editor. */
     fun addCapturedPhoto(uri: Uri) = viewModelScope.launch {
         val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
         editor?.insertAttachment(attachment.id)
-        copyToGalleryIfEnabled(attachmentStore.file(attachment.id).readBytes(), attachment.mimeType)
-        repo.onAttachmentAdded(noteId)
+        attachmentStore.readBytes(attachment.id)?.let { copyToGalleryIfEnabled(it, attachment.mimeType) }
     }
 
     /** Pages from the document scanner, one JPEG each. */
@@ -191,10 +137,9 @@ class NoteEditorViewModel(
             editor?.insertAttachment(attachment.id)
             copyToGalleryIfEnabled(bytes, "image/jpeg")
         }
-        repo.onAttachmentAdded(noteId)
     }
 
-    /** Honors the "save new photos to gallery" setting (for locked notes too). */
+    /** Honors the "save new photos to gallery" setting. */
     private suspend fun copyToGalleryIfEnabled(bytes: ByteArray, mimeType: String) {
         if (!app.container.settings.settings.first().saveCapturesToGallery) return
         saveToGallery(bytes, mimeType)
@@ -205,7 +150,7 @@ class NoteEditorViewModel(
         return GallerySaver.saveImage(app, bytes, mimeType, "OpenNotes_${System.currentTimeMillis()}.$extension")
     }
 
-    /** Saves an image attachment to the phone's gallery (decrypted if the note is locked). */
+    /** Saves an image attachment (decrypted) to the phone's gallery. */
     suspend fun saveAttachmentToGallery(id: String): Boolean {
         val meta = attachmentStore.get(id) ?: return false
         val bytes = runCatching { repo.attachmentBytes(id) }.getOrNull() ?: return false
@@ -215,7 +160,6 @@ class NoteEditorViewModel(
     fun addDrawing(png: ByteArray, width: Int, height: Int) = viewModelScope.launch {
         val attachment = attachmentStore.save(noteId, png, "image/png", width, height)
         editor?.insertAttachment(attachment.id)
-        repo.onAttachmentAdded(noteId)
     }
 
     /** Final save when leaving the editor; empty notes are discarded like in Apple Notes. */

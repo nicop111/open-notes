@@ -5,6 +5,7 @@ import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [
@@ -27,7 +28,21 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun smartFolderDao(): SmartFolderDao
 
     companion object {
-        fun create(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "open-notes.db").build()
+        const val NAME = "open-notes.db"
+
+        /**
+         * Opens the database through SQLCipher. With [key] it is encrypted with that raw 256 bit
+         * key; without, SQLCipher behaves like plain SQLite.
+         */
+        fun create(context: Context, key: ByteArray?): AppDatabase {
+            System.loadLibrary("sqlcipher")
+            return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
+                .openHelperFactory(SupportOpenHelperFactory(sqlcipherKey(key)))
+                .build()
+        }
+
+        /** SQLCipher raw key syntax (skips SQLCipher's own key derivation), or empty for no encryption. */
+        fun sqlcipherKey(key: ByteArray?): ByteArray =
+            if (key == null) ByteArray(0) else "x'${key.joinToString("") { "%02x".format(it) }}'".toByteArray()
     }
 }

@@ -15,6 +15,9 @@ import javax.crypto.spec.SecretKeySpec
 class WrongPasswordException : Exception("Wrong password")
 
 /**
+ * Legacy: the per-note lock of older versions, kept only to convert such notes
+ * ([com.example.opennotes.data.repo.NotesRepository.convertLegacyLockedNotes]).
+ *
  * Password based encryption of note documents (see [LockedContent]).
  * Uses only standard JCA algorithms so the scheme is reproducible on any platform
  * (WebCrypto, CryptoKit + CommonCrypto, …).

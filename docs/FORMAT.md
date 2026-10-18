@@ -136,35 +136,14 @@ These are the units of storage, backup and (later) sync.
 
 - `trashedAt` set → the note is in *Recently Deleted* (recoverable; purged after 30 days).
 - `deletedAt` set → tombstone; `document` is empty.
-- `locked` set → locked note; `document` is empty and the content is in `locked` (see below).
+- `locked` – legacy only, see below.
 
-### Locked notes
+### Legacy: locked notes
 
-```json
-"locked": {
-  "version": 1,
-  "kdf": "pbkdf2-sha256", "iterations": 210000, "salt": "<base64, 16 bytes>",
-  "cipher": "aes-256-gcm", "nonce": "<base64, 12 bytes>",
-  "ciphertext": "<base64, ciphertext || 16 byte GCM tag>",
-  "title": "Trip"
-}
-```
-
-1. `key = PBKDF2-HMAC-SHA256(password UTF-8, salt, iterations, 32 bytes)`
-2. `plaintext = UTF-8 JSON of the NoteDocument`
-3. `ciphertext = AES-256-GCM(key, nonce, plaintext)` without additional authenticated data;
-   the 128-bit tag is appended (Java/WebCrypto convention).
-
-A note keeps its salt while locked; every save uses a fresh random nonce. All locked notes use one
-"notes password" (like Apple Notes), but each note carries its own parameters, so a client only
-needs the password to open any locked note. `title` is stored in clear so locked notes can be
-listed; nothing else (preview, tags, search text, attachment thumbnails) is derived from locked
-content.
-
-Attachments of a locked note are encrypted too (`"encrypted": true` on the attachment record):
-the blob is `nonce (12 bytes) || AES-256-GCM ciphertext || tag (16 bytes)`, using the key derived
-from the password and the **note's** `salt`/`iterations`. `sha256`/`byteSize` describe the
-plaintext.
+Version 0.1 could lock single notes (`"locked": {…}` with an empty `document`, AES-256-GCM with a
+PBKDF2-SHA256 key from a per-note salt). This was replaced by encrypting all data (see
+[Encryption at rest](#encryption-at-rest)). Clients must still read the field so such notes can be
+converted with their old password; new data never contains it.
 
 ### Attachment
 
@@ -207,3 +186,36 @@ in `notes.json`, and only the attachments that note references. MIME type
 `application/vnd.opennotes.note+zip`. The content is always plaintext (a locked note is decrypted
 when the user shares it). Importing creates a new note with new note and attachment ids in the
 default folder; it never overwrites existing notes.
+
+## Encryption at rest
+
+All local data is always encrypted:
+
+- **Data key**: a random 256 bit key per installation (later: per account).
+- **Database**: SQLCipher 4 with the data key as raw key (`PRAGMA key = "x'<hex>'"`). This covers
+  notes, folders, tags and the full text index.
+- **Attachment files**: `nonce (12 bytes) || AES-256-GCM(dataKey, bytes) || tag (16 bytes)`.
+- **Key file** `files/encryption.json`:
+
+```json
+{ "version": 1,
+  "device":   { "nonce": "…", "wrappedKey": "…" },
+  "password": { "kdf": "pbkdf2-sha256", "iterations": 210000, "salt": "…", "wrappedKey": "…", "hint": null } }
+```
+
+`device` is the data key encrypted (AES-GCM) with a non-exportable Android Keystore key, so the app
+opens without a password. `password` (optional until the user sets it) is
+`nonce || AES-256-GCM(PBKDF2-SHA256(password, salt, iterations, 32 bytes), dataKey) || tag`, all
+Base64. It is the only copy usable on other devices; without the password the data cannot be
+recovered elsewhere. Changing the password only rewrites this field.
+
+## Encrypted backup (`.onbackup`)
+
+```
+OPENNOTES-ENCRYPTED-BACKUP\n
+{"format":"open-notes-encrypted-backup","version":1,"key":<password object as above>}\n
+<12 byte nonce><AES-256-GCM(dataKey, plain backup zip) with 16 byte tag appended>
+```
+
+To open: derive the password key, decrypt `key.wrappedKey` to get the data key, decrypt the body to
+get the regular backup zip described above.

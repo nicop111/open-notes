@@ -32,8 +32,6 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation
 - **Tags**: write `#tag` anywhere in a note and browse notes by tag
-- **Locked notes**: encrypt individual notes with a notes password (AES-256-GCM, PBKDF2); they
-  re-lock after 5 minutes in the background or on demand
 - **Smart folders** (saved filters by tags, dates, checklists, attachments, pinned, folders)
 - **@mentions** of contacts (type `@`), **links between notes** (type `>>`) and **collapsible sections** under headings
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
@@ -42,7 +40,11 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - Share notes as plain text, Markdown, or as an **Open Notes file** (`.opennote`) that another
   Open Notes user can open to get a full copy with formatting, tables and attachments; share text/images *into* the app to create notes;
   "New note" launcher shortcut
-- Export/import of all data as a `.zip` backup (documented JSON format)
+- **Everything is encrypted on the device**: database (SQLCipher) and attachments, with the key held
+  by the phone's secure hardware, so the app opens without a password. An optional encryption
+  password protects the key for backups, other devices and (later) sync
+- Export/import of all data, either as a password-encrypted `.onbackup` file or a plain `.zip`
+  (documented formats)
 - Light/dark/system theme, dynamic color
 - Two-pane layout (list + note side by side) on tablets and unfolded foldables
 

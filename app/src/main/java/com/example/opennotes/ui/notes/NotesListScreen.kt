@@ -82,6 +82,7 @@ import com.example.opennotes.data.repo.NoteFilter
 import com.example.opennotes.data.repo.NotesRepository
 import com.example.opennotes.data.settings.NoteSort
 import com.example.opennotes.data.settings.NotesLayout
+import com.example.opennotes.ui.common.AttachmentImage
 import com.example.opennotes.ui.common.ConfirmDialog
 import com.example.opennotes.core.model.folderPath
 import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
@@ -408,10 +409,8 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
                     }
                 }
                 note.firstAttachmentId?.let { id ->
-                    AsyncImage(
-                        model = app.container.attachments.file(id),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    AttachmentImage(
+                        attachmentId = id,
                         modifier = Modifier
                             .padding(start = 12.dp)
                             .size(48.dp)
@@ -498,11 +497,7 @@ private fun NotesGallery(sections: List<NoteSection>, actions: NoteActions, cont
                         ) {
                             val attachment = note.firstAttachmentId
                             if (attachment != null) {
-                                AsyncImage(
-                                    model = app.container.attachments.file(attachment),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                )
+                                AttachmentImage(attachmentId = attachment)
                             } else {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(note.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)

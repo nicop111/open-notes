@@ -63,5 +63,6 @@ Suggested next steps:
 
 - Move `:core` to Kotlin Multiplatform (`commonMain`) so iOS/desktop/web share model + codec.
 - Add a `SyncEngine` behind `NotesRepository` that exchanges encrypted records.
-- Encrypt the local database (SQLCipher) and attachments at rest, and add note locking on top
-  of the same crypto.
+- Local data is already encrypted at rest (SQLCipher + AES-GCM attachments, see
+  [FORMAT.md](FORMAT.md#encryption-at-rest)); the password-protected copy of the data key is
+  what other devices will use to join sync.

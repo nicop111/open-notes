@@ -1,6 +1,12 @@
 package com.example.opennotes.ui.common
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,8 +38,11 @@ import kotlinx.coroutines.launch
 /** Asks for the notes password; [onSubmit] returns whether it was correct. */
 @Composable
 fun PasswordDialog(
-    title: String = "Enter notes password",
+    title: String = "Enter password",
     hint: String?,
+    label: String = "Password",
+    /** false when there is nothing to go back to (the dialog has no Cancel button then). */
+    dismissible: Boolean = true,
     onDismiss: () -> Unit,
     onSubmit: suspend (String) -> Boolean,
 ) {
@@ -62,7 +71,7 @@ fun PasswordDialog(
                     value = password,
                     onValueChange = { password = it; error = false },
                     singleLine = true,
-                    label = { Text("Password") },
+                    label = { Text(label) },
                     isError = error,
                     supportingText = {
                         when {
@@ -80,14 +89,16 @@ fun PasswordDialog(
             }
         },
         confirmButton = { TextButton(onClick = { submit() }, enabled = !busy && password.isNotEmpty()) { Text("OK") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { if (dismissible) TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
-/** Creates (or changes) the notes password. */
+/** Creates (or changes) a password; optionally the user has to acknowledge [requireAcknowledgement]. */
 @Composable
 fun SetPasswordDialog(
-    title: String = "Set notes password",
+    title: String = "Set password",
+    message: String? = null,
+    requireAcknowledgement: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (password: String, hint: String?) -> Unit,
 ) {
@@ -95,23 +106,21 @@ fun SetPasswordDialog(
     var verify by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf("") }
     val mismatch = verify.isNotEmpty() && verify != password
-    val valid = password.length >= 4 && password == verify
+    var acknowledged by remember { mutableStateOf(requireAcknowledgement == null) }
+    val valid = password.length >= 8 && password == verify && acknowledged
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.Lock, null) },
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Locked notes are encrypted with this password. If you forget it, locked notes can’t be recovered.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (message != null) Text(message, style = MaterialTheme.typography.bodyMedium)
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
                     label = { Text("Password") },
-                    supportingText = { if (password.isNotEmpty() && password.length < 4) Text("At least 4 characters") },
+                    supportingText = { if (password.isNotEmpty() && password.length < 8) Text("At least 8 characters") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
@@ -134,9 +143,18 @@ fun SetPasswordDialog(
                     label = { Text("Hint (optional)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (requireAcknowledgement != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { acknowledged = !acknowledged },
+                    ) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text(requireAcknowledgement, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(password, hint.ifBlank { null }) }, enabled = valid) { Text("Set password") } },
+        confirmButton = { TextButton(onClick = { onConfirm(password, hint.ifBlank { null }) }, enabled = valid) { Text("Save password") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

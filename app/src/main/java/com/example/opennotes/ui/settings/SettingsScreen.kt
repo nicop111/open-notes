@@ -1,6 +1,15 @@
 package com.example.opennotes.ui.settings
 
 import android.widget.Toast
+import android.net.Uri
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import com.example.opennotes.data.crypto.WrongPasswordException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -54,40 +63,54 @@ import java.time.LocalDate
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
-    val repo = app.container.settings
+    val repo = app.settings
     val settings by repo.settings.collectAsStateWithLifecycle(Settings())
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
 
-    val hasLockPassword by app.container.lock.hasPassword.collectAsStateWithLifecycle(false)
-    val lockHint by app.container.lock.hint.collectAsStateWithLifecycle(null)
-    val unlocked by app.container.lock.isUnlocked.collectAsStateWithLifecycle()
-    var lockDialog by remember { mutableStateOf<LockDialog?>(null) }
+    val encryption = app.encryption
+    var hasPassword by remember { mutableStateOf(encryption.hasPassword) }
+    var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
+    var exportAfterPassword by remember { mutableStateOf(false) }
+    var legacyLocked by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { legacyLocked = app.container.notes.legacyLockedCount() }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun exportTo(uri: Uri?, encrypted: Boolean) {
+        if (uri == null) return
         busy = true
         scope.launch {
-            runCatching { app.container.backup.export(uri) }
-                .onSuccess { toast("Exported $it notes") }
+            runCatching { app.container.backup.export(uri, encrypted) }
+                .onSuccess { toast("Exported $it notes" + if (encrypted) " (encrypted)" else "") }
                 .onFailure { toast("Export failed: ${it.message}") }
             busy = false
         }
     }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val exportPlainLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        exportTo(it, encrypted = false)
+    }
+    val exportEncryptedLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        exportTo(it, encrypted = true)
+    }
+    fun importFrom(uri: Uri, password: String?) {
         busy = true
         scope.launch {
-            runCatching { app.container.backup.import(uri) }
+            runCatching { app.container.backup.import(uri, password) }
                 .onSuccess { toast("Imported ${it.notesAdded} new and ${it.notesUpdated} updated notes") }
                 .onFailure { toast("Import failed: ${it.message}") }
             busy = false
         }
     }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            if (app.container.backup.isEncrypted(uri)) dialog = SettingsDialog.ImportPassword(uri) else importFrom(uri, null)
+        }
+    }
+    fun startEncryptedExport() = exportEncryptedLauncher.launch("open-notes-${LocalDate.now()}.onbackup")
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -139,31 +162,44 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
                 SwitchRow(
                     "Save new photos to gallery",
-                    "Photos and scans taken in Open Notes are also saved to Pictures/Open Notes, also for locked notes",
+                    "Photos and scans taken in Open Notes are also saved, unencrypted, to Pictures/Open Notes",
                     settings.saveCapturesToGallery,
                 ) {
                     scope.launch { repo.setSaveCapturesToGallery(it) }
                 }
             }
 
-            SectionHeader("Locked notes")
+            SectionHeader("Encryption")
             GroupedCard {
-                if (!hasLockPassword) {
-                    ActionRow("Set notes password", "Used to lock notes. Locked notes are encrypted on this device and in backups.") {
-                        lockDialog = LockDialog.Set
-                    }
-                } else {
-                    ActionRow("Change password", "Re-encrypts all locked notes with a new password") {
-                        lockDialog = if (unlocked) LockDialog.Change else LockDialog.UnlockThenChange
-                    }
-                    if (unlocked) ActionRow("Lock now", "Lock all locked notes again") { app.container.lock.lockNow() }
+                ListItem(
+                    headlineContent = { Text("Your notes are encrypted") },
+                    supportingContent = {
+                        Text(
+                            "Notes, folders, the search index and all attachments are stored encrypted on this " +
+                                "device (AES-256). The key is protected by this phone's secure hardware, so the " +
+                                "app opens without a password.",
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ActionRow(
+                    if (hasPassword) "Change encryption password" else "Set encryption password",
+                    "Needed to open encrypted backups and to get your notes back on another device or after a phone restore." +
+                        if (hasPassword) "" else " Not set yet.",
+                ) { dialog = SettingsDialog.SetPassword }
+                if (legacyLocked > 0) {
+                    ActionRow(
+                        "Convert locked notes ($legacyLocked)",
+                        "Notes locked with an older version need their old lock password once",
+                    ) { dialog = SettingsDialog.ConvertLegacy }
                 }
             }
 
             SectionHeader("Backup")
             GroupedCard {
-                ActionRow("Export all notes", "Save folders, notes and attachments to a .zip file") {
-                    if (!busy) exportLauncher.launch("open-notes-${LocalDate.now()}.zip")
+                ActionRow("Export all notes", "Save folders, notes and attachments, encrypted or as a plain .zip") {
+                    if (!busy) dialog = SettingsDialog.ExportChoice
                 }
                 ActionRow("Import backup", "Merge notes from an Open Notes backup; newer versions win") {
                     if (!busy) importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
@@ -175,34 +211,138 @@ fun SettingsScreen(onBack: () -> Unit) {
                 ListItem(
                     headlineContent = { Text("Open Notes") },
                     supportingContent = {
-                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION} · all data is stored on this device")
+                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION} · all data is stored encrypted on this device")
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
         }
     }
-    when (lockDialog) {
-        LockDialog.Set -> SetPasswordDialog(onDismiss = { lockDialog = null }) { password, hint ->
-            lockDialog = null
-            scope.launch { app.container.lock.setPassword(password, hint) }
-        }
-        LockDialog.UnlockThenChange -> PasswordDialog(title = "Enter current password", hint = lockHint, onDismiss = { lockDialog = null }) {
-            app.container.lock.unlock(it).also { ok -> if (ok) lockDialog = LockDialog.Change }
-        }
-        LockDialog.Change -> SetPasswordDialog(title = "New notes password", onDismiss = { lockDialog = null }) { password, hint ->
-            lockDialog = null
+    when (val d = dialog) {
+        SettingsDialog.SetPassword -> SetPasswordDialog(
+            title = if (hasPassword) "Change encryption password" else "Set encryption password",
+            message = "This password protects the key of your encrypted notes outside this phone: encrypted " +
+                "backups, restoring your notes on another device or after a phone restore, and later sync.\n\n" +
+                "There is no way to reset it. If you lose this password, encrypted backups and data from other " +
+                "devices cannot be decrypted and are lost.",
+            requireAcknowledgement = "I understand that my data cannot be recovered without this password",
+            onDismiss = { dialog = null },
+        ) { password, hint ->
+            dialog = null
             scope.launch {
-                runCatching { app.container.notes.changeLockPassword(password, hint) }
-                    .onSuccess { toast("Password changed") }
-                    .onFailure { toast("Could not change password: ${it.message}") }
+                val pendingExport = exportAfterPassword
+                runCatching { encryption.setPassword(password, hint) }
+                    .onSuccess {
+                        hasPassword = true
+                        toast("Encryption password saved")
+                        if (pendingExport) startEncryptedExport()
+                    }
+                    .onFailure { toast("Could not save the password: ${it.message}") }
+                exportAfterPassword = false
             }
+        }
+        SettingsDialog.ExportChoice -> ExportChoiceDialog(
+            onDismiss = { dialog = null },
+            onChoose = { encrypted ->
+                dialog = null
+                when {
+                    !encrypted -> exportPlainLauncher.launch("open-notes-${LocalDate.now()}.zip")
+                    hasPassword -> startEncryptedExport()
+                    else -> {
+                        // Encrypted backups are opened with the encryption password, so it must exist first.
+                        exportAfterPassword = true
+                        dialog = SettingsDialog.SetPassword
+                    }
+                }
+            },
+        )
+        is SettingsDialog.ImportPassword -> PasswordDialog(
+            title = "Encrypted backup",
+            hint = null,
+            label = "Encryption password of the backup",
+            onDismiss = { dialog = null },
+        ) { password ->
+            try {
+                val result = app.container.backup.import(d.uri, password)
+                dialog = null
+                toast("Imported ${result.notesAdded} new and ${result.notesUpdated} updated notes")
+                true
+            } catch (_: WrongPasswordException) {
+                false
+            } catch (e: Exception) {
+                dialog = null
+                toast("Import failed: ${e.message}")
+                true
+            }
+        }
+        SettingsDialog.ConvertLegacy -> PasswordDialog(
+            title = "Convert locked notes",
+            hint = null,
+            label = "Old lock password",
+            onDismiss = { dialog = null },
+        ) { password ->
+            runCatching { app.container.notes.convertLegacyLockedNotes(password) }
+                .onSuccess {
+                    dialog = null
+                    legacyLocked = app.container.notes.legacyLockedCount()
+                    toast("Converted $it notes")
+                }
+                .isSuccess
         }
         null -> {}
     }
 }
 
-private enum class LockDialog { Set, UnlockThenChange, Change }
+private sealed interface SettingsDialog {
+    data object SetPassword : SettingsDialog
+    data object ExportChoice : SettingsDialog
+    data class ImportPassword(val uri: Uri) : SettingsDialog
+    data object ConvertLegacy : SettingsDialog
+}
+
+@Composable
+private fun ExportChoiceDialog(onDismiss: () -> Unit, onChoose: (encrypted: Boolean) -> Unit) {
+    var encrypted by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export all notes") },
+        text = {
+            Column {
+                ExportOption(
+                    selected = encrypted,
+                    title = "Encrypted (recommended)",
+                    description = "Can only be opened with your encryption password.",
+                ) { encrypted = true }
+                ExportOption(
+                    selected = !encrypted,
+                    title = "Not encrypted",
+                    description = "A plain .zip with all notes and pictures. Anyone with the file can read it.",
+                ) { encrypted = false }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onChoose(encrypted) }) { Text("Export") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ExportOption(selected: Boolean, title: String, description: String, onSelect: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Column(Modifier.padding(start = 8.dp, top = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {

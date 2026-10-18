@@ -34,11 +34,7 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material3.FilledTonalButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.opennotes.ui.common.PasswordDialog
-import com.example.opennotes.ui.common.SetPasswordDialog
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -125,22 +121,7 @@ fun NoteEditorScreen(
     /** Attachment id and image model of the photo shown full screen. */
     var viewingImage by remember { mutableStateOf<Pair<String, Any?>?>(null) }
     var findOpen by remember { mutableStateOf(false) }
-    var lockStep by remember { mutableStateOf<LockStep?>(null) }
-    val hasPassword by vm.hasPassword.collectAsStateWithLifecycle(false)
-    val passwordHint by vm.passwordHint.collectAsStateWithLifecycle(null)
-    val sessionUnlocked by vm.sessionUnlocked.collectAsStateWithLifecycle()
     val isLocked = note?.locked != null
-
-    fun startLocking() {
-        lockStep = when {
-            !hasPassword -> LockStep.SetPassword
-            !sessionUnlocked -> LockStep.EnterPasswordToLock
-            else -> {
-                vm.lockNote()
-                null
-            }
-        }
-    }
 
     val close = {
         vm.onClose()
@@ -217,9 +198,6 @@ fun NoteEditorScreen(
                     IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
-                    if (isLocked && state != null) {
-                        IconButton(onClick = { vm.lockNow() }) { Icon(Icons.Outlined.LockOpen, "Lock now") }
-                    }
                     if (state != null) {
                         IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {
                             Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
@@ -243,16 +221,6 @@ fun NoteEditorScreen(
                                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                                 onClick = { menuOpen = false; showMove = true },
                             )
-                            if (state != null) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isLocked) "Remove lock" else "Lock note") },
-                                    leadingIcon = { Icon(if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        if (isLocked) vm.removeLock() else startLocking()
-                                    },
-                                )
-                            }
                             if (state != null) DropdownMenuItem(
                                 text = { Text("Select paragraphs") },
                                 leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
@@ -343,12 +311,8 @@ fun NoteEditorScreen(
             }
         },
     ) { padding ->
-        if (vm.needsUnlock) {
-            LockedNoteView(
-                title = note?.title.orEmpty(),
-                onView = { lockStep = LockStep.EnterPasswordToView },
-                modifier = Modifier.padding(padding),
-            )
+        if (vm.legacyLocked) {
+            LegacyLockedNoteView(title = note?.title.orEmpty(), modifier = Modifier.padding(padding))
             return@Scaffold
         }
         if (state == null) return@Scaffold
@@ -450,27 +414,6 @@ fun NoteEditorScreen(
             onPick = { id, title -> state.insertNoteLink(request, id, title) },
             onDismiss = { state.noteLinkRequest = null },
         )
-    }
-    when (lockStep) {
-        LockStep.SetPassword -> SetPasswordDialog(
-            onDismiss = { lockStep = null },
-            onConfirm = { password, hint ->
-                lockStep = null
-                scope.launch { vm.setPasswordAndLock(password, hint) }
-            },
-        )
-        LockStep.EnterPasswordToLock -> PasswordDialog(hint = passwordHint, onDismiss = { lockStep = null }) { password ->
-            vm.unlock(password).also { ok ->
-                if (ok) {
-                    lockStep = null
-                    vm.lockNote()
-                }
-            }
-        }
-        LockStep.EnterPasswordToView -> PasswordDialog(hint = passwordHint, onDismiss = { lockStep = null }) { password ->
-            vm.unlock(password).also { ok -> if (ok) lockStep = null }
-        }
-        null -> {}
     }
     if (showScanner) {
         DocumentScannerDialog(
@@ -574,10 +517,9 @@ private fun SelectionBar(state: EditorState, onCopy: () -> Unit) {
     )
 }
 
-private enum class LockStep { SetPassword, EnterPasswordToLock, EnterPasswordToView }
-
+/** A note locked with the per-note lock of an older version; it is converted in Settings. */
 @Composable
-private fun LockedNoteView(title: String, onView: () -> Unit, modifier: Modifier = Modifier) {
+private fun LegacyLockedNoteView(title: String, modifier: Modifier = Modifier) {
     Column(
         modifier
             .fillMaxSize()
@@ -587,14 +529,22 @@ private fun LockedNoteView(title: String, onView: () -> Unit, modifier: Modifier
     ) {
         Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
         Text(
-            "This note is locked.",
-            style = MaterialTheme.typography.titleLarge,
+            "This note was locked with an older version of the app.",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 16.dp),
         )
         if (title.isNotBlank()) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        FilledTonalButton(onClick = onView, modifier = Modifier.padding(top = 24.dp)) { Text("View Note") }
+        Text(
+            "Notes are no longer locked one by one – everything is encrypted now. Open Settings → " +
+                "“Convert locked notes” and enter the old lock password to turn it into a normal note.",
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
     }
 }
 

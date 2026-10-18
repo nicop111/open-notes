@@ -16,6 +16,8 @@ import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.data.settings.Settings
 import com.example.opennotes.ui.AppNavigation
+import com.example.opennotes.ui.StartScreen
+import kotlinx.coroutines.flow.first
 import com.example.opennotes.ui.theme.OpenNotesTheme
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -25,28 +27,31 @@ class MainActivity : ComponentActivity() {
     /** Notes to open once the UI is ready, e.g. created from a share intent. */
     private val openRequests = Channel<String>(Channel.BUFFERED)
 
-    private val container get() = (application as OpenNotesApp).container
+    private val app get() = application as OpenNotesApp
+    private val container get() = app.container
+
+    /** Intents that arrived before the data was ready. */
+    private val pendingIntents = mutableListOf<Intent>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleIntent(intent)
+        lifecycleScope.launch {
+            app.startState.first { it == StartState.Ready }
+            pendingIntents.toList().forEach(::handleIntent)
+            pendingIntents.clear()
+        }
         setContent {
-            val settings by container.settings.settings.collectAsStateWithLifecycle(Settings())
+            val settings by app.settings.settings.collectAsStateWithLifecycle(Settings())
+            val start by app.startState.collectAsStateWithLifecycle()
             OpenNotesTheme(themeMode = settings.themeMode, dynamicColor = settings.dynamicColor) {
-                AppNavigation(openNoteRequests = openRequests.receiveAsFlow())
+                when (val state = start) {
+                    StartState.Ready -> AppNavigation(openNoteRequests = openRequests.receiveAsFlow())
+                    else -> StartScreen(state, onPassword = app::recoverWithPassword, hint = app.encryption.hint)
+                }
             }
         }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        container.lock.onAppForegrounded()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) container.lock.onAppBackgrounded()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -56,6 +61,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        if (app.startState.value != StartState.Ready) {
+            pendingIntents += intent
+            return
+        }
         when (intent.action) {
             ACTION_NEW_NOTE -> lifecycleScope.launch {
                 openRequests.send(container.notes.createNote(folderId = null))

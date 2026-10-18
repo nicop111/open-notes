@@ -6,7 +6,7 @@ import com.example.opennotes.core.model.DividerBlock
 import com.example.opennotes.core.model.LockedContent
 import com.example.opennotes.core.model.NoteCodec
 import com.example.opennotes.core.model.NoteJson
-import com.example.opennotes.data.crypto.LockManager
+import com.example.opennotes.data.crypto.NoteCrypto
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.TableBlock
 import com.example.opennotes.core.model.TextBlock
@@ -48,12 +48,12 @@ sealed interface NoteFilter {
  * that derived columns, revisions and timestamps stay consistent – which is what a sync engine
  * will rely on later.
  */
-class NoteLockedException : Exception("The note is locked")
+/** A note locked with the per-note lock of older app versions; see [NotesRepository.convertLegacyLockedNotes]. */
+class LegacyLockedNoteException : Exception("This note was locked with an older version of the app")
 
 class NotesRepository(
     private val db: AppDatabase,
     private val attachments: AttachmentStore,
-    private val lock: LockManager,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val folders = db.folderDao()
@@ -238,13 +238,12 @@ class NotesRepository(
 
     suspend fun getNote(id: String): NoteEntity? = notes.get(id)
 
-    /** The note's document, decrypted if it is locked. Throws [NoteLockedException] if locked and no session is open. */
+    /** The note's document. Throws [LegacyLockedNoteException] for notes still locked by an old version. */
     suspend fun getDocument(id: String): NoteDocument? = notes.get(id)?.let { documentOf(it) }
 
     private fun documentOf(entity: NoteEntity): NoteDocument {
-        val locked = entity.lockedContent() ?: return NoteCodec.decode(entity.content)
-        val password = lock.sessionPassword ?: throw NoteLockedException()
-        return lock.crypto.decrypt(locked, password)
+        if (entity.locked != null) throw LegacyLockedNoteException()
+        return NoteCodec.decode(entity.content)
     }
 
     suspend fun createNote(folderId: String?, document: NoteDocument = NoteDocument.new()): String {
@@ -260,96 +259,44 @@ class NotesRepository(
     /** Saves new content. Does nothing if the content did not change. */
     suspend fun saveDocument(id: String, document: NoteDocument) = db.withTransaction {
         val existing = notes.get(id) ?: return@withTransaction
-        val locked = existing.lockedContent()
-        if (locked != null) {
-            val password = lock.sessionPassword ?: throw NoteLockedException()
-            if (lock.crypto.decrypt(locked, password) == document) return@withTransaction
-            val encrypted = lock.crypto.encrypt(document, password, reuseSaltFrom = locked)
-            notes.upsert(deriveLocked(existing, encrypted).copy(updatedAt = clock(), revision = existing.revision + 1))
-            return@withTransaction
-        }
+        if (existing.locked != null) throw LegacyLockedNoteException()
         val updated = derive(existing, document)
         if (updated.content == existing.content) return@withTransaction
         notes.upsert(updated.copy(updatedAt = clock(), revision = existing.revision + 1))
         tags.replace(id, document.tags())
     }
 
-    // region Locked notes
+    // region Notes locked by older versions
 
-    /** Encrypts the note with the session password. */
-    suspend fun lockNote(id: String) = db.withTransaction {
-        val note = notes.get(id) ?: return@withTransaction
-        if (note.locked != null) return@withTransaction
-        val password = lock.sessionPassword ?: throw NoteLockedException()
-        val encrypted = lock.crypto.encrypt(NoteCodec.decode(note.content), password)
-        notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
-        tags.clear(id)
-        encryptAttachments(id, password, encrypted)
-    }
+    /** Number of notes still locked with the old per-note lock. */
+    suspend fun legacyLockedCount(): Int = notes.lockedNotes().size
 
-    /** Stores the note unencrypted again. */
-    suspend fun removeLock(id: String) = db.withTransaction {
-        val note = notes.get(id) ?: return@withTransaction
-        val document = documentOf(note)
-        decryptAttachments(id, lock.sessionPassword!!, note.lockedContent()!!)
-        notes.upsert(derive(note.copy(locked = null), document).copy(revision = note.revision + 1))
-        tags.replace(id, document.tags())
-    }
-
-    /** Re-encrypts all locked notes with a new password. Requires an unlocked session. */
-    suspend fun changeLockPassword(newPassword: String, hint: String?) {
-        val oldPassword = lock.sessionPassword ?: throw NoteLockedException()
-        db.withTransaction {
-            for (note in notes.lockedNotes()) {
-                val old = note.lockedContent()!!
-                val document = lock.crypto.decrypt(old, oldPassword)
-                val encrypted = lock.crypto.encrypt(document, newPassword)
-                decryptAttachments(note.id, oldPassword, old)
-                encryptAttachments(note.id, newPassword, encrypted)
-                notes.upsert(deriveLocked(note, encrypted).copy(revision = note.revision + 1))
+    /**
+     * Converts notes locked with the old per-note lock into normal notes (all data is encrypted
+     * now anyway). Returns how many were converted; throws [WrongPasswordException] if the
+     * password does not open them.
+     */
+    suspend fun convertLegacyLockedNotes(password: String): Int = db.withTransaction {
+        val crypto = NoteCrypto()
+        var converted = 0
+        for (note in notes.lockedNotes()) {
+            val params = note.lockedContent() ?: continue
+            val document = crypto.decrypt(params, password)
+            for (attachment in attachmentDao.forNote(note.id)) {
+                if (!attachment.encrypted) continue
+                val stored = attachments.readBytes(attachment.id) ?: continue
+                attachments.writeBytes(attachment.id, crypto.decryptBytes(stored, password, params))
+                attachmentDao.upsert(attachment.copy(encrypted = false, revision = attachment.revision + 1))
             }
+            notes.upsert(derive(note.copy(locked = null), document).copy(revision = note.revision + 1))
+            tags.replace(note.id, document.tags())
+            converted++
         }
-        lock.setPassword(newPassword, hint)
+        converted
     }
 
-    private suspend fun encryptAttachments(noteId: String, password: String, params: LockedContent) {
-        for (attachment in attachmentDao.forNote(noteId)) {
-            if (attachment.encrypted) continue
-            val file = attachments.file(attachment.id)
-            if (!file.exists()) continue
-            attachments.replaceBytes(attachment.id, lock.crypto.encryptBytes(file.readBytes(), password, params))
-            attachmentDao.upsert(attachment.copy(encrypted = true, revision = attachment.revision + 1))
-        }
-    }
-
-    private suspend fun decryptAttachments(noteId: String, password: String, params: LockedContent) {
-        for (attachment in attachmentDao.forNote(noteId)) {
-            if (!attachment.encrypted) continue
-            val file = attachments.file(attachment.id)
-            if (!file.exists()) continue
-            attachments.replaceBytes(attachment.id, lock.crypto.decryptBytes(file.readBytes(), password, params))
-            attachmentDao.upsert(attachment.copy(encrypted = false, revision = attachment.revision + 1))
-        }
-    }
-
-    /** Called after an attachment was added to a note, so it is encrypted if the note is locked. */
-    suspend fun onAttachmentAdded(noteId: String) = db.withTransaction {
-        val note = notes.get(noteId) ?: return@withTransaction
-        val params = note.lockedContent() ?: return@withTransaction
-        val password = lock.sessionPassword ?: throw NoteLockedException()
-        encryptAttachments(noteId, password, params)
-    }
-
-    /** Readable bytes of an attachment, decrypting it when it belongs to a locked note. */
-    suspend fun attachmentBytes(id: String): ByteArray? {
-        val attachment = attachmentDao.get(id) ?: return null
-        val file = attachments.file(id)
-        if (!file.exists()) return null
-        if (!attachment.encrypted) return file.readBytes()
-        val params = notes.get(attachment.noteId)?.lockedContent() ?: return null
-        val password = lock.sessionPassword ?: throw NoteLockedException()
-        return lock.crypto.decryptBytes(file.readBytes(), password, params)
-    }
+    /** Plain bytes of an attachment. */
+    suspend fun attachmentBytes(id: String): ByteArray? = attachments.readBytes(id)
 
     // endregion
 
@@ -374,7 +321,6 @@ class NotesRepository(
     }
 
     suspend fun duplicate(id: String): String? {
-        if (notes.get(id)?.locked != null) return null
         val doc = getDocument(id) ?: return null
         val folderId = notes.get(id)?.folderId
         // Fresh block ids so the copy is independent for future merging.
@@ -413,7 +359,7 @@ class NotesRepository(
     suspend fun importNote(note: com.example.opennotes.core.model.Note) = db.withTransaction {
         val existing = notes.get(note.id)
         val base = blankEntity(note.id, note.folderId, note.createdAt)
-        val derived = note.locked?.let { deriveLocked(base, it) } ?: derive(base, note.document)
+        val derived = note.locked?.let { deriveLocked(base, it) } ?: derive(base, note.document) // legacy backups
         val entity = derived.copy(
             pinned = note.pinned,
             updatedAt = note.updatedAt,
@@ -479,7 +425,7 @@ class NotesRepository(
             )
         }
 
-        /** Locked notes only expose their title; nothing else is derived from the hidden content. */
+        /** Notes locked by older versions only expose their title. */
         internal fun deriveLocked(entity: NoteEntity, locked: LockedContent) = entity.copy(
             content = NoteCodec.encode(NoteDocument()),
             title = locked.title,
