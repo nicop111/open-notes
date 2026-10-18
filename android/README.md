@@ -14,6 +14,7 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **Rich text editor**
   - Paragraph styles: Title, Heading, Subheading, Body, Monospaced, Block quote
   - Bold, italic, underline, strikethrough, highlight, inline code, links
+  - Inline formulas (LaTeX with live preview, Σ in the formatting panel; tap a formula to edit it)
   - Bulleted, dashed and numbered lists, **checklists** (optionally auto-sorting checked items),
     indentation (also Tab / Shift+Tab on hardware keyboards)
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `

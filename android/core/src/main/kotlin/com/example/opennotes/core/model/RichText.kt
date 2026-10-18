@@ -111,24 +111,54 @@ data class RichText(
      * Replaces the text with [newText], keeping spans attached to the characters they formatted.
      *
      * The change is detected as the region between the common prefix and suffix of the old and
-     * new text. Inserted characters receive [typingMarks], or – when null – the marks of the
-     * character preceding the insertion point.
+     * new text; [cursor] (the cursor after the edit, if known) resolves ambiguous cases like
+     * deleting one of two equal characters. Inserted characters receive [typingMarks], or – when
+     * null – the marks of the character preceding the insertion point.
+     *
+     * Formulas ([Mark.Math]) are edited as a whole: a change that touches part of one removes
+     * all of it (e.g. backspace after a formula), and text inserted inside one goes after it.
      */
-    fun withText(newText: String, typingMarks: Set<MarkSpec>? = null): RichText {
+    fun withText(newText: String, typingMarks: Set<MarkSpec>? = null, cursor: Int? = null): RichText {
         if (newText == text) return this
         val oldText = text
         val maxPrefix = minOf(oldText.length, newText.length)
         var prefix = 0
         while (prefix < maxPrefix && oldText[prefix] == newText[prefix]) prefix++
+        if (cursor != null) prefix = minOf(prefix, cursor.coerceAtLeast(0))
         var suffix = 0
         while (suffix < maxPrefix - prefix &&
             oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
         ) suffix++
 
-        val removedEnd = oldText.length - suffix
-        val insertedEnd = newText.length - suffix
-        return replace(prefix, removedEnd, newText.substring(prefix, insertedEnd), typingMarks)
+        var start = prefix
+        var removedEnd = oldText.length - suffix
+        val inserted = newText.substring(prefix, newText.length - suffix)
+        for (formula in spans.filter { it.mark == Mark.Math }) {
+            if (start == removedEnd) {
+                if (start > formula.start && start < formula.end) {
+                    start = formula.end
+                    removedEnd = formula.end
+                }
+            } else if (start < formula.end && removedEnd > formula.start) {
+                start = minOf(start, formula.start)
+                removedEnd = maxOf(removedEnd, formula.end)
+            }
+        }
+        return replace(start, removedEnd, inserted, typingMarks)
     }
+
+    /** The formula span strictly containing [offset] (not at its edges), if any. */
+    fun formulaAround(offset: Int): Span? =
+        spans.firstOrNull { it.mark == Mark.Math && offset > it.start && offset < it.end }
+
+    /** Moves [offset] out of a formula: to its end when [forward], else to its start. */
+    fun snapOutOfFormula(offset: Int, forward: Boolean): Int =
+        formulaAround(offset)?.let { if (forward) it.end else it.start } ?: offset
+
+    /** Replaces `[start, end)` with a formula of [source]. */
+    fun withFormula(start: Int, end: Int, source: String): RichText =
+        replace(start, end, source, typingMarks = emptySet())
+            .addMark(start, start + source.length, MarkSpec(Mark.Math))
 
     /** Replaces `[start, end)` with [insert]. See [withText] for how marks are assigned. */
     fun replace(start: Int, end: Int, insert: String, typingMarks: Set<MarkSpec>? = null): RichText {

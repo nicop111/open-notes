@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatClear
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
@@ -222,6 +223,9 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
             ) { Icon(Icons.Filled.Link, "Link") }
             IconButton(onClick = state::requestNoteLink, enabled = enabled && !state.selectionMode) {
                 Icon(Icons.Outlined.Description, "Link to note")
+            }
+            IconButton(onClick = state::requestFormula, enabled = enabled && !state.selectionMode) {
+                Icon(Icons.Filled.Functions, "Formula")
             }
             IconButton(onClick = state::clearFormatting, enabled = enabled) { Icon(Icons.Filled.FormatClear, "Clear formatting") }
         }

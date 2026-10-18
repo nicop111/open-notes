@@ -431,6 +431,15 @@ fun NoteEditorScreen(
             runCatching { pickContact.launch(null) }.onFailure { state.mentionRequest = null }
         }
     }
+    state?.formulaRequest?.let { request ->
+        FormulaDialog(
+            initial = request.source,
+            existing = request.existing,
+            onDismiss = { state.formulaRequest = null },
+            onApply = { state.applyFormula(request, it) },
+            onRemove = { state.removeFormula(request) },
+        )
+    }
     state?.noteLinkRequest?.let { request ->
         NotePickerSheet(
             excludeId = noteId,

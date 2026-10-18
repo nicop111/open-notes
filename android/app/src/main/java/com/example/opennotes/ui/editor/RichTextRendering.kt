@@ -10,6 +10,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextGeometricTransform
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,7 +67,8 @@ fun spanStyleFor(marks: Set<Mark>, colors: MarkColors): SpanStyle {
         fontWeight = if (Mark.Bold in marks || Mark.Mention in marks) FontWeight.Bold else null,
         fontStyle = if (Mark.Italic in marks) FontStyle.Italic else null,
         textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-        fontFamily = if (Mark.Code in marks) FontFamily.Monospace else null,
+        // Formulas that can't be rendered show their source like code.
+        fontFamily = if (Mark.Code in marks || Mark.Math in marks) FontFamily.Monospace else null,
         background = when {
             Mark.Highlight in marks -> colors.highlight
             Mark.Code in marks -> colors.codeBackground
@@ -85,6 +88,8 @@ class RichTextTransformation(
     private val current: IntRange? = null,
     /** Characters selected by a cross-paragraph selection. */
     private val selection: IntRange? = null,
+    /** Rendered formulas; each one's source is shown as one placeholder (see Formulas.kt). */
+    private val formulas: List<FormulaSlot> = emptyList(),
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val offset = if (sentinel) 1 else 0
@@ -101,14 +106,28 @@ class RichTextTransformation(
                 }
             }
         }
-        return TransformedText(styled, OffsetMapping.Identity)
+        if (formulas.isEmpty()) return TransformedText(styled, OffsetMapping.Identity)
+        val collapsed = buildAnnotatedString {
+            var previous = 0
+            for (slot in formulas) {
+                append(styled.subSequence(previous, slot.start + offset))
+                withStyle(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = slot.scaleX), color = Color.Transparent)) {
+                    append(FORMULA_PLACEHOLDER)
+                }
+                previous = slot.end + offset
+            }
+            append(styled.subSequence(previous, styled.length))
+        }
+        return TransformedText(collapsed, formulaMapping(formulas, offset))
     }
 
     override fun equals(other: Any?): Boolean =
         other is RichTextTransformation && other.rich == rich && other.colors == colors &&
-            other.sentinel == sentinel && other.matches == matches && other.current == current && other.selection == selection
+            other.sentinel == sentinel && other.matches == matches && other.current == current &&
+            other.selection == selection && other.formulas == formulas
 
-    override fun hashCode(): Int = ((rich.hashCode() * 31 + sentinel.hashCode()) * 31 + matches.hashCode()) * 31 + current.hashCode()
+    override fun hashCode(): Int =
+        (((rich.hashCode() * 31 + sentinel.hashCode()) * 31 + matches.hashCode()) * 31 + current.hashCode()) * 31 + formulas.hashCode()
 }
 
 fun Typography.forBlock(style: BlockStyle): TextStyle = when (style) {

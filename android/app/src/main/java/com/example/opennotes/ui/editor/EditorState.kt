@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.Mark
@@ -137,7 +138,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
         if (text == field.rich.text) {
             if (selection != field.selection) field.typingMarks = null
-            field.selection = selection
+            field.selection = snapOutOfFormulas(field, selection)
             field.composition = composition
             return
         }
@@ -148,10 +149,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         }
 
         val previousLength = field.rich.length
-        field.rich = field.rich.withText(text, field.typingMarks)
-        field.typingMarks = null
-        field.selection = selection
-        field.composition = composition
+        applyEdit(field, text, selection, composition)
         applyShortcut(block)
         detectNoteLinkTrigger(field, previousLength)
         detectMentionTrigger(field, previousLength)
@@ -227,16 +225,38 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         }
         if (value.text == field.rich.text) {
             if (value.selection != field.selection) field.typingMarks = null
-            field.selection = value.selection
+            field.selection = snapOutOfFormulas(field, value.selection)
             field.composition = value.composition
             return
         }
-        field.rich = field.rich.withText(value.text, field.typingMarks)
-        field.typingMarks = null
-        field.selection = value.selection
-        field.composition = value.composition
+        applyEdit(field, value.text, value.selection, value.composition)
         changed()
     }
+
+    /**
+     * Applies a text change from the text field. Formulas change only as a whole (see
+     * [RichText.withText]); when that makes the text differ from what the field sent, the cursor
+     * keeps its distance from the end and the composition is dropped.
+     */
+    private fun applyEdit(field: RichFieldState, text: String, selection: TextRange, composition: TextRange?) {
+        field.rich = field.rich.withText(text, field.typingMarks, cursor = selection.min)
+        field.typingMarks = null
+        if (field.rich.text == text) {
+            field.selection = selection
+            field.composition = composition
+        } else {
+            field.selection = TextRange((field.rich.length - (text.length - selection.end)).coerceIn(0, field.rich.length))
+            field.composition = null
+        }
+    }
+
+    /** The cursor never stays inside a formula: it moves to the edge in the direction it moved. */
+    private fun snapOutOfFormulas(field: RichFieldState, selection: TextRange): TextRange {
+        if (!selection.collapsed) return selection
+        val forward = selection.end >= field.selection.end
+        return TextRange(field.rich.snapOutOfFormula(selection.end, forward))
+    }
+
 
     private fun applyShortcut(block: TextEditorBlock) {
         if (block.style != BlockStyle.Body) return
@@ -334,6 +354,55 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     // endregion
 
+    // region Formulas
+
+    /** Pending formula dialog for `[start, end)` of [field]: a new formula replacing it, or the formula there. */
+    data class FormulaRequest(val field: RichFieldState, val start: Int, val end: Int, val source: String, val existing: Boolean)
+
+    var formulaRequest by mutableStateOf<FormulaRequest?>(null)
+
+    /** Opens the formula dialog at the cursor; selected text becomes the source, a selected formula is edited. */
+    fun requestFormula() {
+        val field = focusedField ?: return
+        val sel = field.selection
+        val formula = field.rich.spans.firstOrNull {
+            it.mark == Mark.Math && !sel.collapsed && it.start <= sel.min && it.end >= sel.max
+        }
+        formulaRequest = if (formula != null) {
+            FormulaRequest(field, formula.start, formula.end, field.rich.text.substring(formula.start, formula.end), existing = true)
+        } else {
+            val selected = field.rich.text.substring(sel.min, sel.max).takeIf { '\n' !in it }.orEmpty()
+            FormulaRequest(field, sel.min, sel.max, selected, existing = false)
+        }
+    }
+
+    /** A formula was tapped. */
+    fun editFormula(field: RichFieldState, start: Int, end: Int) {
+        if (selectionMode || end > field.rich.length) return
+        formulaRequest = FormulaRequest(field, start, end, field.rich.text.substring(start, end), existing = true)
+    }
+
+    fun applyFormula(request: FormulaRequest, source: String) {
+        formulaRequest = null
+        val field = request.field
+        if (request.end > field.rich.length) return
+        field.rich = field.rich.withFormula(request.start, request.end, source)
+        field.typingMarks = null
+        requestFocus(field, TextRange(request.start + source.length))
+        changed()
+    }
+
+    fun removeFormula(request: FormulaRequest) {
+        formulaRequest = null
+        val field = request.field
+        if (request.end > field.rich.length) return
+        field.rich = field.rich.replace(request.start, request.end, "", typingMarks = emptySet())
+        requestFocus(field, TextRange(request.start))
+        changed()
+    }
+
+    // endregion
+
 
     /** Applies a paragraph style to the focused paragraph; applying a list style again removes it. */
     // region Selection across paragraphs
@@ -425,6 +494,8 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     // Geometry reported by the paragraph fields, used to map touches to text positions.
     internal val paragraphBounds = HashMap<String, ClosedFloatingPointRange<Float>>()
     internal val textLayouts = HashMap<String, TextLayoutResult>()
+    /** Layout offsets → text offsets of each paragraph (formulas are one character in the layout). */
+    internal val offsetMappings = HashMap<String, OffsetMapping>()
     internal val fieldOrigins = HashMap<String, Offset>()
     internal var columnOrigin = Offset.Zero
     private var dragAnchor: TextPosition? = null
@@ -432,6 +503,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     internal fun forgetParagraph(id: String) {
         paragraphBounds.remove(id)
         textLayouts.remove(id)
+        offsetMappings.remove(id)
         fieldOrigins.remove(id)
     }
 
@@ -450,7 +522,10 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         val layout = textLayouts[id]
         val origin = fieldOrigins[id]
         val offset = if (layout == null || origin == null) 0
-        else layout.getOffsetForPosition(point + columnOrigin - origin) - 1 // minus the sentinel
+        else {
+            val displayed = layout.getOffsetForPosition(point + columnOrigin - origin)
+            (offsetMappings[id] ?: OffsetMapping.Identity).transformedToOriginal(displayed) - 1 // minus the sentinel
+        }
         return TextPosition(id, offset.coerceIn(0, block.field.rich.length))
     }
 

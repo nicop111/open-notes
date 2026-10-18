@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -240,6 +241,9 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
         else -> 0.dp
     }
     val selecting = state.selectionMode
+    val formulas = rememberFormulaSlots(field.rich, baseStyle)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    state.offsetMappings[block.id] = formulaMapping(formulas, 1)
     // Whole-paragraph highlight only when paragraphs were tapped; dragged ranges highlight characters.
     val selected = selecting && block.id in state.selectedIds && state.textRange == null
     DisposableEffect(block.id) { onDispose { state.forgetParagraph(block.id) } }
@@ -321,14 +325,21 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                     matches = state.matchesIn(field),
                     current = state.currentMatch?.takeIf { it.field === field }?.range,
                     selection = state.selectionHighlight(block.id),
+                    formulas = formulas,
                 ),
-                onTextLayout = { state.textLayouts[block.id] = it },
+                onTextLayout = {
+                    state.textLayouts[block.id] = it
+                    layout = it
+                },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(field.focusRequester)
                     .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
                     .onGloballyPositioned { state.fieldOrigins[block.id] = it.positionInRoot() }
+                    .formulas(formulas, offset = 1, layout = { layout }, onTap = if (selecting) null else { slot ->
+                        state.editFormula(field, slot.start, slot.end)
+                    })
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
                             if (block.style.isList || block.style == BlockStyle.Quote) {
@@ -456,6 +467,8 @@ private fun TableCell(
         color = colors.onSurface,
         fontWeight = if (header) FontWeight.SemiBold else null,
     )
+    val formulas = rememberFormulaSlots(cell.rich, style)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     BasicTextField(
         value = TextFieldValue(cell.rich.text, cell.selection, cell.composition),
         onValueChange = { state.onCellValueChange(table, cell, it) },
@@ -465,7 +478,9 @@ private fun TableCell(
             cell.rich, markColors, sentinel = false,
             matches = state.matchesIn(cell),
             current = state.currentMatch?.takeIf { it.field === cell }?.range,
+            formulas = formulas,
         ),
+        onTextLayout = { layout = it },
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier
             .width(140.dp)
@@ -473,7 +488,8 @@ private fun TableCell(
             .background(if (header) colors.surfaceContainerHigh else colors.surface)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .focusRequester(cell.focusRequester)
-            .onFocusChanged { state.onFocusChanged(cell, it.isFocused) },
+            .onFocusChanged { state.onFocusChanged(cell, it.isFocused) }
+            .formulas(formulas, offset = 0, layout = { layout }, onTap = { slot -> state.editFormula(cell, slot.start, slot.end) }),
     )
 }
 
