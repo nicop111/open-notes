@@ -185,6 +185,7 @@ impl Window {
             .build();
         sidebar_header.pack_end(&menu_button);
         let sidebar_view = adw::ToolbarView::new();
+        sidebar_view.add_css_class("folders-pane");
         sidebar_view.add_top_bar(&sidebar_header);
         sidebar_view.set_content(Some(
             &gtk::ScrolledWindow::builder()
@@ -243,6 +244,7 @@ impl Window {
         );
         list_stack.add_named(&empty_list, Some("empty"));
         let list_view = adw::ToolbarView::new();
+        list_view.add_css_class("notes-pane");
         list_view.add_top_bar(&list_header);
         list_view.add_top_bar(&search_bar);
         list_view.set_content(Some(&list_stack));
@@ -304,6 +306,7 @@ impl Window {
         let editor_view = adw::ToolbarView::builder()
             .bottom_bar_style(adw::ToolbarStyle::Raised)
             .build();
+        editor_view.add_css_class("note-pane");
         editor_view.add_top_bar(&editor_header);
         editor_view.set_content(Some(&editor_stack));
         // Scrolls horizontally when the window is narrower than the bar.

@@ -18,7 +18,8 @@ enum class NotesLayout { List, Gallery }
 
 data class Settings(
     val themeMode: ThemeMode = ThemeMode.System,
-    val dynamicColor: Boolean = true,
+    /** Wallpaper colors instead of the shared palette (design/palette.json); opt-in. */
+    val dynamicColor: Boolean = false,
     val sort: NoteSort = NoteSort.DateEdited,
     val groupByDate: Boolean = true,
     val layout: NotesLayout = NotesLayout.List,

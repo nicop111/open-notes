@@ -131,7 +131,44 @@ abstract class CargoNdkTask : DefaultTask() {
     }
 }
 
+// The shared color palette of all Open Notes apps (design/palette.json) as Compose color schemes.
+abstract class GeneratePaletteTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val palette: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        @Suppress("UNCHECKED_CAST")
+        val json = groovy.json.JsonSlurper().parse(palette.get().asFile) as Map<String, Any>
+
+        fun scheme(name: String, builder: String): String {
+            @Suppress("UNCHECKED_CAST")
+            val roles = json.getValue(name) as Map<String, String>
+            val args = roles.entries.joinToString("\n") { (role, hex) -> "    $role = Color(0xFF${hex.removePrefix("#")})," }
+            return "internal val Palette${name.replaceFirstChar(Char::uppercase)} = $builder(\n$args\n)\n"
+        }
+        val file = outputDir.get().file("com/example/opennotes/ui/theme/Palette.kt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            "// Generated from design/palette.json by the generatePalette task. Do not edit.\n" +
+                "package com.example.opennotes.ui.theme\n\n" +
+                "import androidx.compose.material3.darkColorScheme\n" +
+                "import androidx.compose.material3.lightColorScheme\n" +
+                "import androidx.compose.ui.graphics.Color\n\n" +
+                scheme("light", "lightColorScheme") + "\n" + scheme("dark", "darkColorScheme"),
+        )
+    }
+}
+
 val monorepoRoot = layout.projectDirectory.dir("../..")
+val generatePalette = tasks.register<GeneratePaletteTask>("generatePalette") {
+    palette.set(monorepoRoot.file("design/palette.json"))
+    outputDir.set(layout.buildDirectory.dir("generated/palette"))
+}
 val cargoHomeDir = providers.environmentVariable("CARGO_HOME").orElse("${System.getProperty("user.home")}/.cargo")
 val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
     group = "rust"
@@ -148,6 +185,7 @@ val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
 androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::outputDir)
+        (variant.sources.kotlin ?: variant.sources.java)?.addGeneratedSourceDirectory(generatePalette, GeneratePaletteTask::outputDir)
     }
 }
 

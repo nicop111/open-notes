@@ -123,6 +123,12 @@ fn parse_mark_tag(name: &str) -> Option<(Mark, Option<String>)> {
     Some((Mark::from_wire_name(wire)?, value))
 }
 
+/// Links and mentions use the palette's primary color of the current light/dark scheme.
+fn link_color() -> gdk::RGBA {
+    let dark = adw::StyleManager::default().is_dark();
+    gdk::RGBA::parse(crate::palette::primary(dark)).unwrap_or(gdk::RGBA::BLUE)
+}
+
 /// Markers that look the same can be kept when a list changes between kinds.
 fn marker_class(style: BlockStyle) -> u8 {
     match style {
@@ -195,6 +201,18 @@ impl Editor {
         });
         editor.create_tags();
         editor.connect_signals();
+        // Recolor links when switching between light and dark.
+        let buffer = editor.buffer.clone();
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            buffer.tag_table().foreach(|tag| {
+                if tag
+                    .name()
+                    .is_some_and(|n| n.starts_with("m:link") || n.starts_with("m:mention"))
+                {
+                    tag.set_foreground_rgba(Some(&link_color()));
+                }
+            });
+        });
         editor
     }
 
@@ -315,7 +333,7 @@ impl Editor {
             }
             Mark::Highlight => tag.set_background_rgba(Some(&gdk::RGBA::new(1.0, 0.85, 0.2, 0.45))),
             Mark::Link | Mark::Mention => {
-                tag.set_foreground_rgba(Some(&adw::StyleManager::default().accent_color_rgba()));
+                tag.set_foreground_rgba(Some(&link_color()));
                 if mark == Mark::Link {
                     tag.set_underline(pango::Underline::Single);
                 }
