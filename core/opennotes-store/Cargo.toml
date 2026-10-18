@@ -1,0 +1,16 @@
+[package]
+name = "opennotes-store"
+description = "Encrypted local storage of Open Notes (SQLCipher + encrypted attachment files) on top of opennotes-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opennotes-core.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.40", default-features = false, features = ["bundled-sqlcipher"] }
+sha2 = "0.10"
+hex = "0.4"
+zeroize = "1"
