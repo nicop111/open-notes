@@ -1,0 +1,1444 @@
+//! The note editor: a `GtkTextView` where every buffer line is one block of the note document.
+//!
+//! - Each line starts with a named mark `blk:<id>` (the block id). The paragraph style, indent
+//!   and checked state of the block live in a table keyed by that id, so they survive on empty
+//!   lines. Text tags (`p:<style>`, `ind:<n>`, `checked`) only render them.
+//! - Inline formatting are tags `m:<mark>` or `m:<mark>=<value>` (links, mentions, highlight
+//!   colors), converted to spans with UTF-16 offsets when saving.
+//! - List markers (checkbox, bullet, number) are widgets in a child anchor at the start of the
+//!   line; non-text blocks (attachments, dividers, tables, unknown blocks) are a line holding a
+//!   single child anchor and keep their original block so nothing is lost.
+//!
+//! After every user action the buffer is normalized so these invariants hold again.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, glib, pango};
+use opennotes_app::opennotes_core::structure::{
+    list_numbers, match_markdown_shortcut, number_label,
+};
+use opennotes_app::opennotes_core::{
+    AttachmentBlock, Block, BlockStyle, DividerBlock, MAX_INDENT, Mark, NoteDocument, RichText,
+    Span, TextBlock, new_id,
+};
+
+const OBJECT: char = '\u{FFFC}';
+const ATOMIC: [Mark; 2] = [Mark::Link, Mark::Mention];
+
+/// Marks with their values, e.g. a link with its URL.
+type MarkSet = Vec<(Mark, Option<String>)>;
+
+/// What the editor needs from the rest of the app.
+pub trait EditorHost {
+    /// The plain bytes, MIME type and file name of an attachment.
+    fn attachment(&self, id: &str) -> Option<(Vec<u8>, String, String)>;
+    /// A note link (`opennotes://note/<id>`) or web link was activated.
+    fn open_link(&self, url: &str);
+}
+
+#[derive(Clone)]
+enum AnchorKind {
+    /// List marker at the start of a text line.
+    Marker(BlockStyle, gtk::Widget),
+    /// A whole non-text block.
+    Block(Block),
+}
+
+/// Paragraph level properties of a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineMeta {
+    style: BlockStyle,
+    indent: i32,
+    checked: bool,
+    collapsed: bool,
+}
+
+impl LineMeta {
+    fn body() -> LineMeta {
+        LineMeta {
+            style: BlockStyle::Body,
+            indent: 0,
+            checked: false,
+            collapsed: false,
+        }
+    }
+
+    fn with_style(style: BlockStyle, indent: i32) -> LineMeta {
+        let indent = if style.is_list() || style == BlockStyle::Quote {
+            indent.clamp(0, MAX_INDENT)
+        } else {
+            0
+        };
+        LineMeta {
+            style,
+            indent,
+            checked: false,
+            collapsed: false,
+        }
+    }
+}
+
+pub struct Editor {
+    pub view: gtk::TextView,
+    pub widget: gtk::ScrolledWindow,
+    buffer: gtk::TextBuffer,
+    anchors: RefCell<Vec<(gtk::TextChildAnchor, AnchorKind)>>,
+    meta: RefCell<HashMap<String, LineMeta>>,
+    version: Cell<i32>,
+    busy: Cell<bool>,
+    loading: Cell<bool>,
+    inserting: Cell<bool>,
+    pending_insert: RefCell<Option<(gtk::TextMark, i32, String, bool)>>,
+    pending_unlist: RefCell<Option<gtk::TextMark>>,
+    /// Marks toggled with an empty selection, used for the next typed text.
+    pending_marks: RefCell<Option<MarkSet>>,
+    on_change: RefCell<Option<Box<dyn Fn()>>>,
+    host: Rc<dyn EditorHost>,
+}
+
+fn style_tag_name(style: BlockStyle) -> String {
+    format!("p:{}", style.wire_name())
+}
+
+fn mark_tag_name(mark: Mark, value: Option<&str>) -> String {
+    match value {
+        Some(v) => format!("m:{}={}", mark.wire_name(), v),
+        None => format!("m:{}", mark.wire_name()),
+    }
+}
+
+fn parse_mark_tag(name: &str) -> Option<(Mark, Option<String>)> {
+    let rest = name.strip_prefix("m:")?;
+    let (wire, value) = match rest.split_once('=') {
+        Some((w, v)) => (w, Some(v.to_owned())),
+        None => (rest, None),
+    };
+    Some((Mark::from_wire_name(wire)?, value))
+}
+
+/// Markers that look the same can be kept when a list changes between kinds.
+fn marker_class(style: BlockStyle) -> u8 {
+    match style {
+        BlockStyle::Checklist => 0,
+        BlockStyle::Bullet => 1,
+        BlockStyle::Dashed => 2,
+        BlockStyle::Numbered => 3,
+        _ => 4,
+    }
+}
+
+impl Editor {
+    pub fn new(host: Rc<dyn EditorHost>) -> Rc<Editor> {
+        let buffer = gtk::TextBuffer::new(None);
+        let view = gtk::TextView::builder()
+            .buffer(&buffer)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(24)
+            .right_margin(24)
+            .top_margin(18)
+            .bottom_margin(48)
+            .pixels_below_lines(4)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        view.add_css_class("note-editor");
+        let clamp = adw::ClampScrollable::builder()
+            .maximum_size(820)
+            .tightening_threshold(600)
+            .child(&view)
+            .build();
+        let widget = gtk::ScrolledWindow::builder()
+            .child(&clamp)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+
+        let editor = Rc::new(Editor {
+            view,
+            widget,
+            buffer,
+            anchors: RefCell::new(Vec::new()),
+            meta: RefCell::new(HashMap::new()),
+            version: Cell::new(1),
+            busy: Cell::new(false),
+            loading: Cell::new(false),
+            inserting: Cell::new(false),
+            pending_insert: RefCell::new(None),
+            pending_unlist: RefCell::new(None),
+            pending_marks: RefCell::new(None),
+            on_change: RefCell::new(None),
+            host,
+        });
+        editor.create_tags();
+        editor.connect_signals();
+        editor
+    }
+
+    pub fn connect_changed(&self, f: impl Fn() + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn set_editable(&self, editable: bool) {
+        self.view.set_editable(editable);
+        for (_, kind) in self.anchors.borrow().iter() {
+            if let AnchorKind::Marker(_, w) = kind {
+                w.set_sensitive(editable);
+            }
+        }
+    }
+
+    pub fn grab_focus(&self) {
+        self.view.grab_focus();
+    }
+
+    // region Tags
+
+    fn create_tags(&self) {
+        let table = self.buffer.tag_table();
+        let dim = gdk::RGBA::new(0.5, 0.5, 0.5, 1.0);
+        let tags = [
+            gtk::TextTag::builder()
+                .name("p:title")
+                .scale(1.7)
+                .weight(800)
+                .pixels_below_lines(8)
+                .build(),
+            gtk::TextTag::builder()
+                .name("p:heading")
+                .scale(1.35)
+                .weight(700)
+                .pixels_above_lines(10)
+                .build(),
+            gtk::TextTag::builder()
+                .name("p:subheading")
+                .scale(1.12)
+                .weight(700)
+                .pixels_above_lines(6)
+                .build(),
+            gtk::TextTag::builder().name("p:body").build(),
+            gtk::TextTag::builder()
+                .name("p:monospaced")
+                .family("monospace")
+                .build(),
+            gtk::TextTag::builder()
+                .name("p:quote")
+                .style(pango::Style::Italic)
+                .foreground_rgba(&dim)
+                .left_margin(40)
+                .build(),
+            gtk::TextTag::builder().name("p:bullet").build(),
+            gtk::TextTag::builder().name("p:dashed").build(),
+            gtk::TextTag::builder().name("p:numbered").build(),
+            gtk::TextTag::builder().name("p:checklist").build(),
+            gtk::TextTag::builder()
+                .name("checked")
+                .foreground_rgba(&dim)
+                .strikethrough(true)
+                .build(),
+        ];
+        for tag in tags {
+            table.add(&tag);
+        }
+        for n in 1..=MAX_INDENT {
+            table.add(
+                &gtk::TextTag::builder()
+                    .name(format!("ind:{n}"))
+                    .left_margin(24 + 28 * n)
+                    .build(),
+            );
+        }
+    }
+
+    fn tag(&self, name: &str) -> gtk::TextTag {
+        self.buffer.tag_table().lookup(name).expect("tag exists")
+    }
+
+    fn mark_tag(&self, mark: Mark, value: Option<&str>) -> gtk::TextTag {
+        let name = mark_tag_name(mark, value);
+        if let Some(tag) = self.buffer.tag_table().lookup(&name) {
+            return tag;
+        }
+        let tag = gtk::TextTag::builder().name(&name).build();
+        match mark {
+            Mark::Bold => tag.set_weight(700),
+            Mark::Italic => tag.set_style(pango::Style::Italic),
+            Mark::Underline => tag.set_underline(pango::Underline::Single),
+            Mark::Strike => tag.set_strikethrough(true),
+            Mark::Code => {
+                tag.set_family(Some("monospace"));
+                tag.set_background_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.18)));
+            }
+            Mark::Highlight => tag.set_background_rgba(Some(&gdk::RGBA::new(1.0, 0.85, 0.2, 0.45))),
+            Mark::Link | Mark::Mention => {
+                tag.set_foreground_rgba(Some(&adw::StyleManager::default().accent_color_rgba()));
+                if mark == Mark::Link {
+                    tag.set_underline(pango::Underline::Single);
+                }
+            }
+        }
+        self.buffer.tag_table().add(&tag);
+        tag
+    }
+
+    fn marks_of(tags: &[gtk::TextTag]) -> Vec<(Mark, Option<String>)> {
+        tags.iter()
+            .filter_map(|t| t.name().and_then(|n| parse_mark_tag(&n)))
+            .collect()
+    }
+
+    // endregion
+
+    // region Lines
+
+    fn line_bounds(&self, line: i32) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let start = self.buffer.iter_at_line(line)?;
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        Some((start, end))
+    }
+
+    /// The block id of a line (the first known `blk:` mark at its start).
+    fn line_id(&self, line: i32) -> Option<String> {
+        let start = self.buffer.iter_at_line(line)?;
+        let meta = self.meta.borrow();
+        start.marks().into_iter().find_map(|m| {
+            m.name()
+                .and_then(|n| n.strip_prefix("blk:").map(str::to_owned))
+                .filter(|id| meta.contains_key(id))
+        })
+    }
+
+    fn line_meta(&self, line: i32) -> LineMeta {
+        self.line_id(line)
+            .and_then(|id| self.meta.borrow().get(&id).copied())
+            .unwrap_or_else(LineMeta::body)
+    }
+
+    fn set_line_meta(&self, line: i32, meta: LineMeta) {
+        match self.line_id(line) {
+            Some(id) => {
+                self.meta.borrow_mut().insert(id, meta);
+            }
+            None => self.new_line_id(line, meta),
+        }
+    }
+
+    fn new_line_id(&self, line: i32, meta: LineMeta) {
+        let Some(start) = self.buffer.iter_at_line(line) else {
+            return;
+        };
+        let id = new_id();
+        self.buffer
+            .create_mark(Some(&format!("blk:{id}")), &start, true);
+        self.meta.borrow_mut().insert(id, meta);
+    }
+
+    fn remove_id(&self, id: &str) {
+        if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
+            self.buffer.delete_mark(&mark);
+        }
+        self.meta.borrow_mut().remove(id);
+    }
+
+    fn anchor_kind(&self, anchor: &gtk::TextChildAnchor) -> Option<AnchorKind> {
+        self.anchors
+            .borrow()
+            .iter()
+            .find(|(a, _)| a == anchor)
+            .map(|(_, k)| k.clone())
+    }
+
+    fn block_anchor_on_line(&self, line: i32) -> Option<Block> {
+        let (mut iter, end) = self.line_bounds(line)?;
+        while iter < end {
+            if let Some(anchor) = iter.child_anchor()
+                && let Some(AnchorKind::Block(block)) = self.anchor_kind(&anchor)
+            {
+                return Some(block);
+            }
+            iter.forward_char();
+        }
+        None
+    }
+
+    fn cursor_line(&self) -> i32 {
+        self.buffer.iter_at_mark(&self.buffer.get_insert()).line()
+    }
+
+    /// The line's rich text, without list marker.
+    fn line_rich_text(&self, line: i32) -> RichText {
+        let Some((mut iter, end)) = self.line_bounds(line) else {
+            return RichText::default();
+        };
+        let mut text = String::new();
+        let mut spans: Vec<Span> = Vec::new();
+        let mut units = 0i32;
+        while iter < end {
+            let c = iter.char();
+            if c != OBJECT {
+                let width = c.len_utf16() as i32;
+                for (mark, value) in Self::marks_of(&iter.tags()) {
+                    match spans
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.mark == mark && s.value == value && s.end == units)
+                    {
+                        Some(span) => span.end += width,
+                        None => spans.push(Span::new(units, units + width, mark, value)),
+                    }
+                }
+                text.push(c);
+                units += width;
+            }
+            iter.forward_char();
+        }
+        RichText { text, spans }.normalized()
+    }
+
+    // endregion
+
+    // region Loading and saving
+
+    /// Replaces the content with `document`.
+    pub fn set_document(self: &Rc<Self>, document: &NoteDocument) {
+        self.loading.set(true);
+        self.busy.set(true);
+        self.buffer.set_enable_undo(false);
+        for id in self.meta.borrow().keys().cloned().collect::<Vec<_>>() {
+            if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
+                self.buffer.delete_mark(&mark);
+            }
+        }
+        self.meta.borrow_mut().clear();
+        self.buffer.set_text("");
+        self.anchors.borrow_mut().clear();
+        self.version.set(document.version);
+        *self.pending_marks.borrow_mut() = None;
+        *self.pending_insert.borrow_mut() = None;
+        *self.pending_unlist.borrow_mut() = None;
+
+        let blocks: Vec<Block> = if document.blocks.is_empty() {
+            vec![Block::Text(TextBlock::new(
+                BlockStyle::Title,
+                RichText::default(),
+            ))]
+        } else {
+            document.blocks.clone()
+        };
+        let mut seen = HashSet::new();
+        for (i, block) in blocks.iter().enumerate() {
+            if i > 0 {
+                let mut end = self.buffer.end_iter();
+                self.buffer.insert(&mut end, "\n");
+            }
+            let line_start = self.buffer.end_iter().offset();
+            // Ids must be unique per buffer; a duplicate (should not happen) gets a new one.
+            let id = if seen.insert(block.id().to_owned()) {
+                block.id().to_owned()
+            } else {
+                new_id()
+            };
+            self.buffer.create_mark(
+                Some(&format!("blk:{id}")),
+                &self.buffer.iter_at_offset(line_start),
+                true,
+            );
+            match block {
+                Block::Text(t) => {
+                    self.meta.borrow_mut().insert(
+                        id,
+                        LineMeta {
+                            checked: t.checked,
+                            collapsed: t.collapsed,
+                            ..LineMeta::with_style(t.style, t.indent)
+                        },
+                    );
+                    self.insert_rich_text(&t.content);
+                }
+                other => {
+                    self.meta.borrow_mut().insert(id, LineMeta::body());
+                    let mut iter = self.buffer.end_iter();
+                    self.insert_block_anchor(&mut iter, other.clone());
+                }
+            }
+        }
+        self.normalize();
+        self.buffer.place_cursor(&self.buffer.start_iter());
+        self.buffer.set_enable_undo(true);
+        self.busy.set(false);
+        self.loading.set(false);
+    }
+
+    fn insert_rich_text(&self, rich: &RichText) {
+        let line_start = self.buffer.end_iter().offset();
+        let text = &rich.text;
+        let mut iter = self.buffer.end_iter();
+        self.buffer.insert(&mut iter, text);
+        // Spans: UTF-16 offsets → char offsets.
+        let mut utf16_to_char = Vec::with_capacity(text.len() + 1);
+        for (i, c) in text.chars().enumerate() {
+            for _ in 0..c.len_utf16() {
+                utf16_to_char.push(i as i32);
+            }
+        }
+        let char_count = text.chars().count() as i32;
+        utf16_to_char.push(char_count);
+        let to_char = |u: i32| {
+            utf16_to_char
+                .get(u.max(0) as usize)
+                .copied()
+                .unwrap_or(char_count)
+        };
+        for span in &rich.normalized().spans {
+            let tag = self.mark_tag(span.mark, span.value.as_deref());
+            let s = self.buffer.iter_at_offset(line_start + to_char(span.start));
+            let e = self.buffer.iter_at_offset(line_start + to_char(span.end));
+            self.buffer.apply_tag(&tag, &s, &e);
+        }
+    }
+
+    /// The current content as a document.
+    pub fn document(&self) -> NoteDocument {
+        let mut blocks = Vec::new();
+        for line in 0..self.buffer.line_count() {
+            let id = self.line_id(line).unwrap_or_else(new_id);
+            if let Some(block) = self.block_anchor_on_line(line) {
+                blocks.push(match block {
+                    Block::Attachment(a) => Block::Attachment(AttachmentBlock { id, ..a }),
+                    Block::Divider(_) => Block::Divider(DividerBlock { id }),
+                    other => other,
+                });
+                continue;
+            }
+            let meta = self.line_meta(line);
+            blocks.push(Block::Text(TextBlock {
+                id,
+                style: meta.style,
+                content: self.line_rich_text(line),
+                indent: meta.indent,
+                checked: meta.style == BlockStyle::Checklist && meta.checked,
+                collapsed: meta.collapsed,
+            }));
+        }
+        NoteDocument {
+            version: self.version.get(),
+            blocks,
+        }
+    }
+
+    // endregion
+
+    // region Anchors
+
+    fn insert_block_anchor(&self, iter: &mut gtk::TextIter, block: Block) {
+        let anchor = self.buffer.create_child_anchor(iter);
+        let widget = self.block_widget(&block);
+        self.view.add_child_at_anchor(&widget, &anchor);
+        self.anchors
+            .borrow_mut()
+            .push((anchor, AnchorKind::Block(block)));
+    }
+
+    fn block_widget(&self, block: &Block) -> gtk::Widget {
+        match block {
+            Block::Attachment(a) => self.attachment_widget(a),
+            Block::Divider(_) => {
+                let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+                sep.set_size_request(560, -1);
+                sep.set_margin_top(10);
+                sep.set_margin_bottom(10);
+                sep.upcast()
+            }
+            Block::Table(t) => {
+                let grid = gtk::Grid::builder()
+                    .column_spacing(24)
+                    .row_spacing(8)
+                    .css_classes(["card", "note-table"])
+                    .build();
+                for (r, row) in t.rows.iter().enumerate() {
+                    for c in 0..t.column_count() {
+                        let text = row
+                            .cells
+                            .get(c)
+                            .map(|cell| cell.text.clone())
+                            .unwrap_or_default();
+                        let label = gtk::Label::builder().label(&text).xalign(0.0).build();
+                        if r == 0 && t.header_row {
+                            label.add_css_class("heading");
+                        }
+                        grid.attach(&label, c as i32, r as i32, 1, 1);
+                    }
+                }
+                grid.set_tooltip_text(Some("Tables can be edited in the Android app for now"));
+                grid.upcast()
+            }
+            Block::Unknown(u) => gtk::Label::builder()
+                .label(format!("Content from a newer version ({})", u.block_type))
+                .css_classes(["dim-label"])
+                .build()
+                .upcast(),
+            Block::Text(_) => gtk::Label::new(None).upcast(),
+        }
+    }
+
+    fn attachment_widget(&self, a: &AttachmentBlock) -> gtk::Widget {
+        let loaded = self.host.attachment(&a.attachment_id);
+        if let Some((bytes, mime, _)) = &loaded
+            && mime.starts_with("image/")
+            && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes))
+        {
+            let scale = (520.0 / texture.width() as f64).min(1.0);
+            let picture = gtk::Picture::for_paintable(&texture);
+            picture.set_size_request(
+                (texture.width() as f64 * scale) as i32,
+                (texture.height() as f64 * scale) as i32,
+            );
+            picture.set_can_shrink(true);
+            picture.add_css_class("note-image");
+            return picture.upcast();
+        }
+        let name = loaded
+            .map(|(_, _, name)| name)
+            .unwrap_or_else(|| "Missing attachment".into());
+        let card = gtk::Box::builder().spacing(8).css_classes(["card"]).build();
+        let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
+        icon.set_margin_start(10);
+        card.append(&icon);
+        card.append(
+            &gtk::Label::builder()
+                .label(&name)
+                .margin_end(12)
+                .margin_top(8)
+                .margin_bottom(8)
+                .build(),
+        );
+        card.upcast()
+    }
+
+    fn marker_widget(self: &Rc<Self>, style: BlockStyle) -> gtk::Widget {
+        let widget: gtk::Widget = match style {
+            BlockStyle::Checklist => {
+                let check = gtk::CheckButton::new();
+                check.set_margin_end(6);
+                check.add_css_class("note-check");
+                let this = Rc::downgrade(self);
+                check.connect_toggled(move |c| {
+                    if let Some(this) = this.upgrade() {
+                        this.checkbox_toggled(c);
+                    }
+                });
+                check.upcast()
+            }
+            _ => {
+                let label = gtk::Label::new(Some(if style == BlockStyle::Dashed {
+                    "–"
+                } else {
+                    "•"
+                }));
+                label.set_margin_end(8);
+                label.set_width_chars(2);
+                label.set_xalign(1.0);
+                label.add_css_class("note-marker");
+                label.upcast()
+            }
+        };
+        widget.set_valign(gtk::Align::BaselineFill);
+        widget
+    }
+
+    fn checkbox_toggled(self: &Rc<Self>, check: &gtk::CheckButton) {
+        if self.busy.get() {
+            return;
+        }
+        let target = check.upcast_ref::<gtk::Widget>();
+        let anchor = self
+            .anchors
+            .borrow()
+            .iter()
+            .find(|(_, k)| matches!(k, AnchorKind::Marker(_, w) if w == target))
+            .map(|(a, _)| a.clone());
+        let Some(anchor) = anchor else { return };
+        let line = self.buffer.iter_at_child_anchor(&anchor).line();
+        let checked = check.is_active();
+        self.edit(|this| {
+            let meta = this.line_meta(line);
+            this.set_line_meta(line, LineMeta { checked, ..meta });
+        });
+    }
+
+    // endregion
+
+    // region Normalization
+
+    /// Restores the invariants: one id per line, block anchors alone on their line, list markers
+    /// exactly at the start of list lines, display tags matching the line properties, numbering.
+    fn normalize(self: &Rc<Self>) {
+        self.normalize_ids();
+        let mut line = 0;
+        let mut guard = 0;
+        while line < self.buffer.line_count() {
+            guard += 1;
+            if guard > 100_000 {
+                break;
+            }
+            if self.normalize_line(line) {
+                continue; // the buffer changed; look at this line again
+            }
+            line += 1;
+        }
+        self.normalize_ids();
+        self.update_numbers();
+    }
+
+    /// Every line gets exactly one id mark at its start; marks that ended up inside a line (after
+    /// joining lines) or duplicates on the same line are dropped together with their properties.
+    fn normalize_ids(&self) {
+        let ids: Vec<String> = self.meta.borrow().keys().cloned().collect();
+        for id in ids {
+            match self.buffer.mark(&format!("blk:{id}")) {
+                Some(mark) if self.buffer.iter_at_mark(&mark).starts_line() => {}
+                _ => self.remove_id(&id),
+            }
+        }
+        for line in 0..self.buffer.line_count() {
+            let Some(start) = self.buffer.iter_at_line(line) else {
+                continue;
+            };
+            let ids: Vec<String> = {
+                let meta = self.meta.borrow();
+                start
+                    .marks()
+                    .into_iter()
+                    .filter_map(|m| {
+                        m.name()
+                            .and_then(|n| n.strip_prefix("blk:").map(str::to_owned))
+                    })
+                    .filter(|id| meta.contains_key(id))
+                    .collect()
+            };
+            match ids.split_first() {
+                Some((_, extra)) => extra.iter().for_each(|id| self.remove_id(id)),
+                None => self.new_line_id(line, LineMeta::body()),
+            }
+        }
+    }
+
+    /// Returns true if the buffer text changed so the line must be revisited.
+    fn normalize_line(self: &Rc<Self>, line: i32) -> bool {
+        let Some((start, end)) = self.line_bounds(line) else {
+            return false;
+        };
+        let mut iter = start;
+        let mut block_at = None;
+        let mut markers = Vec::new();
+        while iter < end {
+            if let Some(anchor) = iter.child_anchor() {
+                match self.anchor_kind(&anchor) {
+                    Some(AnchorKind::Block(_)) => block_at = Some(iter.offset()),
+                    Some(AnchorKind::Marker(..)) => markers.push(iter.offset()),
+                    None => {}
+                }
+            }
+            iter.forward_char();
+        }
+        let delete_char = |offset: i32| {
+            let mut a = self.buffer.iter_at_offset(offset);
+            let mut b = a;
+            b.forward_char();
+            self.buffer.delete(&mut a, &mut b);
+        };
+
+        // Block anchors are alone on their line.
+        if let Some(offset) = block_at {
+            if let Some(m) = markers.last() {
+                delete_char(*m);
+                return true;
+            }
+            if offset + 1 < end.offset() {
+                let mut after = self.buffer.iter_at_offset(offset + 1);
+                self.buffer.insert(&mut after, "\n");
+                return true;
+            }
+            if offset > start.offset() {
+                let mut before = self.buffer.iter_at_offset(offset);
+                self.buffer.insert(&mut before, "\n");
+                return true;
+            }
+            self.apply_line_tags(line, LineMeta::body(), false);
+            return false;
+        }
+
+        let meta = self.line_meta(line);
+        // Markers: exactly one, of the right kind, at the start of list lines.
+        for m in markers.iter().rev() {
+            let at_start = *m == start.offset();
+            let kind_ok = matches!(
+                self.buffer.iter_at_offset(*m).child_anchor().and_then(|a| self.anchor_kind(&a)),
+                Some(AnchorKind::Marker(s, _)) if marker_class(s) == marker_class(meta.style)
+            );
+            if !(meta.style.is_list() && at_start && kind_ok) {
+                delete_char(*m);
+                return true;
+            }
+        }
+        if meta.style.is_list() && markers.is_empty() {
+            let id = self.line_id(line);
+            let mut at = self.buffer.iter_at_line(line).unwrap();
+            let anchor = self.buffer.create_child_anchor(&mut at);
+            // Inserting at the line start moved nothing (left gravity), but keep the id at the start.
+            if let Some(id) = id {
+                let mark = self.buffer.mark(&format!("blk:{id}")).unwrap();
+                self.buffer
+                    .move_mark(&mark, &self.buffer.iter_at_line(line).unwrap());
+            }
+            let widget = self.marker_widget(meta.style);
+            self.view.add_child_at_anchor(&widget, &anchor);
+            widget.set_sensitive(self.view.is_editable());
+            self.anchors
+                .borrow_mut()
+                .push((anchor, AnchorKind::Marker(meta.style, widget)));
+            return true;
+        }
+        self.apply_line_tags(line, meta, true);
+        if meta.style == BlockStyle::Checklist
+            && let Some(check) = self
+                .buffer
+                .iter_at_line(line)
+                .and_then(|i| i.child_anchor())
+                .and_then(|a| self.anchor_kind(&a))
+                .and_then(|k| {
+                    if let AnchorKind::Marker(_, w) = k {
+                        w.downcast::<gtk::CheckButton>().ok()
+                    } else {
+                        None
+                    }
+                })
+            && check.is_active() != meta.checked
+        {
+            check.set_active(meta.checked);
+        }
+        false
+    }
+
+    /// Display tags of a line: paragraph style, indent and checked state over the whole line
+    /// including its newline.
+    fn apply_line_tags(&self, line: i32, meta: LineMeta, text_line: bool) {
+        let Some((s, mut e)) = self.line_bounds(line) else {
+            return;
+        };
+        e.forward_char();
+        for style in BlockStyle::ALL {
+            self.buffer
+                .remove_tag(&self.tag(&style_tag_name(*style)), &s, &e);
+        }
+        for n in 1..=MAX_INDENT {
+            self.buffer
+                .remove_tag(&self.tag(&format!("ind:{n}")), &s, &e);
+        }
+        self.buffer.remove_tag(&self.tag("checked"), &s, &e);
+        if !text_line {
+            return;
+        }
+        self.buffer
+            .apply_tag(&self.tag(&style_tag_name(meta.style)), &s, &e);
+        if meta.indent > 0 {
+            self.buffer
+                .apply_tag(&self.tag(&format!("ind:{}", meta.indent)), &s, &e);
+        }
+        if meta.style == BlockStyle::Checklist && meta.checked {
+            self.buffer.apply_tag(&self.tag("checked"), &s, &e);
+        }
+    }
+
+    fn update_numbers(&self) {
+        let mut blocks = Vec::new();
+        let mut markers = Vec::new();
+        for line in 0..self.buffer.line_count() {
+            if self.block_anchor_on_line(line).is_some() {
+                blocks.push(Block::Divider(DividerBlock { id: String::new() }));
+                markers.push(None);
+                continue;
+            }
+            let meta = self.line_meta(line);
+            let mut block = TextBlock::new(meta.style, RichText::default());
+            block.indent = meta.indent;
+            blocks.push(Block::Text(block));
+            let marker = self
+                .buffer
+                .iter_at_line(line)
+                .and_then(|i| i.child_anchor())
+                .and_then(|a| self.anchor_kind(&a));
+            markers.push(marker.map(|m| (m, meta.indent)));
+        }
+        for (number, marker) in list_numbers(&blocks).into_iter().zip(markers) {
+            if let (Some(n), Some((AnchorKind::Marker(BlockStyle::Numbered, w), indent))) =
+                (number, marker)
+                && let Some(label) = w.downcast_ref::<gtk::Label>()
+            {
+                let text = number_label(n, indent);
+                if label.text() != text {
+                    label.set_text(&text);
+                }
+            }
+        }
+    }
+
+    // endregion
+
+    // region Editing signals
+
+    fn connect_signals(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.buffer.connect_insert_text(move |buffer, iter, text| {
+            let Some(this) = this.upgrade() else { return };
+            if !this.busy.get() {
+                this.before_insert(buffer, iter, text);
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.buffer.connect_delete_range(move |_, start, end| {
+            let Some(this) = this.upgrade() else { return };
+            if this.busy.get() {
+                return;
+            }
+            // Backspace right after a list marker removes the list style (like Apple Notes).
+            if end.offset() - start.offset() == 1
+                && let Some(anchor) = start.child_anchor()
+                && matches!(this.anchor_kind(&anchor), Some(AnchorKind::Marker(..)))
+            {
+                *this.pending_unlist.borrow_mut() =
+                    Some(this.buffer.create_mark(None, start, true));
+            }
+        });
+        // Post-processing after the user action, when no iterators are outstanding.
+        let this = Rc::downgrade(self);
+        self.buffer.connect_end_user_action(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            if !this.busy.get() && !this.loading.get() {
+                this.after_user_action();
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.buffer.connect_mark_set(move |_, _, mark| {
+            let Some(this) = this.upgrade() else { return };
+            if !this.inserting.get() && !this.busy.get() && mark.name().as_deref() == Some("insert")
+            {
+                *this.pending_marks.borrow_mut() = None;
+            }
+        });
+
+        // Ctrl+click opens links.
+        let click = gtk::GestureClick::new();
+        let this = Rc::downgrade(self);
+        click.connect_released(move |gesture, _, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            if !gesture
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK)
+            {
+                return;
+            }
+            let (bx, by) =
+                this.view
+                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            if let Some(iter) = this.view.iter_at_location(bx, by) {
+                for (mark, value) in Self::marks_of(&iter.tags()) {
+                    if let (Mark::Link, Some(url)) = (mark, value) {
+                        this.host.open_link(&url);
+                    }
+                }
+            }
+        });
+        self.view.add_controller(click);
+
+        // Tab / Shift+Tab indent list items and quotes.
+        let keys = gtk::EventControllerKey::new();
+        let this = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if this.view.is_editable() && (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab) {
+                let style = this.line_meta(this.cursor_line()).style;
+                if style.is_list() || style == BlockStyle::Quote {
+                    let back = state.contains(gdk::ModifierType::SHIFT_MASK)
+                        || key == gdk::Key::ISO_Left_Tab;
+                    this.indent(if back { -1 } else { 1 });
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.view.add_controller(keys);
+    }
+
+    fn before_insert(
+        self: &Rc<Self>,
+        buffer: &gtk::TextBuffer,
+        iter: &mut gtk::TextIter,
+        text: &str,
+    ) {
+        let line = iter.line();
+        // Never type into a block line: add a new line next to it instead.
+        if self.block_anchor_on_line(line).is_some() {
+            buffer.stop_signal_emission_by_name("insert-text");
+            let (offset, at_start, text) = (iter.offset(), iter.starts_line(), text.to_owned());
+            let this = self.clone();
+            glib::idle_add_local_once(move || {
+                let mut at = this.buffer.iter_at_offset(offset);
+                let insert = if at_start {
+                    format!("{text}\n")
+                } else {
+                    format!("\n{text}")
+                };
+                this.buffer.begin_user_action();
+                this.buffer.insert(&mut at, &insert);
+                this.buffer.end_user_action();
+            });
+            return;
+        }
+        // Text goes after the list marker, never before it: moving the insert position does not
+        // change the buffer, so it is allowed here.
+        if iter.starts_line()
+            && iter
+                .child_anchor()
+                .is_some_and(|a| matches!(self.anchor_kind(&a), Some(AnchorKind::Marker(..))))
+        {
+            iter.forward_char();
+        }
+        // Enter on an empty list item ends the list instead of adding an item. Only the line's
+        // properties change here; the marker is removed when the user action ends.
+        if text == "\n" {
+            let meta = self.line_meta(line);
+            if meta.style.is_list() && self.line_rich_text(line).text.is_empty() {
+                buffer.stop_signal_emission_by_name("insert-text");
+                self.set_line_meta(
+                    line,
+                    LineMeta {
+                        style: BlockStyle::Body,
+                        indent: 0,
+                        ..meta
+                    },
+                );
+                return;
+            }
+        }
+        self.inserting.set(true);
+        let at_line_start = iter.starts_line()
+            || (iter.line_offset() == 1 && {
+                let mut before = *iter;
+                before.backward_char();
+                before.child_anchor().is_some()
+            });
+        *self.pending_insert.borrow_mut() = Some((
+            buffer.create_mark(None, iter, true),
+            text.chars().count() as i32,
+            text.to_owned(),
+            at_line_start,
+        ));
+    }
+
+    fn after_user_action(self: &Rc<Self>) {
+        let pending = self.pending_insert.borrow_mut().take();
+        let unlist = self.pending_unlist.borrow_mut().take();
+        if pending.is_none() && unlist.is_none() {
+            // Deletions and other edits still need normalizing.
+            self.busy.set(true);
+            self.normalize();
+            self.busy.set(false);
+            self.inserting.set(false);
+            self.notify();
+            return;
+        }
+        self.busy.set(true);
+        if let Some(mark) = unlist {
+            let line = self.buffer.iter_at_mark(&mark).line();
+            self.buffer.delete_mark(&mark);
+            self.set_line_meta(
+                line,
+                LineMeta {
+                    style: BlockStyle::Body,
+                    indent: 0,
+                    ..self.line_meta(line)
+                },
+            );
+        }
+        if let Some((mark, len, text, at_line_start)) = pending {
+            let start = self.buffer.iter_at_mark(&mark);
+            self.buffer.delete_mark(&mark);
+            let start_offset = start.offset();
+            let first_line = start.line();
+            self.apply_typing_marks(start_offset, start_offset + len);
+            let new_lines = text.matches('\n').count() as i32;
+            if new_lines > 0 {
+                self.assign_new_lines(
+                    first_line,
+                    new_lines,
+                    at_line_start && text.starts_with('\n'),
+                );
+            }
+            if text == " " {
+                self.apply_markdown_shortcut(start_offset + 1);
+            }
+        }
+        self.normalize();
+        self.busy.set(false);
+        self.inserting.set(false);
+        self.notify();
+    }
+
+    /// Ids and styles for lines created by typing `\n`. A line created with Enter continues
+    /// lists, quotes and code; other styles continue as body text. Enter at the very start of a
+    /// line pushes the whole block down, so it keeps its id and style.
+    fn assign_new_lines(&self, first_line: i32, count: i32, pushed_down: bool) {
+        let origin = self.line_meta(first_line);
+        let continued = if origin.style.continues_on_enter() {
+            LineMeta::with_style(origin.style, origin.indent)
+        } else {
+            LineMeta::body()
+        };
+        if pushed_down {
+            // The id mark (left gravity) stayed on the new empty line above: move it down.
+            if let Some(id) = self.line_id(first_line) {
+                let target = self.buffer.iter_at_line(first_line + count).unwrap();
+                let mark = self.buffer.mark(&format!("blk:{id}")).unwrap();
+                self.buffer.move_mark(&mark, &target);
+            }
+            for line in first_line..first_line + count {
+                self.new_line_id(line, continued);
+            }
+        } else {
+            for line in first_line + 1..=first_line + count {
+                if let Some(id) = self.line_id(line) {
+                    self.remove_id(&id);
+                }
+                self.new_line_id(line, continued);
+            }
+        }
+    }
+
+    fn notify(&self) {
+        if self.loading.get() {
+            return;
+        }
+        if let Some(f) = self.on_change.borrow().as_ref() {
+            f();
+        }
+    }
+
+    /// Inserted text gets the marks of the character before it (links and mentions do not
+    /// grow), or the marks toggled with an empty selection.
+    fn apply_typing_marks(&self, start: i32, end: i32) {
+        let s = self.buffer.iter_at_offset(start);
+        let e = self.buffer.iter_at_offset(end);
+        let marks = match self.pending_marks.borrow_mut().take() {
+            Some(marks) => marks,
+            None => {
+                let mut before = s;
+                if before.starts_line() || !before.backward_char() || before.char() == OBJECT {
+                    Vec::new()
+                } else {
+                    Self::marks_of(&before.tags())
+                        .into_iter()
+                        .filter(|(mark, value)| {
+                            !ATOMIC.contains(mark)
+                                || e.has_tag(&self.mark_tag(*mark, value.as_deref()))
+                        })
+                        .collect()
+                }
+            }
+        };
+        for tag in Self::tags_in(&s, &e) {
+            if tag.name().is_some_and(|n| n.starts_with("m:")) {
+                self.buffer.remove_tag(&tag, &s, &e);
+            }
+        }
+        for (mark, value) in marks {
+            self.buffer
+                .apply_tag(&self.mark_tag(mark, value.as_deref()), &s, &e);
+        }
+    }
+
+    fn tags_in(start: &gtk::TextIter, end: &gtk::TextIter) -> Vec<gtk::TextTag> {
+        let mut tags: Vec<gtk::TextTag> = Vec::new();
+        let mut iter = *start;
+        while iter < *end {
+            for tag in iter.tags() {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            iter.forward_char();
+        }
+        tags
+    }
+
+    /// `- `, `[] `, `1. `, `# ` … at the start of a body line turn it into that style.
+    fn apply_markdown_shortcut(&self, cursor: i32) {
+        let iter = self.buffer.iter_at_offset(cursor);
+        let line = iter.line();
+        let meta = self.line_meta(line);
+        if meta.style != BlockStyle::Body {
+            return;
+        }
+        let start = self.buffer.iter_at_line(line).unwrap();
+        let prefix = self.buffer.text(&start, &iter, false).to_string();
+        if let Some((len, style)) = match_markdown_shortcut(&prefix)
+            && len == prefix.chars().count()
+        {
+            let mut s = start;
+            let mut e = iter;
+            self.buffer.delete(&mut s, &mut e);
+            self.set_line_meta(line, LineMeta::with_style(style, 0));
+        }
+    }
+
+    // endregion
+
+    // region Commands
+
+    fn selected_lines(&self) -> (i32, i32) {
+        match self.buffer.selection_bounds() {
+            Some((s, e)) => {
+                let last = if e.starts_line() && e.line() > s.line() {
+                    e.line() - 1
+                } else {
+                    e.line()
+                };
+                (s.line(), last)
+            }
+            None => {
+                let l = self.cursor_line();
+                (l, l)
+            }
+        }
+    }
+
+    /// Runs a programmatic edit as one undoable user action, then normalizes and saves.
+    fn edit(self: &Rc<Self>, f: impl FnOnce(&Rc<Self>)) {
+        if !self.view.is_editable() {
+            return;
+        }
+        self.busy.set(true);
+        self.buffer.begin_user_action();
+        f(self);
+        self.normalize();
+        self.buffer.end_user_action();
+        self.busy.set(false);
+        self.notify();
+    }
+
+    fn set_styles(self: &Rc<Self>, first: i32, last: i32, style: BlockStyle) {
+        self.edit(|this| {
+            for line in first..=last {
+                if this.block_anchor_on_line(line).is_none() {
+                    let meta = this.line_meta(line);
+                    this.set_line_meta(
+                        line,
+                        LineMeta {
+                            checked: meta.checked,
+                            ..LineMeta::with_style(style, meta.indent)
+                        },
+                    );
+                }
+            }
+        });
+    }
+
+    /// Sets the paragraph style of the selected lines.
+    pub fn set_style(self: &Rc<Self>, style: BlockStyle) {
+        let (first, last) = self.selected_lines();
+        self.set_styles(first, last, style);
+    }
+
+    /// Turns the selected lines into a list of `style`, or back into body text if they all are.
+    pub fn toggle_list(self: &Rc<Self>, style: BlockStyle) {
+        let (first, last) = self.selected_lines();
+        let all = (first..=last).all(|l| self.line_meta(l).style == style);
+        self.set_styles(first, last, if all { BlockStyle::Body } else { style });
+    }
+
+    pub fn indent(self: &Rc<Self>, delta: i32) {
+        let (first, last) = self.selected_lines();
+        self.edit(|this| {
+            for line in first..=last {
+                let meta = this.line_meta(line);
+                if meta.style.is_list() || meta.style == BlockStyle::Quote {
+                    this.set_line_meta(
+                        line,
+                        LineMeta {
+                            indent: (meta.indent + delta).clamp(0, MAX_INDENT),
+                            ..meta
+                        },
+                    );
+                }
+            }
+        });
+    }
+
+    /// Bold, italic … on the selection; with an empty selection for the next typed text.
+    pub fn toggle_mark(self: &Rc<Self>, mark: Mark) {
+        let Some((s, e)) = self.buffer.selection_bounds() else {
+            let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+            let mut current = self.pending_marks.borrow().clone().unwrap_or_else(|| {
+                let mut before = cursor;
+                if before.starts_line() || !before.backward_char() {
+                    Vec::new()
+                } else {
+                    Self::marks_of(&before.tags())
+                }
+            });
+            if let Some(pos) = current.iter().position(|(m, _)| *m == mark) {
+                current.remove(pos);
+            } else {
+                current.push((mark, None));
+            }
+            *self.pending_marks.borrow_mut() = Some(current);
+            return;
+        };
+        let tag = self.mark_tag(mark, None);
+        let mut all = true;
+        let mut iter = s;
+        while iter < e {
+            if iter.char() != '\n' && iter.char() != OBJECT && !iter.has_tag(&tag) {
+                all = false;
+                break;
+            }
+            iter.forward_char();
+        }
+        let (so, eo) = (s.offset(), e.offset());
+        self.edit(|this| {
+            let (s, e) = (
+                this.buffer.iter_at_offset(so),
+                this.buffer.iter_at_offset(eo),
+            );
+            if all {
+                this.buffer.remove_tag(&tag, &s, &e);
+            } else {
+                this.buffer.apply_tag(&tag, &s, &e);
+            }
+        });
+    }
+
+    /// The URL of the link at the cursor or selection start, if any.
+    pub fn link_at_cursor(&self) -> Option<String> {
+        let iter = match self.buffer.selection_bounds() {
+            Some((s, _)) => s,
+            None => self.buffer.iter_at_mark(&self.buffer.get_insert()),
+        };
+        Self::marks_of(&iter.tags())
+            .into_iter()
+            .find(|(m, _)| *m == Mark::Link)
+            .and_then(|(_, v)| v)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.buffer.has_selection()
+    }
+
+    /// Links the selection to `url` (empty removes links).
+    pub fn set_link(self: &Rc<Self>, url: &str) {
+        let Some((s, e)) = self.buffer.selection_bounds() else {
+            return;
+        };
+        let (so, eo) = (s.offset(), e.offset());
+        let url = url.trim().to_owned();
+        self.edit(|this| {
+            let (s, e) = (
+                this.buffer.iter_at_offset(so),
+                this.buffer.iter_at_offset(eo),
+            );
+            for tag in Self::tags_in(&s, &e) {
+                if tag
+                    .name()
+                    .and_then(|n| parse_mark_tag(&n))
+                    .is_some_and(|(m, _)| m == Mark::Link)
+                {
+                    this.buffer.remove_tag(&tag, &s, &e);
+                }
+            }
+            if !url.is_empty() {
+                this.buffer
+                    .apply_tag(&this.mark_tag(Mark::Link, Some(&url)), &s, &e);
+            }
+        });
+    }
+
+    /// Inserts a block (attachment, divider) on its own line after the cursor's line, followed
+    /// by an empty body line to continue typing.
+    pub fn insert_block(self: &Rc<Self>, block: Block) {
+        let line = self.cursor_line();
+        self.edit(|this| {
+            let (_, end) = this.line_bounds(line).unwrap();
+            let mut at = end;
+            this.buffer.insert(&mut at, "\n");
+            let block_start = at.offset();
+            let mut at = this.buffer.iter_at_offset(block_start);
+            this.insert_block_anchor(&mut at, block);
+            let mut after = this.buffer.iter_at_offset(block_start + 1);
+            this.buffer.insert(&mut after, "\n");
+            this.normalize_ids();
+            this.buffer
+                .place_cursor(&this.buffer.iter_at_offset(block_start + 2));
+        });
+    }
+
+    // endregion
+
+    // region Test helpers
+
+    /// Types `text` at the cursor as if entered with the keyboard (for tests).
+    #[doc(hidden)]
+    pub fn type_text(&self, text: &str) {
+        self.buffer.begin_user_action();
+        self.buffer.insert_interactive_at_cursor(text, true);
+        self.buffer.end_user_action();
+    }
+
+    #[doc(hidden)]
+    pub fn move_to_end(&self) {
+        self.buffer.place_cursor(&self.buffer.end_iter());
+    }
+
+    /// Places the cursor at the start of the text of the line containing `text` (after a
+    /// list marker) and presses Backspace (for tests).
+    #[doc(hidden)]
+    pub fn backspace_at_start_of(&self, text: &str) {
+        for line in 0..self.buffer.line_count() {
+            if self.line_rich_text(line).text == text {
+                let mut iter = self.buffer.iter_at_line(line).unwrap();
+                if iter.child_anchor().is_some() {
+                    iter.forward_char();
+                }
+                self.buffer.place_cursor(&iter);
+                self.buffer.backspace(&mut iter, true, true);
+                return;
+            }
+        }
+    }
+
+    /// Clicks the checkbox of the line containing `text` (for tests).
+    #[doc(hidden)]
+    pub fn check_item(&self, text: &str) {
+        for line in 0..self.buffer.line_count() {
+            if self.line_rich_text(line).text == text {
+                let kind = self
+                    .buffer
+                    .iter_at_line(line)
+                    .and_then(|i| i.child_anchor())
+                    .and_then(|a| self.anchor_kind(&a));
+                if let Some(AnchorKind::Marker(_, w)) = kind
+                    && let Some(check) = w.downcast_ref::<gtk::CheckButton>()
+                {
+                    check.set_active(!check.is_active());
+                }
+            }
+        }
+    }
+
+    // endregion
+}

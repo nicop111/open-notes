@@ -1,0 +1,24 @@
+[package]
+name = "opennotes-gtk"
+description = "Open Notes desktop client with GTK 4 and libadwaita (GNOME design)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "opennotes_gtk"
+path = "src/lib.rs"
+
+[[bin]]
+name = "open-notes"
+path = "src/main.rs"
+
+[dependencies]
+opennotes-app.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+
+[dev-dependencies]
+zeroize = "1"

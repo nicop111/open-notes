@@ -1,17 +1,18 @@
 [workspace]
 resolver = "3"
-members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store"]
+members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store", "desktop/opennotes-app", "desktop/opennotes-gtk"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.92"
 license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
 opennotes-core = { path = "core/opennotes-core" }
 opennotes-store = { path = "core/opennotes-store" }
+opennotes-app = { path = "desktop/opennotes-app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

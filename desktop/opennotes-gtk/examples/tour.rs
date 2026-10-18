@@ -1,0 +1,157 @@
+//! A scripted tour through the real window for visual checks and smoke tests:
+//! `cargo run -p opennotes-gtk --example tour -- <screenshot dir> [backup file] [password]`.
+//! Uses a temporary data directory and an in-memory key store (never the system keyring).
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use opennotes_app::{AppPaths, KeyStore, Startup};
+use opennotes_gtk::window::Window;
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct MemoryKeys(RefCell<Option<Vec<u8>>>);
+
+impl KeyStore for MemoryKeys {
+    fn load(&self) -> opennotes_app::Result<Option<Zeroizing<Vec<u8>>>> {
+        Ok(self.0.borrow().clone().map(Zeroizing::new))
+    }
+    fn save(&self, key: &[u8]) -> opennotes_app::Result<()> {
+        *self.0.borrow_mut() = Some(key.to_vec());
+        Ok(())
+    }
+}
+
+type Step = (&'static str, Box<dyn Fn(&Rc<Window>)>);
+
+fn main() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let out = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "tour".into()));
+    let backup = args.get(2).cloned();
+    let password = args.get(3).cloned();
+    std::fs::create_dir_all(&out).unwrap();
+
+    let app = adw::Application::new(
+        Some("com.example.OpenNotes.Tour"),
+        gio::ApplicationFlags::NON_UNIQUE,
+    );
+    app.connect_activate(move |app| {
+        opennotes_gtk::install_css();
+        let data = std::env::temp_dir().join(format!("opennotes-tour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = AppPaths::in_dir(&data);
+        let Ok(Startup::Ready(mut session)) = opennotes_app::start(&paths, &MemoryKeys::default())
+        else {
+            panic!("start")
+        };
+        if let Some(backup) = &backup {
+            let result = session
+                .import_backup(std::path::Path::new(backup), password.as_deref())
+                .expect("import");
+            println!("imported {} notes", result.notes_added);
+        }
+        let window = Window::new(app, session);
+        window.window.set_default_size(1400, 900);
+        window.window.present();
+
+        let steps: Vec<Step> = vec![
+            ("01-all-notes", Box::new(|_| {})),
+            ("02-groceries", Box::new(|w| w.test_open_note("Groceries"))),
+            (
+                "03-folder-work",
+                Box::new(|w| w.test_select_sidebar("Work")),
+            ),
+            (
+                "04-new-note",
+                Box::new(|w| {
+                    w.test_select_sidebar("All Notes");
+                    w.test_new_note();
+                    let e = w.editor();
+                    e.type_text("Desktop test");
+                    e.type_text("\n");
+                    e.type_text("Plain text with a #desktop tag");
+                    e.type_text("\n");
+                    e.type_text("-");
+                    e.type_text(" ");
+                    e.type_text("first item");
+                    e.type_text("\n");
+                    e.type_text("second item");
+                    e.type_text("\n");
+                    e.type_text("\n");
+                    e.type_text("[]");
+                    e.type_text(" ");
+                    e.type_text("buy milk");
+                    e.type_text("\n");
+                    e.type_text("call Ada");
+                    e.type_text("\n");
+                    e.type_text("\n");
+                    e.type_text("1.");
+                    e.type_text(" ");
+                    e.type_text("one");
+                    e.type_text("\n");
+                    e.type_text("two");
+                    e.type_text("\n");
+                    e.type_text("\n");
+                    e.toggle_mark(opennotes_app::opennotes_core::Mark::Bold);
+                    e.type_text("bold");
+                    e.toggle_mark(opennotes_app::opennotes_core::Mark::Bold);
+                    e.type_text(" and normal");
+                }),
+            ),
+            (
+                "04b-edited",
+                Box::new(|w| {
+                    w.editor().backspace_at_start_of("two");
+                    w.editor().check_item("buy milk");
+                }),
+            ),
+            ("05-search", Box::new(|w| w.test_search("milk"))),
+            (
+                "06-medium-width",
+                Box::new(|w| {
+                    w.test_search("");
+                    w.window.set_default_size(820, 760);
+                }),
+            ),
+            (
+                "07-narrow-width",
+                Box::new(|w| w.window.set_default_size(420, 760)),
+            ),
+        ];
+        let index = Rc::new(Cell::new(0usize));
+        let new_note = Rc::new(RefCell::new(None::<String>));
+        let app = app.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(1500), {
+            let out = out.clone();
+            move || {
+                let i = index.get();
+                if i > 0 {
+                    window.test_snapshot(&out.join(format!("{}.png", steps[i - 1].0)));
+                    if steps[i - 1].0 == "04b-edited" {
+                        *new_note.borrow_mut() = window.test_current_note();
+                    }
+                }
+                if i == steps.len() {
+                    // Print what was saved for the typed note.
+                    window.window.close();
+                    if let Some(id) = new_note.borrow().clone() {
+                        let doc = window.session().store.document(&id).expect("saved note");
+                        println!(
+                            "{}",
+                            opennotes_app::opennotes_core::codec::encode_document(&doc).unwrap()
+                        );
+                    }
+                    app.quit();
+                    return glib::ControlFlow::Break;
+                }
+                (steps[i].1)(&window);
+                index.set(i + 1);
+                glib::ControlFlow::Continue
+            }
+        });
+    });
+    app.run_with_args::<&str>(&[])
+}
