@@ -127,8 +127,9 @@ fun NotesListScreen(
         folderLabel = { note ->
             val folderId = note.folderId
             when {
-                // All Notes: the full path, e.g. "A / B / C".
-                filter == NoteFilter.All -> if (folderId == null) DEFAULT_FOLDER_NAME else pathLabel(folderId)
+                // Views that mix folders (All Notes, smart folders, tags): the full path, e.g. "A / B / C".
+                filter == NoteFilter.All || filter is NoteFilter.Smart || filter is NoteFilter.WithTag ->
+                    if (folderId == null) DEFAULT_FOLDER_NAME else pathLabel(folderId)
                 // Inside a folder: the path below it for notes in subfolders, e.g. "B / C" in A.
                 shownFolderId != null && folderId != null && folderId != shownFolderId -> pathLabel(folderId, below = shownFolderId)
                 else -> null
