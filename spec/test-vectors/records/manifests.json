@@ -1,0 +1,42 @@
+{
+  "description": "manifest.json of backups and shared notes.",
+  "type": "manifest",
+  "cases": [
+    {
+      "input": {
+        "format": "open-notes-backup",
+        "version": 1,
+        "exportedAt": 1700000000000,
+        "noteCount": 12,
+        "app": "open-notes-android"
+      },
+      "expected": {
+        "encoded": {
+          "format": "open-notes-backup",
+          "version": 1,
+          "exportedAt": 1700000000000,
+          "noteCount": 12,
+          "app": "open-notes-android"
+        }
+      }
+    },
+    {
+      "input": {
+        "format": "open-notes-note",
+        "version": 1,
+        "exportedAt": 5,
+        "noteCount": 1,
+        "app": "open-notes-linux"
+      },
+      "expected": {
+        "encoded": {
+          "format": "open-notes-note",
+          "version": 1,
+          "exportedAt": 5,
+          "noteCount": 1,
+          "app": "open-notes-linux"
+        }
+      }
+    }
+  ]
+}

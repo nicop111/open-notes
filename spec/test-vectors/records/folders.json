@@ -1,0 +1,72 @@
+{
+  "description": "Folder records: optional fields omitted when null, defaults written, unknown fields ignored.",
+  "type": "folder",
+  "cases": [
+    {
+      "input": {
+        "id": "f1",
+        "name": "Work",
+        "parentId": null,
+        "sortOrder": 2,
+        "createdAt": 1700000000000,
+        "updatedAt": 1700000005000,
+        "deletedAt": null,
+        "revision": 4
+      },
+      "expected": {
+        "encoded": {
+          "id": "f1",
+          "name": "Work",
+          "sortOrder": 2,
+          "createdAt": 1700000000000,
+          "updatedAt": 1700000005000,
+          "revision": 4
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "f2",
+        "name": "Alpha",
+        "parentId": "f1",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "futureField": {
+          "x": 1
+        }
+      },
+      "expected": {
+        "encoded": {
+          "id": "f2",
+          "name": "Alpha",
+          "parentId": "f1",
+          "sortOrder": 0,
+          "createdAt": 1,
+          "updatedAt": 2,
+          "revision": 0
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "f3",
+        "name": "",
+        "createdAt": 1,
+        "updatedAt": 3,
+        "deletedAt": 3,
+        "revision": 9
+      },
+      "expected": {
+        "encoded": {
+          "id": "f3",
+          "name": "",
+          "sortOrder": 0,
+          "createdAt": 1,
+          "updatedAt": 3,
+          "deletedAt": 3,
+          "revision": 9
+        }
+      }
+    }
+  ]
+}

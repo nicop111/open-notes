@@ -1,0 +1,25 @@
+{
+  "description": "A document without blocks.",
+  "input": {
+    "version": 1,
+    "blocks": []
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": []
+    },
+    "title": "",
+    "plainText": "",
+    "preview": "",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [],
+    "hidden": [],
+    "markdown": "\n"
+  }
+}

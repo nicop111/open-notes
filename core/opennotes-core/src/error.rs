@@ -28,3 +28,12 @@ impl From<std::io::Error> for Error {
         Error::Io(e.to_string())
     }
 }
+
+impl From<zip::result::ZipError> for Error {
+    fn from(e: zip::result::ZipError) -> Self {
+        match e {
+            zip::result::ZipError::Io(io) => Error::Io(io.to_string()),
+            other => Error::InvalidData(other.to_string()),
+        }
+    }
+}

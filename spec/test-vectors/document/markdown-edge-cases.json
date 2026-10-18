@@ -1,0 +1,520 @@
+{
+  "description": "Markdown escaping, overlapping spans, spaces at span edges, code spans, links with styles, unnormalized and out-of-range spans, ragged tables without header, deep indents and quotes.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "m1",
+        "style": "body",
+        "content": {
+          "text": "a*b_c [x] ~y~ `z` \\ | pipe",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "m2",
+        "style": "body",
+        "content": {
+          "text": "one two three",
+          "spans": [
+            {
+              "start": 0,
+              "end": 7,
+              "type": "bold"
+            },
+            {
+              "start": 4,
+              "end": 13,
+              "type": "italic"
+            },
+            {
+              "start": 3,
+              "end": 8,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "m3",
+        "style": "body",
+        "content": {
+          "text": " spaced  word ",
+          "spans": [
+            {
+              "start": 0,
+              "end": 14,
+              "type": "bold"
+            },
+            {
+              "start": 0,
+              "end": 14,
+              "type": "link",
+              "value": "https://e.x/a_b"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "m4",
+        "style": "body",
+        "content": {
+          "text": "dup",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "bold"
+            },
+            {
+              "start": 1,
+              "end": 3,
+              "type": "bold"
+            },
+            {
+              "start": 2,
+              "end": 99,
+              "type": "strike"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "m5",
+        "style": "bullet",
+        "content": {
+          "text": "level 3",
+          "spans": []
+        },
+        "indent": 3
+      },
+      {
+        "type": "text",
+        "id": "m6",
+        "style": "numbered",
+        "content": {
+          "text": "deep",
+          "spans": []
+        },
+        "indent": 6
+      },
+      {
+        "type": "text",
+        "id": "m7",
+        "style": "checklist",
+        "content": {
+          "text": "done",
+          "spans": [
+            {
+              "start": 0,
+              "end": 4,
+              "type": "mention",
+              "value": "Bob"
+            }
+          ]
+        },
+        "checked": true
+      },
+      {
+        "type": "text",
+        "id": "m8",
+        "style": "quote",
+        "content": {
+          "text": "nested quote",
+          "spans": []
+        },
+        "indent": 2
+      },
+      {
+        "type": "text",
+        "id": "m9",
+        "style": "monospaced",
+        "content": {
+          "text": "let *x* = 1;",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "bold"
+            }
+          ]
+        }
+      },
+      {
+        "type": "table",
+        "id": "m10",
+        "headerRow": false,
+        "rows": [
+          {
+            "id": "r1",
+            "cells": [
+              {
+                "text": "a|b",
+                "spans": []
+              }
+            ]
+          },
+          {
+            "id": "r2",
+            "cells": [
+              {
+                "text": "c",
+                "spans": [
+                  {
+                    "start": 0,
+                    "end": 1,
+                    "type": "bold"
+                  }
+                ]
+              },
+              {
+                "text": "d\ne",
+                "spans": []
+              },
+              {
+                "text": "",
+                "spans": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "id": "m11",
+        "headerRow": true,
+        "rows": []
+      },
+      {
+        "type": "attachment",
+        "id": "m12",
+        "attachmentId": "att-2",
+        "caption": "[shot]"
+      },
+      {
+        "type": "text",
+        "id": "m13",
+        "style": "subheading",
+        "content": {
+          "text": "",
+          "spans": []
+        }
+      },
+      {
+        "type": "future",
+        "id": "m14"
+      },
+      {
+        "type": "text",
+        "id": "m15",
+        "style": "body",
+        "content": {
+          "text": "  trailing  ",
+          "spans": []
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "m1",
+          "style": "body",
+          "content": {
+            "text": "a*b_c [x] ~y~ `z` \\ | pipe",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m2",
+          "style": "body",
+          "content": {
+            "text": "one two three",
+            "spans": [
+              {
+                "start": 0,
+                "end": 7,
+                "type": "bold"
+              },
+              {
+                "start": 4,
+                "end": 13,
+                "type": "italic"
+              },
+              {
+                "start": 3,
+                "end": 8,
+                "type": "code"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m3",
+          "style": "body",
+          "content": {
+            "text": " spaced  word ",
+            "spans": [
+              {
+                "start": 0,
+                "end": 14,
+                "type": "bold"
+              },
+              {
+                "start": 0,
+                "end": 14,
+                "type": "link",
+                "value": "https://e.x/a_b"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m4",
+          "style": "body",
+          "content": {
+            "text": "dup",
+            "spans": [
+              {
+                "start": 0,
+                "end": 2,
+                "type": "bold"
+              },
+              {
+                "start": 1,
+                "end": 3,
+                "type": "bold"
+              },
+              {
+                "start": 2,
+                "end": 99,
+                "type": "strike"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m5",
+          "style": "bullet",
+          "content": {
+            "text": "level 3",
+            "spans": []
+          },
+          "indent": 3,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m6",
+          "style": "numbered",
+          "content": {
+            "text": "deep",
+            "spans": []
+          },
+          "indent": 6,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m7",
+          "style": "checklist",
+          "content": {
+            "text": "done",
+            "spans": [
+              {
+                "start": 0,
+                "end": 4,
+                "type": "mention",
+                "value": "Bob"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": true,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m8",
+          "style": "quote",
+          "content": {
+            "text": "nested quote",
+            "spans": []
+          },
+          "indent": 2,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "m9",
+          "style": "monospaced",
+          "content": {
+            "text": "let *x* = 1;",
+            "spans": [
+              {
+                "start": 0,
+                "end": 3,
+                "type": "bold"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "table",
+          "id": "m10",
+          "rows": [
+            {
+              "id": "r1",
+              "cells": [
+                {
+                  "text": "a|b",
+                  "spans": []
+                }
+              ]
+            },
+            {
+              "id": "r2",
+              "cells": [
+                {
+                  "text": "c",
+                  "spans": [
+                    {
+                      "start": 0,
+                      "end": 1,
+                      "type": "bold"
+                    }
+                  ]
+                },
+                {
+                  "text": "d\ne",
+                  "spans": []
+                },
+                {
+                  "text": "",
+                  "spans": []
+                }
+              ]
+            }
+          ],
+          "headerRow": false
+        },
+        {
+          "type": "table",
+          "id": "m11",
+          "rows": [],
+          "headerRow": true
+        },
+        {
+          "type": "attachment",
+          "id": "m12",
+          "attachmentId": "att-2",
+          "caption": "[shot]"
+        },
+        {
+          "type": "text",
+          "id": "m13",
+          "style": "subheading",
+          "content": {
+            "text": "",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "future",
+          "id": "m14"
+        },
+        {
+          "type": "text",
+          "id": "m15",
+          "style": "body",
+          "content": {
+            "text": "  trailing  ",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        }
+      ]
+    },
+    "title": "a*b_c [x] ~y~ `z` \\ | pipe",
+    "plainText": "a*b_c [x] ~y~ `z` \\ | pipe\none two three\n spaced  word \ndup\nlevel 3\ndeep\ndone\nnested quote\nlet *x* = 1;\na|b\nc d\ne \n[shot]\n\n  trailing  ",
+    "preview": "one two three spaced  word dup level 3 deep done nested quote let *x* = 1; a|b c d\ne [shot] trailing",
+    "tags": [],
+    "mentions": [
+      "Bob"
+    ],
+    "checklist": {
+      "done": 1,
+      "total": 1
+    },
+    "numbering": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      1,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "markdown": "a\\*b\\_c \\[x\\] \\~y\\~ \\`z\\` \\\\ | pipe\n\n**one****` `**_**`two`**__` `__three_\n\n [**spaced  word**](https://e.x/a_b) \n\n**du**~~**p**~~\n\n            * level 3\n                        1. deep\n- [x] done\n\n> > > nested quote\n\n```\nlet *x* = 1;\n```\n\n|  |  |  |\n| --- | --- | --- |\n| a\\|b |  |  |\n| **c** | d\ne |  |\n\n\n\n![\\[shot\\]](att-2)\n\n### \n\n\n\n  trailing\n"
+  }
+}

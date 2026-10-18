@@ -78,9 +78,10 @@ fn table(block: &TableBlock) -> String {
     lines.join("\n")
 }
 
-/// Renders inline marks. Each segment between span boundaries is wrapped in all marks covering
+/// Renders inline marks of the normalized spans. Each segment between span boundaries is wrapped in all marks covering
 /// it, so overlapping spans always produce valid Markdown.
-pub fn inline(rich: &RichText) -> String {
+pub fn inline(text: &RichText) -> String {
+    let rich = &text.normalized();
     if rich.spans.is_empty() {
         return escape(&rich.text);
     }

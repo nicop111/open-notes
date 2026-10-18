@@ -1,0 +1,149 @@
+{
+  "description": "Missing optional fields take their defaults and are written out; null span values are omitted; missing content means empty text; empty documents have empty derived values.",
+  "input": {
+    "blocks": [
+      {
+        "type": "text",
+        "id": "d1"
+      },
+      {
+        "type": "text",
+        "id": "d2",
+        "content": {
+          "text": "x"
+        }
+      },
+      {
+        "type": "text",
+        "id": "d3",
+        "style": "checklist",
+        "content": {
+          "text": "y",
+          "spans": [
+            {
+              "start": 0,
+              "end": 1,
+              "type": "highlight",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "type": "attachment",
+        "id": "d4",
+        "attachmentId": "att"
+      },
+      {
+        "type": "divider",
+        "id": "d5"
+      },
+      {
+        "type": "table",
+        "id": "d6",
+        "rows": [
+          {
+            "id": "r",
+            "cells": []
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "d1",
+          "style": "body",
+          "content": {
+            "text": "",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "d2",
+          "style": "body",
+          "content": {
+            "text": "x",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "d3",
+          "style": "checklist",
+          "content": {
+            "text": "y",
+            "spans": [
+              {
+                "start": 0,
+                "end": 1,
+                "type": "highlight"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "attachment",
+          "id": "d4",
+          "attachmentId": "att",
+          "caption": ""
+        },
+        {
+          "type": "divider",
+          "id": "d5"
+        },
+        {
+          "type": "table",
+          "id": "d6",
+          "rows": [
+            {
+              "id": "r",
+              "cells": []
+            }
+          ],
+          "headerRow": false
+        }
+      ]
+    },
+    "title": "x",
+    "plainText": "\nx\ny\n\n",
+    "preview": "y",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 1
+    },
+    "numbering": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "markdown": "x\n\n- [ ] ==y==\n\n![](att)\n\n---\n"
+  }
+}

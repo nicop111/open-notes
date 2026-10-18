@@ -1,0 +1,155 @@
+{
+  "description": "Note records with an inline document, trash/tombstone timestamps and the legacy lock object.",
+  "type": "note",
+  "cases": [
+    {
+      "input": {
+        "id": "n1",
+        "folderId": null,
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "b1",
+              "style": "title",
+              "content": {
+                "text": "Hi",
+                "spans": []
+              }
+            }
+          ]
+        },
+        "pinned": true,
+        "createdAt": 10,
+        "updatedAt": 20,
+        "trashedAt": null,
+        "locked": null,
+        "deletedAt": null,
+        "revision": 3
+      },
+      "expected": {
+        "encoded": {
+          "id": "n1",
+          "document": {
+            "version": 1,
+            "blocks": [
+              {
+                "type": "text",
+                "id": "b1",
+                "style": "title",
+                "content": {
+                  "text": "Hi",
+                  "spans": []
+                },
+                "indent": 0,
+                "checked": false,
+                "collapsed": false
+              }
+            ]
+          },
+          "pinned": true,
+          "createdAt": 10,
+          "updatedAt": 20,
+          "revision": 3
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "n2",
+        "folderId": "f1",
+        "document": {
+          "blocks": []
+        },
+        "createdAt": 10,
+        "updatedAt": 20,
+        "trashedAt": 15
+      },
+      "expected": {
+        "encoded": {
+          "id": "n2",
+          "folderId": "f1",
+          "document": {
+            "version": 1,
+            "blocks": []
+          },
+          "pinned": false,
+          "createdAt": 10,
+          "updatedAt": 20,
+          "trashedAt": 15,
+          "revision": 0
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "n3",
+        "document": {
+          "version": 1,
+          "blocks": []
+        },
+        "createdAt": 1,
+        "updatedAt": 2,
+        "locked": {
+          "iterations": 1000,
+          "salt": "c2FsdA==",
+          "nonce": "bm9uY2U=",
+          "ciphertext": "Y3Q=",
+          "title": "Secret"
+        }
+      },
+      "expected": {
+        "encoded": {
+          "id": "n3",
+          "document": {
+            "version": 1,
+            "blocks": []
+          },
+          "pinned": false,
+          "createdAt": 1,
+          "updatedAt": 2,
+          "locked": {
+            "version": 1,
+            "kdf": "pbkdf2-sha256",
+            "iterations": 1000,
+            "salt": "c2FsdA==",
+            "cipher": "aes-256-gcm",
+            "nonce": "bm9uY2U=",
+            "ciphertext": "Y3Q=",
+            "title": "Secret"
+          },
+          "revision": 0
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "n4",
+        "folderId": null,
+        "document": {
+          "version": 1,
+          "blocks": []
+        },
+        "createdAt": 1,
+        "updatedAt": 9,
+        "deletedAt": 9,
+        "revision": 12
+      },
+      "expected": {
+        "encoded": {
+          "id": "n4",
+          "document": {
+            "version": 1,
+            "blocks": []
+          },
+          "pinned": false,
+          "createdAt": 1,
+          "updatedAt": 9,
+          "deletedAt": 9,
+          "revision": 12
+        }
+      }
+    }
+  ]
+}

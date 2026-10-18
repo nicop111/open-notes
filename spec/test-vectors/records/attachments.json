@@ -1,0 +1,58 @@
+{
+  "description": "Attachment records.",
+  "type": "attachment",
+  "cases": [
+    {
+      "input": {
+        "id": "a1",
+        "noteId": "n1",
+        "mimeType": "image/png",
+        "fileName": "drawing.png",
+        "byteSize": 1234,
+        "sha256": "ab12",
+        "width": 800,
+        "height": 600,
+        "createdAt": 5,
+        "deletedAt": null,
+        "encrypted": false
+      },
+      "expected": {
+        "encoded": {
+          "id": "a1",
+          "noteId": "n1",
+          "mimeType": "image/png",
+          "fileName": "drawing.png",
+          "byteSize": 1234,
+          "sha256": "ab12",
+          "width": 800,
+          "height": 600,
+          "createdAt": 5,
+          "encrypted": false
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "a2",
+        "noteId": "n1",
+        "mimeType": "application/pdf",
+        "fileName": "scan.pdf",
+        "byteSize": 99,
+        "sha256": "cd34",
+        "createdAt": 6
+      },
+      "expected": {
+        "encoded": {
+          "id": "a2",
+          "noteId": "n1",
+          "mimeType": "application/pdf",
+          "fileName": "scan.pdf",
+          "byteSize": 99,
+          "sha256": "cd34",
+          "createdAt": 6,
+          "encrypted": false
+        }
+      }
+    }
+  ]
+}

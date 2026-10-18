@@ -59,3 +59,26 @@ fn crypto_vectors() {
         }
     }
 }
+
+#[test]
+fn record_vectors() {
+    use opennotes_core::records::{Attachment, BackupManifest, Folder, Note, SmartFolder};
+    fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>(input: &Value) -> Value {
+        let record: T = codec::decode(&input.to_string()).unwrap();
+        serde_json::from_str(&codec::encode(&record).unwrap()).unwrap()
+    }
+    for (name, vector) in vectors("records") {
+        for (i, case) in vector["cases"].as_array().unwrap().iter().enumerate() {
+            let input = &case["input"];
+            let actual = match vector["type"].as_str().unwrap() {
+                "folder" => round_trip::<Folder>(input),
+                "note" => round_trip::<Note>(input),
+                "attachment" => round_trip::<Attachment>(input),
+                "smartFolder" => round_trip::<SmartFolder>(input),
+                "manifest" => round_trip::<BackupManifest>(input),
+                other => panic!("unknown record type {other}"),
+            };
+            assert_eq!(actual, case["expected"]["encoded"], "{name} case {i}");
+        }
+    }
+}

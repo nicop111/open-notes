@@ -1,0 +1,179 @@
+{
+  "description": "Title/preview trimming uses the format's whitespace set (no-break space and U+001F count, U+0085 and U+200B do not); tag rules: preceded by neither ASCII word character nor '#', 1-64 letters/digits/_-/, lower-cased.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "w1",
+        "style": "body",
+        "content": {
+          "text": "  \t",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "w2",
+        "style": "title",
+        "content": {
+          "text": " \u001f Real title  ",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "w3",
+        "style": "body",
+        "content": {
+          "text": "x​",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "w4",
+        "style": "body",
+        "content": {
+          "text": "#Work x#no ##no #a#b (#Über) #ü-1/2 #_x #1 #-",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "w5",
+        "style": "body",
+        "content": {
+          "text": "#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end #work",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "w6",
+        "style": "body",
+        "content": {
+          "text": "emoji 😀#tag ä#tag2 é#t3",
+          "spans": []
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "w1",
+          "style": "body",
+          "content": {
+            "text": "  \t",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "w2",
+          "style": "title",
+          "content": {
+            "text": " \u001f Real title  ",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "w3",
+          "style": "body",
+          "content": {
+            "text": "x​",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "w4",
+          "style": "body",
+          "content": {
+            "text": "#Work x#no ##no #a#b (#Über) #ü-1/2 #_x #1 #-",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "w5",
+          "style": "body",
+          "content": {
+            "text": "#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end #work",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "w6",
+          "style": "body",
+          "content": {
+            "text": "emoji 😀#tag ä#tag2 é#t3",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        }
+      ]
+    },
+    "title": "Real title",
+    "plainText": "  \t\n \u001f Real title  \nx​\n#Work x#no ##no #a#b (#Über) #ü-1/2 #_x #1 #-\n#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end #work\nemoji 😀#tag ä#tag2 é#t3",
+    "preview": "x​ #Work x#no ##no #a#b (#Über) #ü-1/2 #_x #1 #- #aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end #work emoji 😀#tag ä#tag2 é#t3",
+    "tags": [
+      "-",
+      "1",
+      "_x",
+      "a",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "t3",
+      "tag",
+      "tag2",
+      "work",
+      "ü-1/2",
+      "über"
+    ],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "markdown": "  \t\n\n#  \u001f Real title  \n\nx​\n\n#Work x#no ##no #a#b (#Über) #ü-1/2 #\\_x #1 #-\n\n#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end #work\n\nemoji 😀#tag ä#tag2 é#t3\n"
+  }
+}

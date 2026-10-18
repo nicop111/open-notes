@@ -1,0 +1,117 @@
+{
+  "description": "Smart folder records with filters.",
+  "type": "smartFolder",
+  "cases": [
+    {
+      "input": {
+        "id": "s1",
+        "name": "Weekend",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "deletedAt": null,
+        "revision": 1,
+        "filter": {
+          "tags": [
+            "weekend"
+          ],
+          "tagMatch": "any",
+          "edited": "7d",
+          "created": null,
+          "hasChecklist": null,
+          "hasAttachments": true,
+          "pinned": null,
+          "hasMentions": null,
+          "folderIds": []
+        }
+      },
+      "expected": {
+        "encoded": {
+          "id": "s1",
+          "name": "Weekend",
+          "filter": {
+            "tags": [
+              "weekend"
+            ],
+            "tagMatch": "any",
+            "edited": "7d",
+            "hasAttachments": true,
+            "folderIds": []
+          },
+          "createdAt": 1,
+          "updatedAt": 2,
+          "revision": 1
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "s2",
+        "name": "Everything",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "filter": {}
+      },
+      "expected": {
+        "encoded": {
+          "id": "s2",
+          "name": "Everything",
+          "filter": {
+            "tags": [],
+            "tagMatch": "any",
+            "folderIds": []
+          },
+          "createdAt": 1,
+          "updatedAt": 2,
+          "revision": 0
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "s3",
+        "name": "Work todo",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "filter": {
+          "tags": [
+            "Work",
+            "todo"
+          ],
+          "tagMatch": "all",
+          "created": "365d",
+          "hasChecklist": true,
+          "pinned": false,
+          "hasMentions": false,
+          "folderIds": [
+            "",
+            "f1"
+          ]
+        }
+      },
+      "expected": {
+        "encoded": {
+          "id": "s3",
+          "name": "Work todo",
+          "filter": {
+            "tags": [
+              "Work",
+              "todo"
+            ],
+            "tagMatch": "all",
+            "created": "365d",
+            "hasChecklist": true,
+            "pinned": false,
+            "hasMentions": false,
+            "folderIds": [
+              "",
+              "f1"
+            ]
+          },
+          "createdAt": 1,
+          "updatedAt": 2,
+          "revision": 0
+        }
+      }
+    }
+  ]
+}

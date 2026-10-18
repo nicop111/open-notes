@@ -76,9 +76,10 @@ object MarkdownExporter {
     }
 
     /** Renders inline marks. Boundaries are emitted as a stack so overlapping marks stay valid. */
-    fun inline(rich: RichText): String {
+    fun inline(text: RichText): String {
+        val rich = text.normalized()
         if (rich.spans.isEmpty()) return escape(rich.text)
-        val boundaries = (rich.spans.flatMap { listOf(it.start, it.end) } + 0 + rich.length).toSortedSet()
+        val boundaries = (rich.spans.flatMap { listOf(it.start, it.end) } + 0 + rich.length).map { it.coerceIn(0, rich.length) }.toSortedSet()
         val sb = StringBuilder()
         val points = boundaries.toList()
         for (i in 0 until points.size - 1) {

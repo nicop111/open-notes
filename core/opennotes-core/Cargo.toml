@@ -24,6 +24,7 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 zeroize = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 hex = "0.4"
