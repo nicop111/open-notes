@@ -39,6 +39,8 @@ pub trait EditorHost {
     fn open_link(&self, url: &str);
     /// A (non-image) attachment card was clicked.
     fn open_attachment(&self, id: &str);
+    /// An image was clicked: show it full screen.
+    fn show_image(&self, id: &str);
 }
 
 #[derive(Clone)]
@@ -753,6 +755,12 @@ impl Editor {
                 .build();
             let size = (texture.width(), texture.height());
             Self::size_picture(&picture, size, self.image_width());
+            let click = gtk::GestureClick::new();
+            let (host, id) = (self.host.clone(), a.attachment_id.clone());
+            click.connect_released(move |_, _, _, _| host.show_image(&id));
+            picture.add_controller(click);
+            picture.set_cursor_from_name(Some("zoom-in"));
+            picture.set_tooltip_text(Some("Show full screen"));
             self.images.borrow_mut().push((picture.clone(), size));
             return picture.upcast();
         }
@@ -801,21 +809,47 @@ impl Editor {
         }
     }
 
-    /// An editable table: one entry per cell and buttons to add or remove rows and columns.
+    /// An editable table: a grid of cells with thin lines between them. The tools (header row,
+    /// rows, columns) appear only while the focus is inside the table.
     fn table_widget(self: &Rc<Self>, anchor: &gtk::TextChildAnchor) -> gtk::Widget {
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
-            .css_classes(["card", "note-table"])
+            .css_classes(["note-table"])
             .build();
-        self.fill_table(&container, anchor);
+        let focus = Rc::new(Cell::new((0usize, 0usize)));
+        self.fill_table(&container, anchor, &focus, None);
+        let controller = gtk::EventControllerFocus::new();
+        let shown = container.downgrade();
+        controller.connect_enter(move |_| {
+            if let Some(tools) = shown.upgrade().and_then(|c| Self::table_tools(&c)) {
+                tools.set_reveal_child(true);
+            }
+        });
+        let hidden = container.downgrade();
+        controller.connect_leave(move |_| {
+            if let Some(tools) = hidden.upgrade().and_then(|c| Self::table_tools(&c)) {
+                tools.set_reveal_child(false);
+            }
+        });
+        container.add_controller(controller);
         self.tables
             .borrow_mut()
             .push((anchor.clone(), container.clone()));
         container.upcast()
     }
 
-    fn fill_table(self: &Rc<Self>, container: &gtk::Box, anchor: &gtk::TextChildAnchor) {
+    fn table_tools(container: &gtk::Box) -> Option<gtk::Revealer> {
+        container.last_child().and_downcast::<gtk::Revealer>()
+    }
+
+    /// (Re)builds the table's widgets; `grab` focuses that cell afterwards.
+    fn fill_table(
+        self: &Rc<Self>,
+        container: &gtk::Box,
+        anchor: &gtk::TextChildAnchor,
+        focus: &Rc<Cell<(usize, usize)>>,
+        grab: Option<(usize, usize)>,
+    ) {
         while let Some(child) = container.first_child() {
             container.remove(&child);
         }
@@ -823,10 +857,15 @@ impl Editor {
             return;
         };
         let columns = table.column_count().max(1);
+        // The grid's background shows through the 1 px gaps as lines between the cells.
         let grid = gtk::Grid::builder()
-            .column_spacing(6)
-            .row_spacing(6)
+            .column_spacing(1)
+            .row_spacing(1)
+            .column_homogeneous(true)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["table-grid"])
             .build();
+        let mut to_focus = None;
         for (r, row) in table.rows.iter().enumerate() {
             for c in 0..columns {
                 let text = row
@@ -836,13 +875,31 @@ impl Editor {
                     .unwrap_or_default();
                 let entry = gtk::Entry::builder()
                     .text(&text)
-                    .width_chars(6)
+                    .width_chars(8)
                     .hexpand(true)
+                    .has_frame(false)
+                    .css_classes(["table-cell"])
                     .build();
-                entry.add_css_class("table-cell");
                 if r == 0 && table.header_row {
                     entry.add_css_class("table-header");
                 }
+                if grab == Some((r, c)) {
+                    to_focus = Some(entry.clone());
+                }
+                let cell_focus = gtk::EventControllerFocus::new();
+                let focus_ref = focus.clone();
+                cell_focus.connect_enter(move |_| focus_ref.set((r, c)));
+                // Leaving a cell clears its selection, so only the focused cell shows one.
+                let entry_ref = entry.downgrade();
+                cell_focus.connect_leave(move |_| {
+                    let entry_ref = entry_ref.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(e) = entry_ref.upgrade() {
+                            e.set_position(-1);
+                        }
+                    });
+                });
+                entry.add_controller(cell_focus);
                 let this = Rc::downgrade(self);
                 let anchor = anchor.clone();
                 entry.connect_changed(move |entry| {
@@ -868,80 +925,132 @@ impl Editor {
         }
         container.append(&grid);
 
-        let actions = gtk::Box::builder().spacing(4).build();
+        let tools = gtk::Box::builder()
+            .spacing(4)
+            .css_classes(["table-tools"])
+            .build();
         let header = gtk::CheckButton::builder()
             .label("Header row")
             .active(table.header_row)
             .build();
-        actions.append(&header);
-        actions.append(&gtk::Box::builder().hexpand(true).build());
+        tools.append(&header);
+        tools.append(&gtk::Box::builder().hexpand(true).build());
         let this = Rc::downgrade(self);
-        let (anchor_h, container_h) = (anchor.clone(), container.clone());
+        let (anchor_h, container_h, focus_h) = (anchor.clone(), container.clone(), focus.clone());
         header.connect_toggled(move |check| {
             if let Some(this) = this.upgrade() {
-                this.change_table(&container_h, &anchor_h, |t| {
-                    t.header_row = check.is_active()
-                });
+                let active = check.is_active();
+                this.change_table(
+                    &container_h,
+                    &anchor_h,
+                    &focus_h,
+                    move |t| t.header_row = active,
+                    |_, keep| keep,
+                );
             }
         });
-        let button = |icon: &str, tooltip: &str, change: fn(&mut TableBlock)| {
+        type Change = fn(&mut TableBlock);
+        type Target = fn(&TableBlock, (usize, usize)) -> (usize, usize);
+        let button = |icon: &str, tooltip: &str, change: Change, target: Target| {
             let b = gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(tooltip)
                 .css_classes(["flat", "circular"])
                 .build();
             let this = Rc::downgrade(self);
-            let (anchor, container) = (anchor.clone(), container.clone());
+            let (anchor, container, focus) = (anchor.clone(), container.clone(), focus.clone());
             b.connect_clicked(move |_| {
                 if let Some(this) = this.upgrade() {
-                    this.change_table(&container, &anchor, change);
+                    this.change_table(&container, &anchor, &focus, change, target);
                 }
             });
-            actions.append(&b);
+            tools.append(&b);
         };
-        button("table-row-add-symbolic", "Add Row", |t| {
-            let columns = t.column_count().max(1);
-            t.rows.push(TableRow {
-                id: new_id(),
-                cells: vec![RichText::default(); columns],
-            });
-        });
-        button("table-row-remove-symbolic", "Remove Last Row", |t| {
-            if t.rows.len() > 1 {
-                t.rows.pop();
-            }
-        });
-        button("table-column-add-symbolic", "Add Column", |t| {
-            t.rows
-                .iter_mut()
-                .for_each(|r| r.cells.push(RichText::default()))
-        });
-        button("table-column-remove-symbolic", "Remove Last Column", |t| {
-            let columns = t.column_count();
-            if columns > 1 {
+        button(
+            "table-row-add-symbolic",
+            "Add Row",
+            |t| {
+                let columns = t.column_count().max(1);
+                t.rows.push(TableRow {
+                    id: new_id(),
+                    cells: vec![RichText::default(); columns],
+                });
+            },
+            |t, (_, c)| (t.rows.len() - 1, c),
+        );
+        button(
+            "table-row-remove-symbolic",
+            "Remove Last Row",
+            |t| {
+                if t.rows.len() > 1 {
+                    t.rows.pop();
+                }
+            },
+            |_, keep| keep,
+        );
+        button(
+            "table-column-add-symbolic",
+            "Add Column",
+            |t| {
                 t.rows
                     .iter_mut()
-                    .for_each(|r| r.cells.truncate(columns - 1));
-            }
-        });
-        container.append(&actions);
+                    .for_each(|r| r.cells.push(RichText::default()))
+            },
+            |t, (r, _)| (r, t.column_count() - 1),
+        );
+        button(
+            "table-column-remove-symbolic",
+            "Remove Last Column",
+            |t| {
+                let columns = t.column_count();
+                if columns > 1 {
+                    t.rows
+                        .iter_mut()
+                        .for_each(|r| r.cells.truncate(columns - 1));
+                }
+            },
+            |_, keep| keep,
+        );
+        let revealer = gtk::Revealer::builder()
+            .child(&tools)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .reveal_child(grab.is_some())
+            .build();
+        container.append(&revealer);
         container.set_sensitive(self.view.is_editable());
+        if let Some(entry) = to_focus {
+            entry.grab_focus_without_selecting();
+        }
     }
 
+    /// Changes the table, rebuilds it and puts the focus on the cell chosen by `target` (given
+    /// the changed table and the previously focused cell), clamped to the table.
     fn change_table(
         self: &Rc<Self>,
         container: &gtk::Box,
         anchor: &gtk::TextChildAnchor,
+        focus: &Rc<Cell<(usize, usize)>>,
         change: impl FnOnce(&mut TableBlock),
+        target: impl FnOnce(&TableBlock, (usize, usize)) -> (usize, usize),
     ) {
         let Some(mut table) = self.table_block(anchor) else {
             return;
         };
         change(&mut table);
+        let (r, c) = target(&table, focus.get());
+        let cell = (
+            r.min(table.rows.len().saturating_sub(1)),
+            c.min(table.column_count().max(1) - 1),
+        );
         self.set_table_block(anchor, table);
         // Rebuild after the current signal handler returns.
-        let (this, container, anchor) = (self.clone(), container.clone(), anchor.clone());
-        glib::idle_add_local_once(move || this.fill_table(&container, &anchor));
+        let (this, container, anchor, focus) = (
+            self.clone(),
+            container.clone(),
+            anchor.clone(),
+            focus.clone(),
+        );
+        glib::idle_add_local_once(move || this.fill_table(&container, &anchor, &focus, Some(cell)));
         self.notify();
     }
 
@@ -1260,29 +1369,35 @@ impl Editor {
             }
         });
 
-        // Ctrl+click opens links.
+        // A click on a link opens it (unless the click made a selection); links show a hand
+        // cursor.
         let click = gtk::GestureClick::new();
         let this = Rc::downgrade(self);
-        click.connect_released(move |gesture, _, x, y| {
+        click.connect_released(move |gesture, n_press, x, y| {
             let Some(this) = this.upgrade() else { return };
-            if !gesture
-                .current_event_state()
-                .contains(gdk::ModifierType::CONTROL_MASK)
+            if n_press != 1
+                || this.buffer.has_selection()
+                || gesture.current_button() != gdk::BUTTON_PRIMARY
             {
                 return;
             }
-            let (bx, by) =
-                this.view
-                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            if let Some(iter) = this.view.iter_at_location(bx, by) {
-                for (mark, value) in Self::marks_of(&iter.tags()) {
-                    if let (Mark::Link, Some(url)) = (mark, value) {
-                        this.host.open_link(&url);
-                    }
-                }
+            if let Some(url) = this.link_at_point(x, y) {
+                this.host.open_link(&url);
             }
         });
         self.view.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        let this = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            let cursor = if this.link_at_point(x, y).is_some() {
+                "pointer"
+            } else {
+                "text"
+            };
+            this.view.set_cursor_from_name(Some(cursor));
+        });
+        self.view.add_controller(motion);
 
         // Scrolling up at the very top reveals the dates; scrolling down hides them.
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -1694,6 +1809,22 @@ impl Editor {
         });
     }
 
+    /// The URL of the link under a point of the view (widget coordinates).
+    fn link_at_point(&self, x: f64, y: f64) -> Option<String> {
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let iter = self.view.iter_at_location(bx, by)?;
+        // Only when the pointer is really over the character, not beside the line's end.
+        let location = self.view.iter_location(&iter);
+        if bx < location.x() || bx > location.x() + location.width().max(1) {
+            return None;
+        }
+        Self::marks_of(&iter.tags())
+            .into_iter()
+            .find_map(|(mark, value)| if mark == Mark::Link { value } else { None })
+    }
+
     /// The URL of the link at the cursor or selection start, if any.
     pub fn link_at_cursor(&self) -> Option<String> {
         let iter = match self.buffer.selection_bounds() {
@@ -1811,6 +1942,53 @@ impl Editor {
                 }
             })
             .unwrap_or(1)
+    }
+
+    /// Focuses a cell of the first table (for tests).
+    #[doc(hidden)]
+    pub fn focus_table_cell(&self, row: usize, column: usize) {
+        let Some(widget) = self
+            .tables
+            .borrow()
+            .first()
+            .map(|(_, w)| w.clone().upcast::<gtk::Widget>())
+        else {
+            return;
+        };
+        let grid = widget.first_child().and_downcast::<gtk::Grid>();
+        if let Some(cell) = grid
+            .and_then(|g| g.child_at(column as i32, row as i32))
+            .and_downcast::<gtk::Entry>()
+        {
+            cell.grab_focus_without_selecting();
+        }
+    }
+
+    /// Selects the first occurrence of `text` (for tests).
+    #[doc(hidden)]
+    pub fn select_text(&self, text: &str) {
+        let start = self.buffer.start_iter();
+        if let Some((s, e)) = start.forward_search(text, gtk::TextSearchFlags::empty(), None) {
+            self.buffer.select_range(&s, &e);
+        }
+    }
+
+    /// The link a click in the middle of `text` would open (for tests).
+    #[doc(hidden)]
+    pub fn link_at_text(&self, text: &str) -> Option<String> {
+        let (s, _) =
+            self.buffer
+                .start_iter()
+                .forward_search(text, gtk::TextSearchFlags::empty(), None)?;
+        let mut middle = s;
+        middle.forward_chars(text.chars().count() as i32 / 2);
+        let rect = self.view.iter_location(&middle);
+        let (x, y) = self.view.buffer_to_window_coords(
+            gtk::TextWindowType::Widget,
+            rect.x() + 1,
+            rect.y() + rect.height() / 2,
+        );
+        self.link_at_point(x as f64, y as f64)
     }
 
     #[doc(hidden)]

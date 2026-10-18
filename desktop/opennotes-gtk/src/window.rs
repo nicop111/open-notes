@@ -75,6 +75,23 @@ pub struct Window {
 struct Host(Weak<Window>);
 
 impl EditorHost for Host {
+    fn show_image(&self, id: &str) {
+        let Some(window) = self.0.upgrade() else {
+            return;
+        };
+        let loaded = {
+            let session = window.session.borrow();
+            session
+                .store
+                .attachment(id)
+                .ok()
+                .zip(session.store.attachment_bytes(id).ok().flatten())
+        };
+        if let Some((record, bytes)) = loaded {
+            let _ = crate::viewer::show(&window.window, bytes, &record.file_name);
+        }
+    }
+
     /// Decrypts the attachment into the cache (removed at the next start) and opens it.
     fn open_attachment(&self, id: &str) {
         let Some(window) = self.0.upgrade() else {
@@ -2347,22 +2364,16 @@ impl Window {
     /// Renders the window into a PNG file.
     #[doc(hidden)]
     pub fn test_snapshot(&self, path: &std::path::Path) {
-        let widget = self.window.upcast_ref::<gtk::Widget>();
-        let paintable = gtk::WidgetPaintable::new(Some(widget));
-        let (w, h) = (widget.width() as f64, widget.height() as f64);
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, w, h);
-        let Some(node) = snapshot.to_node() else {
-            return;
-        };
-        let Some(renderer) = widget.native().and_then(|n| n.renderer()) else {
-            return;
-        };
-        let texture = renderer.render_texture(
-            &node,
-            Some(&gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)),
-        );
-        let _ = texture.save_to_png(path);
+        crate::snapshot(self.window.upcast_ref(), path);
+    }
+
+    /// Opens the first image of the current note in the viewer and returns the viewer window.
+    #[doc(hidden)]
+    pub fn test_show_first_image(&self) -> Option<gtk::Window> {
+        let id = self.editor.document().attachment_ids().into_iter().next()?;
+        let session = self.session.borrow();
+        let bytes = session.store.attachment_bytes(&id).ok()??;
+        crate::viewer::show(&self.window, bytes, "image")
     }
 
     // endregion

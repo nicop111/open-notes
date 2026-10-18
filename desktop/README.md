@@ -32,8 +32,10 @@ note), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or p
 The note header has undo, redo, expand (the note fills the window, Ctrl+Shift+E) and a menu
 (pin, move, duplicate, divider, share, export, delete). The bottom bar matches the Android app:
 text options (paragraph styles, marks, lists, indentation), table, attachments (image, file,
-divider) and drawing. Tables are editable (cells, rows, columns, header row); drawings are
-stored as PNG images like on Android; file attachments open in the default app.
+divider) and drawing. Tables are editable (cells, rows, columns, header row – the tools appear
+while the cursor is in the table); drawings are stored as PNG images like on Android; file
+attachments open in the default app; clicking an image shows it full screen (Save As…, Esc
+closes); links open with a click (hand cursor on hover).
 
 Not yet: editing smart folders, image captions, sync.
 

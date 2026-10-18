@@ -3,6 +3,7 @@
 pub mod dialogs;
 pub mod drawing;
 pub mod editor;
+pub mod viewer;
 pub mod window;
 
 use std::cell::RefCell;
@@ -89,14 +90,19 @@ const CSS: &str = "
 .note-list row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }
 .note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
 .note-list row:drop(active) { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
-.note-table { padding: 8px 12px; }
-.table-header { font-weight: bold; }
+/* Tables: cells separated by 1 px lines (the grid background showing through the gaps). */
+.note-table { margin: 6px 0; }
+.table-grid { background-color: var(--palette-border); border: 1px solid var(--palette-border); border-radius: 8px; }
+.table-grid entry.table-cell { background-color: var(--view-bg-color); border-radius: 0; box-shadow: none; outline: none; min-height: 34px; padding: 0 10px; }
+.table-grid entry.table-cell:focus-within { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
+.table-grid entry.table-header { background-color: var(--palette-notes-background); font-weight: bold; }
+.table-tools { margin-top: 4px; }
+.image-viewer { background-color: rgb(0 0 0 / 0.92); }
 .format-chip { border-radius: 999px; padding: 2px 14px; }
 .drawing-paper { box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); margin: 12px; }
 .note-editor text { background: transparent; }
 .note-image { border-radius: 8px; }
 .note-thumbnail { border-radius: 6px; }
-.note-table label { border-bottom: 1px solid alpha(currentColor, 0.1); }
 ";
 
 thread_local! {
@@ -130,6 +136,26 @@ pub fn run() -> glib::ExitCode {
     });
     app.connect_activate(activate);
     app.run()
+}
+
+/// Renders a widget (e.g. a window) into a PNG file; used by the visual tour.
+#[doc(hidden)]
+pub fn snapshot(widget: &gtk::Widget, path: &std::path::Path) {
+    let paintable = gtk::WidgetPaintable::new(Some(widget));
+    let (w, h) = (widget.width() as f64, widget.height() as f64);
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, w, h);
+    let (Some(node), Some(renderer)) = (
+        snapshot.to_node(),
+        widget.native().and_then(|n| n.renderer()),
+    ) else {
+        return;
+    };
+    let texture = renderer.render_texture(
+        &node,
+        Some(&gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)),
+    );
+    let _ = texture.save_to_png(path);
 }
 
 /// Loads the app's style sheet and icons (compiled into the binary as a GResource).

@@ -134,6 +134,26 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "04c2-in-table",
+                Box::new(|w| {
+                    w.test_show_text_options(false);
+                    w.editor().focus_table_cell(1, 1);
+                }),
+            ),
+            (
+                "04c3-link",
+                Box::new(|w| {
+                    w.editor().grab_focus();
+                    w.editor().move_to_end();
+                    w.editor().type_text("Read the docs here");
+                    w.editor().select_text("docs");
+                    w.editor().set_link("https://example.com/docs");
+                    w.editor().move_to_end();
+                    println!("link at 'docs': {:?}", w.editor().link_at_text("docs"));
+                    println!("link at 'Read': {:?}", w.editor().link_at_text("Read"));
+                }),
+            ),
+            (
                 "04d-drawing-dialog",
                 Box::new(|w| {
                     let dialog = w.test_open_drawing_dialog();
@@ -149,6 +169,24 @@ fn main() -> glib::ExitCode {
                     w.test_show_text_options(false);
                     w.test_insert_drawing();
                     w.test_set_pinned(true);
+                }),
+            ),
+            (
+                "04e2-viewer",
+                Box::new(|w| {
+                    if let Some(viewer) = w.test_show_first_image() {
+                        let out = std::env::args().nth(1).unwrap_or_else(|| "tour".into());
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(900),
+                            move || {
+                                opennotes_gtk::snapshot(
+                                    viewer.upcast_ref(),
+                                    &std::path::Path::new(&out).join("04e3-viewer-window.png"),
+                                );
+                                viewer.close();
+                            },
+                        );
+                    }
                 }),
             ),
             ("04f-expanded", Box::new(|w| w.test_action("toggle-expand"))),
