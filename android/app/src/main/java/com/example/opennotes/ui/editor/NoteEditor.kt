@@ -470,7 +470,7 @@ private fun TableCell(
     val formulas = rememberFormulaSlots(cell.rich, style)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     BasicTextField(
-        value = TextFieldValue(cell.rich.text, cell.selection, cell.composition),
+        value = TextFieldValue(cell.rich.text, cell.selection, cell.safeComposition),
         onValueChange = { state.onCellValueChange(table, cell, it) },
         textStyle = style,
         cursorBrush = SolidColor(colors.primary),

@@ -111,7 +111,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         return TextFieldValue(
             text = SENTINEL + field.rich.text,
             selection = TextRange(field.selection.start + 1, field.selection.end + 1),
-            composition = field.composition?.let { TextRange(it.start + 1, it.end + 1) },
+            composition = field.safeComposition?.let { TextRange(it.start + 1, it.end + 1) },
         )
     }
 
@@ -388,6 +388,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         if (request.end > field.rich.length) return
         field.rich = field.rich.withFormula(request.start, request.end, source)
         field.typingMarks = null
+        field.composition = null
         requestFocus(field, TextRange(request.start + source.length))
         changed()
     }
@@ -397,6 +398,7 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         val field = request.field
         if (request.end > field.rich.length) return
         field.rich = field.rich.replace(request.start, request.end, "", typingMarks = emptySet())
+        field.composition = null
         requestFocus(field, TextRange(request.start))
         changed()
     }

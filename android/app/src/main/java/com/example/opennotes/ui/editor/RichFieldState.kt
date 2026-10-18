@@ -19,6 +19,16 @@ class RichFieldState(initial: RichText) {
     var composition by mutableStateOf<TextRange?>(null)
 
     /**
+     * [composition] as handed to the text field: dropped when it is out of range or touches a
+     * formula. A formula is one character on screen, and Compose's keyboard support crashes
+     * (index out of bounds) when the composing region ends inside one.
+     */
+    val safeComposition: TextRange?
+        get() = composition?.takeIf { c ->
+            c.max <= rich.length && rich.spans.none { it.mark == Mark.Math && c.min < it.end && c.max > it.start }
+        }
+
+    /**
      * Marks to apply to the next typed characters, set when a mark is toggled with a collapsed
      * selection. null means "continue the formatting of the preceding character".
      */

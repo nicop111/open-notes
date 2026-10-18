@@ -135,14 +135,15 @@ fun rememberFormulaSlots(rich: RichText, style: TextStyle): List<FormulaSlot> {
 
 /**
  * Offsets between the text and the displayed text in which each range `[start, end)` of
- * [ranges] (sorted, non-overlapping) is one character. Offsets inside a range map behind it.
+ * [ranges] (sorted, non-overlapping) is one character. Offsets inside a range map before it,
+ * so a range that covers a whole formula maps to exactly its placeholder.
  */
 class CollapsingMapping(private val ranges: List<Pair<Int, Int>>) : OffsetMapping {
     override fun originalToTransformed(offset: Int): Int {
         var shift = 0
         for ((start, end) in ranges) {
             if (offset <= start) break
-            if (offset < end) return start - shift + 1
+            if (offset < end) return start - shift
             shift += end - start - 1
         }
         return offset - shift

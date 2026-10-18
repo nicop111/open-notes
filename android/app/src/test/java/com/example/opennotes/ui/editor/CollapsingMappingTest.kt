@@ -9,7 +9,21 @@ class CollapsingMappingTest {
 
     @Test
     fun textToDisplayed() {
-        assertEquals(listOf(0, 1, 2, 3, 3, 3, 4, 5, 5, 6), (0..9).map(mapping::originalToTransformed))
+        assertEquals(listOf(0, 1, 2, 2, 2, 3, 4, 4, 5, 6), (0..9).map(mapping::originalToTransformed))
+    }
+
+    @Test
+    fun rangesCoveringFormulasStayWithinTheirPlaceholders() {
+        // What Compose's keyboard support relies on: every offset of [start, end) maps into
+        // [map(start), map(end)) or onto map(start) when that range is empty.
+        for ((start, end) in listOf(2 to 5, 1 to 6, 2 to 8, 0 to 9)) {
+            val a = mapping.originalToTransformed(start)
+            val b = mapping.originalToTransformed(end)
+            for (offset in start until end) {
+                val t = mapping.originalToTransformed(offset)
+                assert(t >= a && (t < b || t == a)) { "offset $offset of $start..$end → $t outside $a..$b" }
+            }
+        }
     }
 
     @Test
