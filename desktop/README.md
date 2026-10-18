@@ -5,7 +5,7 @@ side by side, collapsing to one column on narrow windows.
 
 | Crate | Purpose |
 | --- | --- |
-| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups |
+| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups, the sync worker |
 | `opennotes-gtk` | The GTK 4 / libadwaita interface (binary `open-notes`) |
 
 ## Build and run
@@ -38,11 +38,25 @@ while the cursor is in the table); drawings are stored as PNG images like on And
 attachments open in the default app; clicking an image shows it full screen (Save As…, Esc
 closes); links open with a click (hand cursor on hover).
 
-Not yet: editing smart folders, image captions, sync.
+**Sync** (main menu → Sync…): log in to or create an account on an Open Notes server
+([server/README.md](../server/README.md)); the password also becomes the encryption password.
+Changes are sent right after saving and arrive from other devices within a second (WebSocket);
+offline changes go out later. Edits to different paragraphs of the same note merge; if two
+devices change the same paragraph, both versions are kept one below the other. The button next
+to the main menu shows the status.
+
+Not yet: editing smart folders, image captions.
 
 ## Tests
 
-- `cargo test -p opennotes-app` – startup states, keyring loss and password recovery.
+- `cargo test -p opennotes-app` – startup states, keyring loss and password recovery, two
+  desktop sessions syncing live through a local server.
+- Sync in the real window (a local server and a headless second device in the same process):
+
+  ```bash
+  dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+      target/debug/examples/sync_tour <screenshot dir>
+  ```
 - Visual smoke test of the real window in a headless compositor (no system keyring used):
 
   ```bash

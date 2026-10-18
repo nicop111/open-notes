@@ -8,8 +8,10 @@ implementation for [spec/test-vectors](../spec/test-vectors/).
 | Crate | Purpose | Used by |
 | --- | --- | --- |
 | `opennotes-core` | Note model and JSON codec (forward compatible), derived values (title, preview, search text, tags, mentions, links, checklists), list numbering and collapsed sections, Markdown export, records, smart filters, folder trees, AES-256-GCM (one-shot and streaming), PBKDF2 and the password-wrapped key, backup archives and encrypted backups | everything below; the server directly |
-| `opennotes-store` | Encrypted local storage: SQLCipher database keyed with the data key, FTS5 search, encrypted attachment files, folder/trash/tombstone rules, backup import/export with merge | desktop client (Android later) |
+| `opennotes-store` | Encrypted local storage: SQLCipher database keyed with the data key, FTS5 search, encrypted attachment files, folder/trash/tombstone rules, backup import/export with merge, sync state (account, per-record server revision and base, applying/merging remote records) | desktop client (Android later) |
 | `opennotes-math` | Inline formulas (`math` spans): LaTeX (KaTeX syntax) laid out by [RaTeX](https://github.com/erweixin/RaTeX) with embedded KaTeX fonts, rendered to a transparent PNG with baseline (decision 0007). Separate crate so `opennotes-core` and the Wasm build stay small | desktop client; Android via `opennotes-ffi` |
+| `opennotes-sync` | Sync protocol (spec/SYNC.md, decision 0008): API types, Argon2id + HKDF account keys, envelope and blob encryption, three-way merge of documents (by block) and records (by field). No I/O, Wasm-friendly | server, `opennotes-store`, `opennotes-sync-client` |
+| `opennotes-sync-client` | Client sync engine on `opennotes-store`: register/login/logout, `sync_once` (pull + merge, push with compare-and-swap, blobs), WebSocket listener (ureq/tungstenite, rustls with ring) | desktop client (Android once it uses the store) |
 | `opennotes-ffi` | UniFFI bindings: Kotlin package `com.example.opennotes.ffi`, Swift module `OpenNotesCore` | Android (and later Compose Desktop, iOS, macOS) |
 | `opennotes-wasm` | wasm-bindgen bindings taking plain JS objects in the FORMAT.md shape | web client |
 

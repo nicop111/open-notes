@@ -409,3 +409,38 @@ fn logged_out_devices_are_refused() {
     ));
     sync_once(&mut a.store).unwrap();
 }
+
+/// Against a separately running server (e.g. the Docker image):
+/// `OPENNOTES_TEST_SERVER=http://127.0.0.1:18080 OPENNOTES_TEST_INVITE=… cargo test -p opennotes-sync-client --test sync -- --ignored`
+#[test]
+#[ignore]
+fn external_server() {
+    let url = std::env::var("OPENNOTES_TEST_SERVER").expect("OPENNOTES_TEST_SERVER");
+    let invite = std::env::var("OPENNOTES_TEST_INVITE").ok();
+    let username = format!("test-{}", opennotes_core::new_id());
+    let mut a = device();
+    // Real parameters: the server enforces its minimum.
+    account::register(
+        &mut a.store,
+        &url,
+        &username,
+        "correct-horse-1",
+        invite.as_deref(),
+        "a",
+    )
+    .unwrap();
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Over Docker"))
+        .unwrap();
+    a.store
+        .add_attachment(&note, &[7u8; 300_000], "image/png", "big.png", None, None)
+        .unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(report.blobs_uploaded, 1);
+    let mut b = device();
+    account::login(&mut b.store, &url, &username, "correct-horse-1", "b").unwrap();
+    let report = sync_once(&mut b.store).unwrap();
+    assert_eq!(report.blobs_downloaded, 1, "{report:?}");
+    assert_eq!(texts(&b.store, &note), ["Over Docker"]);
+}
