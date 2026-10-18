@@ -8,7 +8,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 
 ## Features
 
-- **Folders** with subfolders, note counts, *All Notes*, the default *Notes* folder and
+- **Folders** with nested subfolders (expand/collapse a parent on the folders screen; a parent's
+  list includes the notes of all its subfolders, labelled with their subfolder), note counts, *All Notes*, the default *Notes* folder and
   *Recently Deleted* (30 day retention, recover or delete permanently).
 - **Rich text editor**
   - Paragraph styles: Title, Heading, Subheading, Body, Monospaced, Block quote

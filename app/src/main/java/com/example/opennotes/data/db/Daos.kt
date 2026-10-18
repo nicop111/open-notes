@@ -60,6 +60,12 @@ interface NoteDao {
     )
     fun observeInFolder(folderId: String?): Flow<List<NoteSummary>>
 
+    @Query(
+        "SELECT $SUMMARY_COLUMNS FROM notes n WHERE n.trashedAt IS NULL AND n.deletedAt IS NULL " +
+            "AND n.folderId IN (:folderIds)",
+    )
+    fun observeInFolders(folderIds: List<String>): Flow<List<NoteSummary>>
+
     @Query("SELECT $SUMMARY_COLUMNS FROM notes n WHERE n.trashedAt IS NOT NULL AND n.deletedAt IS NULL")
     fun observeTrash(): Flow<List<NoteSummary>>
 

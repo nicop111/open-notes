@@ -65,7 +65,11 @@ import com.example.opennotes.ui.common.ConfirmDialog
 import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.FolderPickerSheet
 import com.example.opennotes.ui.common.TextInputDialog
-import com.example.opennotes.ui.common.flattenFolders
+import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.ui.common.visibleFolderTree
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import kotlinx.coroutines.launch
 
 private sealed interface FolderDialog {
@@ -94,6 +98,8 @@ fun FoldersScreen(
     val trashCount by repo.observeTrashCount().collectAsStateWithLifecycle(0)
     val tags by repo.observeTags().collectAsStateWithLifecycle(emptyList())
     val smartFolders by repo.observeSmartFolders().collectAsStateWithLifecycle(emptyList())
+    val settingsRepo = app.container.settings
+    val settings by settingsRepo.settings.collectAsStateWithLifecycle(Settings())
     var newMenu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -148,11 +154,15 @@ fun FoldersScreen(
                     FolderRow(Icons.AutoMirrored.Outlined.Notes, DEFAULT_FOLDER_NAME, defaultCount, onClick = {
                         onOpenFilter(NoteFilter.InFolder(null))
                     })
-                    for ((folder, depth) in flattenFolders(folders)) {
+                    for (node in visibleFolderTree(folders, settings.expandedFolderIds)) {
+                        val folder = node.folder
                         RowDivider()
                         FolderRowWithMenu(
                             folder = folder,
-                            depth = depth,
+                            depth = node.depth,
+                            totalCount = node.totalCount,
+                            expanded = if (node.hasChildren) node.expanded else null,
+                            onToggleExpanded = { scope.launch { settingsRepo.setFolderExpanded(folder.id, !node.expanded) } },
                             onClick = { onOpenFilter(NoteFilter.InFolder(folder.id)) },
                             onRename = { dialog = FolderDialog.Rename(folder) },
                             onAddSubfolder = { dialog = FolderDialog.Create(folder.id) },
@@ -200,7 +210,11 @@ fun FoldersScreen(
             confirmLabel = "Create",
             onDismiss = { dialog = null },
             onConfirm = { name ->
-                scope.launch { repo.createFolder(name, d.parentId) }
+                scope.launch {
+                    repo.createFolder(name, d.parentId)
+                    // Show the new subfolder right away.
+                    d.parentId?.let { settingsRepo.setFolderExpanded(it, true) }
+                }
                 dialog = null
             },
         )
@@ -330,12 +344,26 @@ private fun FolderRow(
     depth: Int = 0,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    /** null: no subfolders; otherwise whether they are shown. */
+    expanded: Boolean? = null,
+    onToggleExpanded: () -> Unit = {},
 ) {
     ListItem(
         headlineContent = { Text(name) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
         trailingContent = {
-            Text(count.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(count.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (expanded != null) {
+                    IconButton(onClick = onToggleExpanded, modifier = Modifier.padding(start = 4.dp).size(32.dp)) {
+                        Icon(
+                            if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = if (expanded) "Hide subfolders" else "Show subfolders",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
@@ -348,6 +376,9 @@ private fun FolderRow(
 private fun FolderRowWithMenu(
     folder: FolderWithCount,
     depth: Int,
+    totalCount: Int,
+    expanded: Boolean?,
+    onToggleExpanded: () -> Unit,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onAddSubfolder: () -> Unit,
@@ -356,7 +387,12 @@ private fun FolderRowWithMenu(
 ) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        FolderRow(Icons.Outlined.Folder, folder.name, folder.noteCount, depth, onClick, onLongClick = { menu = true })
+        FolderRow(
+            Icons.Outlined.Folder, folder.name, totalCount, depth, onClick,
+            onLongClick = { menu = true },
+            expanded = expanded,
+            onToggleExpanded = onToggleExpanded,
+        )
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onRename() })
             DropdownMenuItem(

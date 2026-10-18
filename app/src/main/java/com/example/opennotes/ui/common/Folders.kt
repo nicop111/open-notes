@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.core.model.folderSubtree
 import com.example.opennotes.data.db.FolderWithCount
 
 /** Name of the default folder that holds notes without a folder id. */
@@ -41,6 +42,42 @@ fun flattenFolders(folders: List<FolderWithCount>): List<Pair<FolderWithCount, I
         }
     }
     visit(null, 0)
+    return out
+}
+
+/** A row of the collapsible folder tree on the folders screen. */
+data class FolderNode(
+    val folder: FolderWithCount,
+    val depth: Int,
+    val hasChildren: Boolean,
+    val expanded: Boolean,
+    /** Notes in this folder and all its subfolders. */
+    val totalCount: Int,
+)
+
+/** Folders in tree order, leaving out those below a collapsed folder. */
+fun visibleFolderTree(folders: List<FolderWithCount>, expandedIds: Set<String>): List<FolderNode> {
+    val parents = folders.associate { it.id to it.parentId }
+    val counts = folders.associate { it.id to it.noteCount }
+    val withChildren = folders.mapNotNull { it.parentId }.toSet()
+    val out = mutableListOf<FolderNode>()
+    var hideBelowDepth: Int? = null
+    for ((folder, depth) in flattenFolders(folders)) {
+        if (hideBelowDepth != null) {
+            if (depth > hideBelowDepth) continue
+            hideBelowDepth = null
+        }
+        val hasChildren = folder.id in withChildren
+        val expanded = folder.id in expandedIds
+        out += FolderNode(
+            folder = folder,
+            depth = depth,
+            hasChildren = hasChildren,
+            expanded = expanded,
+            totalCount = folderSubtree(folder.id, parents).sumOf { counts[it] ?: 0 },
+        )
+        if (hasChildren && !expanded) hideBelowDepth = depth
+    }
     return out
 }
 

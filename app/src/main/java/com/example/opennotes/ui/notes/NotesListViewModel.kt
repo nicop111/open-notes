@@ -25,6 +25,8 @@ data class NotesListUiState(
     val count: Int = 0,
     val settings: Settings = Settings(),
     val loaded: Boolean = false,
+    /** Folder names, to label notes that live in a subfolder of the shown folder. */
+    val folderNames: Map<String, String> = emptyMap(),
 )
 
 class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) : ViewModel() {
@@ -47,13 +49,15 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
         repo.observeNotes(filter),
         settingsRepo.settings,
         title,
-    ) { notes, settings, title ->
+        repo.observeFolders(),
+    ) { notes, settings, title, folders ->
         NotesListUiState(
             title = title,
             sections = sections(notes, settings),
             count = notes.size,
             settings = settings,
             loaded = true,
+            folderNames = folders.associate { it.id to it.name },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NotesListUiState())
 

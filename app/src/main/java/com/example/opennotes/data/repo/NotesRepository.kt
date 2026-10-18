@@ -22,7 +22,12 @@ import com.example.opennotes.data.db.TagWithCount
 import com.example.opennotes.core.model.SmartFilter
 import com.example.opennotes.core.model.SmartFolder
 import kotlinx.coroutines.flow.Flow
+import com.example.opennotes.core.model.folderSubtree
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import java.util.concurrent.TimeUnit
 
@@ -136,18 +141,28 @@ class NotesRepository(
 
     // region Notes
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeNotes(filter: NoteFilter): Flow<List<NoteSummary>> = when (filter) {
         NoteFilter.All -> notes.observeAll()
-        is NoteFilter.InFolder -> notes.observeInFolder(filter.folderId)
+        // A folder shows its own notes and those of all its subfolders.
+        is NoteFilter.InFolder -> if (filter.folderId == null) {
+            notes.observeInFolder(null)
+        } else {
+            folders.observeFolders()
+                .map { all -> folderSubtree(filter.folderId, all.associate { it.id to it.parentId }) }
+                .distinctUntilChanged()
+                .flatMapLatest { ids -> notes.observeInFolders(ids.toList()) }
+        }
         is NoteFilter.WithTag -> notes.observeWithTag(filter.tag)
         NoteFilter.Trash -> notes.observeTrash()
         is NoteFilter.Smart -> combine(
             smartFolders.observe(filter.smartFolderId),
             notes.observeAll(),
             tags.observeAllNoteTags(),
-        ) { folder, all, noteTags ->
+            folders.observeFolders(),
+        ) { folder, all, noteTags, allFolders ->
             if (folder == null || folder.deletedAt != null) emptyList()
-            else applySmartFilter(folder.toModel().filter, all, noteTags)
+            else applySmartFilter(folder.toModel().filter, all, noteTags, allFolders.associate { it.id to it.parentId })
         }
     }
 
@@ -157,10 +172,12 @@ class NotesRepository(
         smartFolders.observeAll(),
         notes.observeAll(),
         tags.observeAllNoteTags(),
-    ) { folders, all, noteTags ->
-        folders.map { entity ->
+        folders.observeFolders(),
+    ) { smart, all, noteTags, allFolders ->
+        val parents = allFolders.associate { it.id to it.parentId }
+        smart.map { entity ->
             val folder = entity.toModel()
-            SmartFolderWithCount(folder, applySmartFilter(folder.filter, all, noteTags).size)
+            SmartFolderWithCount(folder, applySmartFilter(folder.filter, all, noteTags, parents).size)
         }
     }
 
@@ -185,11 +202,16 @@ class NotesRepository(
         filter: SmartFilter,
         all: List<NoteSummary>,
         noteTags: List<com.example.opennotes.data.db.NoteTagEntity>,
+        parents: Map<String, String?>,
     ): List<NoteSummary> {
         val tagsByNote = noteTags.groupBy({ it.noteId }, { it.tag })
         val now = clock()
+        // Selecting a folder also selects its subfolders.
+        val effective = if (filter.folderIds.isEmpty()) filter else {
+            filter.copy(folderIds = filter.folderIds.flatMap { id -> if (id.isEmpty()) listOf(id) else folderSubtree(id, parents) }.distinct())
+        }
         return all.filter { note ->
-            filter.matches(
+            effective.matches(
                 SmartFilter.Candidate(
                     folderId = note.folderId,
                     tags = tagsByNote[note.id].orEmpty().toSet(),

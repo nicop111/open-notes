@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
@@ -117,7 +118,11 @@ fun NotesListScreen(
         }
     }
 
+    val shownFolderId = (filter as? NoteFilter.InFolder)?.folderId
     val actions = NoteActions(
+        folderLabel = { note ->
+            if (shownFolderId != null && note.folderId != shownFolderId) note.folderId?.let { state.folderNames[it] } else null
+        },
         selectedId = selectedNoteId,
         open = { note -> if (isTrash) trashedNote = note else onOpenNote(note.id) },
         togglePin = vm::togglePin,
@@ -212,6 +217,8 @@ class NoteActions(
     val trash: (NoteSummary) -> Unit,
     val move: (NoteSummary) -> Unit,
     val duplicate: (NoteSummary) -> Unit,
+    /** Name of the subfolder a note is in, when it is not directly in the shown folder. */
+    val folderLabel: (NoteSummary) -> String? = { null },
 )
 
 @Composable
@@ -368,6 +375,24 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 8.dp),
                         )
+                    }
+                    actions.folderLabel(note)?.let { folderName ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                            Icon(
+                                Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                folderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
                     }
                 }
                 note.firstAttachmentId?.let { id ->
