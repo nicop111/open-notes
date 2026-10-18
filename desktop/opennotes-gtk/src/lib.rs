@@ -4,6 +4,7 @@ pub mod dialogs;
 pub mod drawing;
 pub mod editor;
 pub mod formula;
+pub mod sync_dialog;
 pub mod viewer;
 pub mod window;
 

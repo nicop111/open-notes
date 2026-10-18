@@ -338,6 +338,16 @@ impl Editor {
         self.view.grab_focus();
     }
 
+    /// Cursor position as a character offset (kept across reloads after sync).
+    pub fn cursor_offset(&self) -> i32 {
+        self.buffer.iter_at_mark(&self.buffer.get_insert()).offset()
+    }
+
+    pub fn set_cursor_offset(&self, offset: i32) {
+        let iter = self.buffer.iter_at_offset(offset);
+        self.buffer.place_cursor(&iter);
+    }
+
     fn size_picture(picture: &gtk::Picture, (width, height): (i32, i32), max_width: i32) {
         let scale = (max_width as f64 / width.max(1) as f64).min(1.0);
         picture.set_size_request(

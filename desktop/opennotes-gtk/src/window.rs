@@ -14,6 +14,7 @@ use opennotes_app::opennotes_core::{
 };
 use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError};
+use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
 
 use crate::editor::{Editor, EditorHost};
 
@@ -70,6 +71,14 @@ pub struct Window {
     dirty: Cell<bool>,
     updating: Cell<bool>,
     thumbnails: RefCell<HashMap<String, Option<gdk::Texture>>>,
+    /// The current note's document as last read from or written to the store; saves merge
+    /// against it when sync changed the note meanwhile.
+    loaded: RefCell<Option<NoteDocument>>,
+    sync: RefCell<Option<SyncWorker>>,
+    sync_account: RefCell<Option<AccountInfo>>,
+    sync_status: RefCell<SyncStatus>,
+    sync_button: gtk::Button,
+    sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
 }
 
 struct Host(Weak<Window>);
@@ -225,6 +234,7 @@ impl Window {
         this.install_actions(app);
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
+        this.start_sync();
         this
     }
 
@@ -246,6 +256,7 @@ impl Window {
         backup_section.append(Some("Import _Shared Note…"), Some("win.import-note"));
         primary_menu.append_section(None, &backup_section);
         let settings_section = gio::Menu::new();
+        settings_section.append(Some("S_ync…"), Some("win.sync"));
         settings_section.append(Some("Encryption _Password…"), Some("win.set-password"));
         settings_section.append(Some("_About Open Notes"), Some("app.about"));
         primary_menu.append_section(None, &settings_section);
@@ -256,6 +267,10 @@ impl Window {
             .tooltip_text("Main Menu")
             .build();
         sidebar_header.pack_end(&menu_button);
+        let sync_button = icon_button("emblem-synchronizing-symbolic", "Sync");
+        sync_button.set_action_name(Some("win.sync"));
+        sync_button.set_visible(false);
+        sidebar_header.pack_end(&sync_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_css_class("folders-pane");
         sidebar_view.add_top_bar(&sidebar_header);
@@ -466,6 +481,12 @@ impl Window {
             dirty: Cell::new(false),
             updating: Cell::new(false),
             thumbnails: RefCell::new(HashMap::new()),
+            loaded: RefCell::new(None),
+            sync: RefCell::new(None),
+            sync_account: RefCell::new(None),
+            sync_status: RefCell::new(SyncStatus::Off),
+            sync_button,
+            sync_dialog: RefCell::new(None),
         }
     }
 
@@ -917,6 +938,7 @@ impl Window {
         add("import-note", &[], Box::new(|w| w.import_note()));
         add("import-backup", &[], Box::new(|w| w.import_backup()));
         add("export-backup", &[], Box::new(|w| w.export_backup_dialog()));
+        add("sync", &[], Box::new(|w| w.show_sync_dialog()));
         add(
             "set-password",
             &[],
@@ -1311,6 +1333,7 @@ impl Window {
             Ok(notes) => self.fill_list(notes),
             Err(e) => self.toast(&e.to_string()),
         }
+        self.sync_if_dirty();
         let count = self.list_items.borrow().len();
         self.list_title.set_subtitle(&if count == 1 {
             "1 note".to_owned()
@@ -1526,6 +1549,7 @@ impl Window {
 
     fn show_note(self: &Rc<Self>, id: Option<String>) {
         *self.current.borrow_mut() = id.clone();
+        *self.loaded.borrow_mut() = None;
         let Some(id) = id else {
             self.editor_stack.set_visible_child_name("empty");
             self.format_bar.set_visible(false);
@@ -1563,6 +1587,7 @@ impl Window {
         match document {
             Ok(document) => {
                 self.editor.set_document(&document);
+                *self.loaded.borrow_mut() = Some(document);
                 self.editor
                     .set_dates(summary.updated_at, summary.created_at);
                 self.editor.hide_dates();
@@ -1633,15 +1658,28 @@ impl Window {
             return;
         };
         let document = self.editor.document();
-        let result = self
-            .session
-            .borrow_mut()
-            .store
-            .save_document(&id, &document);
-        if let Err(e) = result {
-            self.toast(&e.to_string());
-            return;
+        let loaded = self.loaded.borrow().clone();
+        let result = {
+            let mut session = self.session.borrow_mut();
+            match &loaded {
+                Some(loaded) => session.store.save_document_merging(&id, loaded, &document),
+                None => session.store.save_document(&id, &document).map(|()| None),
+            }
+        };
+        match result {
+            Ok(Some(merged)) => {
+                // Sync changed the note while it was being edited: show the merged version.
+                let cursor = self.editor.cursor_offset();
+                self.editor.set_document(&merged);
+                self.editor.set_cursor_offset(cursor);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.toast(&e.to_string());
+                return;
+            }
         }
+        *self.loaded.borrow_mut() = self.session.borrow().store.document(&id).ok();
         if let Ok(summary) = self.session.borrow().store.note_summary(&id) {
             self.editor
                 .set_dates(summary.updated_at, summary.created_at);
@@ -2388,6 +2426,201 @@ impl Window {
         let session = self.session.borrow();
         let bytes = session.store.attachment_bytes(&id).ok()??;
         crate::viewer::show(&self.window, bytes, "image")
+    }
+
+    // endregion
+
+    // region Sync
+
+    /// Starts the sync worker; its events arrive on the main loop.
+    fn start_sync(self: &Rc<Self>) {
+        let (sender, receiver) = async_channel::unbounded::<SyncEvent>();
+        let worker = self.session.borrow().start_sync(move |event| {
+            let _ = sender.send_blocking(event);
+        });
+        match worker {
+            Ok(worker) => *self.sync.borrow_mut() = Some(worker),
+            Err(e) => return self.toast(&format!("Sync is unavailable: {e}")),
+        }
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = receiver.recv().await {
+                match this.upgrade() {
+                    Some(this) => this.on_sync_event(event),
+                    None => break,
+                }
+            }
+        });
+    }
+
+    pub fn sync_now(&self) {
+        if let Some(sync) = self.sync.borrow().as_ref() {
+            sync.sync_now();
+        }
+    }
+
+    /// Asks for a pass if local changes wait to be pushed (called after every list refresh,
+    /// which follows every change).
+    fn sync_if_dirty(&self) {
+        if self.sync_account.borrow().is_none() {
+            return;
+        }
+        if self.session.borrow().store.dirty_count().unwrap_or(0) > 0 {
+            self.sync_now();
+        }
+    }
+
+    pub fn sync_login(&self, server: &str, username: &str, password: &str) {
+        if let Some(sync) = self.sync.borrow().as_ref() {
+            sync.login(server, username, password);
+        }
+    }
+
+    pub fn sync_register(
+        &self,
+        server: &str,
+        username: &str,
+        password: &str,
+        invite: Option<&str>,
+    ) {
+        if let Some(sync) = self.sync.borrow().as_ref() {
+            sync.register(server, username, password, invite);
+        }
+    }
+
+    /// Closes the sync dialog (its `closed` handler borrows `sync_dialog`, so take it first).
+    fn close_sync_dialog(&self) {
+        let dialog = self.sync_dialog.borrow_mut().take();
+        if let Some(dialog) = dialog {
+            dialog.dialog.close();
+        }
+    }
+
+    pub fn sync_logout(&self) {
+        self.close_sync_dialog();
+        if let Some(sync) = self.sync.borrow().as_ref() {
+            sync.logout();
+        }
+    }
+
+    fn show_sync_dialog(self: &Rc<Self>) {
+        let dialog = crate::sync_dialog::SyncDialog::present(
+            self,
+            self.sync_account.borrow().as_ref(),
+            &self.sync_status.borrow(),
+        );
+        let this = Rc::downgrade(self);
+        dialog.dialog.connect_closed(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.sync_dialog.borrow_mut().take();
+            }
+        });
+        *self.sync_dialog.borrow_mut() = Some(dialog);
+    }
+
+    fn on_sync_event(self: &Rc<Self>, event: SyncEvent) {
+        match event {
+            SyncEvent::Status(status) => {
+                if status == SyncStatus::LoggedOut && *self.sync_status.borrow() != status {
+                    self.toast("Sync: this device was logged out – log in again");
+                }
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.set_status(&status);
+                }
+                *self.sync_status.borrow_mut() = status;
+                self.update_sync_button();
+            }
+            SyncEvent::Account(account) => {
+                let joined = account.is_some() && self.sync_dialog.borrow().is_some();
+                self.close_sync_dialog();
+                if joined {
+                    self.toast("Sync is on");
+                } else if account.is_none() && self.sync_account.borrow().is_some() {
+                    self.toast("Sync is off – notes stay on this device");
+                }
+                *self.sync_account.borrow_mut() = account;
+                self.update_sync_button();
+            }
+            SyncEvent::AccountFailed(message) => match self.sync_dialog.borrow().as_ref() {
+                Some(dialog) => dialog.show_error(&message),
+                None => self.toast(&message),
+            },
+            SyncEvent::Finished(report) => {
+                if report.changed.is_empty() {
+                    return;
+                }
+                {
+                    let mut thumbnails = self.thumbnails.borrow_mut();
+                    for (kind, id) in &report.changed {
+                        if kind == "attachment" {
+                            thumbnails.remove(id);
+                        }
+                    }
+                }
+                let current = self.current.borrow().clone();
+                if let Some(id) = current
+                    && report.changed.iter().any(|(_, changed)| *changed == id)
+                {
+                    self.reload_current_after_sync(&id);
+                }
+                self.refresh_sidebar();
+                self.refresh_list();
+            }
+        }
+    }
+
+    /// The open note changed on another device: merge pending edits or show the new version,
+    /// keeping the cursor.
+    fn reload_current_after_sync(self: &Rc<Self>, id: &str) {
+        if self.dirty.get() {
+            // save_now merges the edits with the stored version and shows the result.
+            return self.save_now();
+        }
+        let (summary, document) = {
+            let session = self.session.borrow();
+            (session.store.note_summary(id), session.store.document(id))
+        };
+        let (Ok(summary), Ok(document)) = (summary, document) else {
+            return self.show_note(None);
+        };
+        let was_in_trash = !self.format_bar.is_visible();
+        if summary.trashed_at.is_some() != was_in_trash {
+            return self.show_note(Some(id.to_owned()));
+        }
+        if self.loaded.borrow().as_ref() == Some(&document) {
+            return;
+        }
+        let cursor = self.editor.cursor_offset();
+        self.editor.set_document(&document);
+        self.editor.set_cursor_offset(cursor);
+        self.editor
+            .set_dates(summary.updated_at, summary.created_at);
+        self.editor_page.set_title(if summary.title.is_empty() {
+            "New Note"
+        } else {
+            &summary.title
+        });
+        *self.loaded.borrow_mut() = Some(document);
+    }
+
+    fn update_sync_button(&self) {
+        let status = self.sync_status.borrow();
+        let configured = self.sync_account.borrow().is_some();
+        self.sync_button
+            .set_visible(configured || *status == SyncStatus::LoggedOut);
+        let icon = match &*status {
+            SyncStatus::Offline(_) => "network-offline-symbolic",
+            SyncStatus::Error(_) | SyncStatus::LoggedOut => "dialog-warning-symbolic",
+            _ => "emblem-synchronizing-symbolic",
+        };
+        self.sync_button.set_icon_name(icon);
+        self.sync_button
+            .set_tooltip_text(Some(&crate::sync_dialog::status_text(&status)));
+        if matches!(&*status, SyncStatus::Syncing) {
+            self.sync_button.add_css_class("dim-label");
+        } else {
+            self.sync_button.remove_css_class("dim-label");
+        }
     }
 
     // endregion
