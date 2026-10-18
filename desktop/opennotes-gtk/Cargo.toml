@@ -22,3 +22,6 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 
 [dev-dependencies]
 zeroize = "1"
+
+[build-dependencies]
+glib-build-tools = "0.22"

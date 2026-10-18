@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/com/example/OpenNotes">
+    <file preprocess="xml-stripblanks">icons/scalable/actions/folders-symbolic.svg</file>
+  </gresource>
+</gresources>

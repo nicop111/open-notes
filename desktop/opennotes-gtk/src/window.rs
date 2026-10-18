@@ -519,14 +519,13 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
+        // Rows open on activation (click, Enter), not on selection changes: rebuilding a list
+        // moves keyboard focus, which would otherwise select and open an unrelated row.
         let this = Rc::downgrade(self);
-        self.sidebar.connect_row_selected(move |_, row| {
-            let (Some(this), Some(row)) = (this.upgrade(), row) else {
+        self.sidebar.connect_row_activated(move |_, row| {
+            let Some(this) = this.upgrade() else {
                 return;
             };
-            if this.updating.get() {
-                return;
-            }
             let item = this
                 .sidebar_items
                 .borrow()
@@ -543,13 +542,10 @@ impl Window {
         });
 
         let this = Rc::downgrade(self);
-        self.list.connect_row_selected(move |_, row| {
-            let (Some(this), Some(row)) = (this.upgrade(), row) else {
+        self.list.connect_row_activated(move |_, row| {
+            let Some(this) = this.upgrade() else {
                 return;
             };
-            if this.updating.get() {
-                return;
-            }
             let id = this
                 .list_items
                 .borrow()
@@ -812,6 +808,9 @@ impl Window {
             if let Some(id) = folder_id {
                 self.attach_folder_menu(&row, id);
             }
+            if matches!(filter, NoteFilter::Folder(_) | NoteFilter::Trash) {
+                self.attach_drop_target(&row, &filter);
+            }
             self.sidebar.append(&row);
             items.push(Some(SidebarItem {
                 filter,
@@ -836,7 +835,7 @@ impl Window {
 
         add_row(
             &mut items,
-            Some("view-list-symbolic"),
+            Some("folders-symbolic"),
             "All Notes",
             Some(counts.all),
             0,
@@ -845,7 +844,7 @@ impl Window {
         );
         add_row(
             &mut items,
-            Some("folder-symbolic"),
+            Some("view-list-symbolic"),
             "Notes",
             Some(counts.default_folder),
             0,
@@ -881,7 +880,7 @@ impl Window {
                 Some("folder-symbolic"),
                 &f.folder.name,
                 Some(f.note_count),
-                depth + 1,
+                *depth,
                 NoteFilter::Folder(Some(f.folder.id.clone())),
                 Some(&f.folder.id),
             );
@@ -966,6 +965,67 @@ impl Window {
             popover.popup();
         });
         row.add_controller(click);
+    }
+
+    /// Notes can be dragged from the list onto folders, "Notes" and "Recently Deleted".
+    fn attach_drop_target(self: &Rc<Self>, row: &gtk::ListBoxRow, filter: &NoteFilter) {
+        let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+        let this = Rc::downgrade(self);
+        let filter = filter.clone();
+        target.connect_drop(move |_, value, _, _| {
+            let (Some(this), Ok(id)) = (this.upgrade(), value.get::<String>()) else {
+                return false;
+            };
+            this.drop_note(&id, &filter);
+            true
+        });
+        row.add_controller(target);
+    }
+
+    fn attach_drag_source(self: &Rc<Self>, row: &gtk::ListBoxRow, note_id: &str) {
+        let source = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .build();
+        let id = note_id.to_owned();
+        source
+            .connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.to_value())));
+        let row_ref = row.downgrade();
+        source.connect_drag_begin(move |source, _| {
+            if let Some(row) = row_ref.upgrade() {
+                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), 0, 0);
+            }
+        });
+        row.add_controller(source);
+    }
+
+    fn drop_note(self: &Rc<Self>, note_id: &str, target: &NoteFilter) {
+        let is_current = self.current.borrow().as_deref() == Some(note_id);
+        if is_current {
+            self.save_now();
+        }
+        let result = {
+            let mut session = self.session.borrow_mut();
+            match target {
+                NoteFilter::Folder(folder) => session.store.move_note(note_id, folder.as_deref()),
+                NoteFilter::Trash => session.store.trash_note(note_id),
+                _ => return,
+            }
+        };
+        if let Err(e) = result {
+            return self.toast(&e.to_string());
+        }
+        let name = match target {
+            NoteFilter::Trash => "Recently Deleted".to_owned(),
+            NoteFilter::Folder(folder) => self.folder_label(folder.as_deref()),
+            _ => String::new(),
+        };
+        self.toast(&format!("Moved to {name}"));
+        if is_current && *target == NoteFilter::Trash {
+            self.after_note_removed();
+        } else {
+            self.refresh_list();
+            self.refresh_sidebar();
+        }
     }
 
     // endregion
@@ -1092,14 +1152,15 @@ impl Window {
                         .build(),
                 );
             }
-            text.append(&title_row);
-            let detail = gtk::Box::builder().spacing(8).build();
-            detail.append(
+            title_row.append(
                 &gtk::Label::builder()
                     .label(format_date(note.updated_at))
-                    .css_classes(["caption", "numeric"])
+                    .tooltip_text("Last modified")
+                    .css_classes(["caption", "numeric", "dim-label"])
                     .build(),
             );
+            text.append(&title_row);
+            let detail = gtk::Box::builder().spacing(8).build();
             let preview = match &note.snippet {
                 Some(snippet) => {
                     let escaped = glib::markup_escape_text(snippet)
@@ -1164,8 +1225,9 @@ impl Window {
                 image.add_css_class("note-thumbnail");
                 row_box.append(&image);
             }
-            self.list
-                .append(&gtk::ListBoxRow::builder().child(&row_box).build());
+            let row = gtk::ListBoxRow::builder().child(&row_box).build();
+            self.attach_drag_source(&row, &note.id);
+            self.list.append(&row);
         }
         *self.list_items.borrow_mut() = notes;
         self.list_stack
@@ -1245,6 +1307,7 @@ impl Window {
         match document {
             Ok(document) => {
                 self.editor.set_document(&document);
+                self.editor.set_created(summary.created_at);
                 self.editor.set_editable(!in_trash);
                 self.editor_stack.set_visible_child_name("editor");
                 self.format_bar.set_visible(!in_trash);
@@ -1875,9 +1938,9 @@ impl Window {
             .borrow()
             .iter()
             .position(|i| i.as_ref().is_some_and(|i| i.title == title));
-        if let Some(index) = index {
-            self.sidebar
-                .select_row(self.sidebar.row_at_index(index as i32).as_ref());
+        if let Some(row) = index.and_then(|i| self.sidebar.row_at_index(i as i32)) {
+            self.sidebar.select_row(Some(&row));
+            row.activate();
         }
     }
 
@@ -1888,9 +1951,30 @@ impl Window {
             .borrow()
             .iter()
             .position(|n| n.title == title);
-        if let Some(index) = index {
-            self.list
-                .select_row(self.list.row_at_index(index as i32).as_ref());
+        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
+            self.list.select_row(Some(&row));
+            row.activate();
+        }
+    }
+
+    /// Drops the note with `title` on the sidebar entry `target` (as drag and drop does).
+    #[doc(hidden)]
+    pub fn test_drop(self: &Rc<Self>, title: &str, target: &str) {
+        let id = self
+            .list_items
+            .borrow()
+            .iter()
+            .find(|n| n.title == title)
+            .map(|n| n.id.clone());
+        let filter = self
+            .sidebar_items
+            .borrow()
+            .iter()
+            .flatten()
+            .find(|i| i.title == target)
+            .map(|i| i.filter.clone());
+        if let (Some(id), Some(filter)) = (id, filter) {
+            self.drop_note(&id, &filter);
         }
     }
 

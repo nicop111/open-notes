@@ -23,7 +23,8 @@ the data key is stored in the GNOME keyring as “Open Notes / data-key”. For 
 
 Folders and subfolders (create, rename, delete via right click), smart folders and tags
 (browse), Recently Deleted (restore, delete permanently), full text search, pinning, moving,
-duplicating; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
+duplicating, dragging notes onto folders; modified date next to each note in the list, creation
+date above the note when scrolling up at its top; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
 bulleted/dashed/numbered lists with indentation, links (Ctrl+click opens; note links open the
 note), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
 (compatible with Android), `.opennote` sharing, Markdown export, encryption password.

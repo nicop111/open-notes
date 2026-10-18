@@ -83,7 +83,11 @@ impl LineMeta {
 
 pub struct Editor {
     pub view: gtk::TextView,
-    pub widget: gtk::ScrolledWindow,
+    /// The editor with the creation date above it, revealed by scrolling up at the top.
+    pub widget: gtk::Box,
+    scroller: gtk::ScrolledWindow,
+    created: gtk::Label,
+    created_revealer: gtk::Revealer,
     buffer: gtk::TextBuffer,
     anchors: RefCell<Vec<(gtk::TextChildAnchor, AnchorKind)>>,
     meta: RefCell<HashMap<String, LineMeta>>,
@@ -150,14 +154,32 @@ impl Editor {
             .tightening_threshold(600)
             .child(&view)
             .build();
-        let widget = gtk::ScrolledWindow::builder()
+        let scroller = gtk::ScrolledWindow::builder()
             .child(&clamp)
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
             .build();
+        let created = gtk::Label::builder()
+            .css_classes(["dim-label", "created-date"])
+            .margin_top(10)
+            .margin_bottom(2)
+            .build();
+        let created_revealer = gtk::Revealer::builder()
+            .child(&created)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .build();
+        let widget = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        widget.append(&created_revealer);
+        widget.append(&scroller);
 
         let editor = Rc::new(Editor {
             view,
             widget,
+            scroller,
+            created,
+            created_revealer,
             buffer,
             anchors: RefCell::new(Vec::new()),
             meta: RefCell::new(HashMap::new()),
@@ -191,6 +213,17 @@ impl Editor {
 
     pub fn grab_focus(&self) {
         self.view.grab_focus();
+    }
+
+    /// Sets the creation date shown above the note when scrolling up at the top.
+    pub fn set_created(&self, created_at_ms: i64) {
+        let text = glib::DateTime::from_unix_local(created_at_ms / 1000)
+            .ok()
+            .and_then(|d| d.format("Created %x, %H:%M").ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        self.created.set_text(&text);
+        self.created_revealer.set_reveal_child(false);
     }
 
     // region Tags
@@ -955,6 +988,24 @@ impl Editor {
         });
         self.view.add_controller(click);
 
+        // Scrolling up at the very top reveals the creation date; scrolling down hides it.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let this = Rc::downgrade(self);
+        scroll.connect_scroll(move |_, _, dy| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let at_top = this.scroller.vadjustment().value() <= 0.0;
+            if dy < 0.0 && at_top && !this.created.text().is_empty() {
+                this.created_revealer.set_reveal_child(true);
+            } else if dy > 0.0 && this.created_revealer.reveals_child() {
+                this.created_revealer.set_reveal_child(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.scroller.add_controller(scroll);
+
         // Tab / Shift+Tab indent list items and quotes.
         let keys = gtk::EventControllerKey::new();
         let this = Rc::downgrade(self);
@@ -1397,6 +1448,11 @@ impl Editor {
         self.buffer.begin_user_action();
         self.buffer.insert_interactive_at_cursor(text, true);
         self.buffer.end_user_action();
+    }
+
+    #[doc(hidden)]
+    pub fn reveal_created(&self) {
+        self.created_revealer.set_reveal_child(true);
     }
 
     #[doc(hidden)]

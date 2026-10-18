@@ -19,6 +19,8 @@ pub const CSS: &str = "
    font's descent so markers line up with the text. */
 .note-marker { transform: translateY(5px); }
 .note-check { transform: translateY(4px); }
+.navigation-sidebar row:drop(active) { background-color: alpha(@accent_bg_color, 0.25); box-shadow: inset 0 0 0 2px @accent_bg_color; }
+.created-date { font-size: 0.85em; }
 .note-table { padding: 8px 12px; }
 .note-editor text { background: transparent; }
 .note-image { border-radius: 8px; }
@@ -37,7 +39,7 @@ pub fn run() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::empty())
         .build();
     app.connect_startup(|app| {
-        install_css();
+        install_resources();
         let about = gio::SimpleAction::new("about", None);
         about.connect_activate(glib::clone!(
             #[weak]
@@ -59,8 +61,9 @@ pub fn run() -> glib::ExitCode {
     app.run()
 }
 
-/// Loads the app's style sheet.
-pub fn install_css() {
+/// Loads the app's style sheet and icons (compiled into the binary as a GResource).
+pub fn install_resources() {
+    gio::resources_register_include!("opennotes.gresource").expect("bundled resources");
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     if let Some(display) = gdk::Display::default() {
@@ -69,6 +72,7 @@ pub fn install_css() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        gtk::IconTheme::for_display(&display).add_resource_path("/com/example/OpenNotes/icons");
     }
 }
 

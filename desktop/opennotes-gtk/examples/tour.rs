@@ -39,7 +39,7 @@ fn main() -> glib::ExitCode {
         gio::ApplicationFlags::NON_UNIQUE,
     );
     app.connect_activate(move |app| {
-        opennotes_gtk::install_css();
+        opennotes_gtk::install_resources();
         let data = std::env::temp_dir().join(format!("opennotes-tour-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let paths = AppPaths::in_dir(&data);
@@ -61,8 +61,19 @@ fn main() -> glib::ExitCode {
             ("01-all-notes", Box::new(|_| {})),
             ("02-groceries", Box::new(|w| w.test_open_note("Groceries"))),
             (
+                "02b-created-date",
+                Box::new(|w| w.editor().reveal_created()),
+            ),
+            (
                 "03-folder-work",
                 Box::new(|w| w.test_select_sidebar("Work")),
+            ),
+            (
+                "03b-dropped-into-work",
+                Box::new(|w| {
+                    w.test_select_sidebar("All Notes");
+                    w.test_drop("Meeting", "Work");
+                }),
             ),
             (
                 "04-new-note",
