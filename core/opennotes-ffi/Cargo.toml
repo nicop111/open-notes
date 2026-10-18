@@ -20,7 +20,7 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
-opennotes-core.workspace = true
+opennotes-core = { workspace = true, features = ["fs"] }
 serde_json.workspace = true
 thiserror = "2"
 uniffi = "0.32"
