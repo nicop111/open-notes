@@ -1,0 +1,37 @@
+{
+  "description": "Account key derivation (spec/CRYPTO.md, \"Account keys for sync\"). masterKey = Argon2id(UTF-8 password, salt, memoryKiB, passes, parallelism, 32); wrappingKey/authKey = HKDF-SHA256(masterKey, empty salt, info \"open-notes/wrapping-key/v1\" / \"open-notes/auth-key/v1\", 32). Unwrapping key.wrappedKey with wrappingKey yields accountKey. Parameters are low to keep tests fast. Binary values hex, except inside key (Base64).",
+  "cases": [
+    {
+      "name": "ASCII password",
+      "password": "correct-horse-1",
+      "masterKey": "97198c4217897b004db6480d0e9fe9c25b6dc3b770683f212e33c3ca565e1a8a",
+      "wrappingKey": "f7f0158ef870ab1550fe71b6977201ca560e4dec2a35e55604827fc28f85f2ce",
+      "authKey": "7ec0c38a1d80c64277c3402e1b64b8975600982d5114ac787ba900efe761cc09",
+      "accountKey": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "key": {
+        "kdf": "argon2id",
+        "memoryKiB": 256,
+        "passes": 2,
+        "parallelism": 1,
+        "salt": "ICEiIyQlJicoKSorLC0uLw==",
+        "wrappedKey": "QEFCQ0RFRkdISUpLe1R+b1gwpuPxD3hbCZRIO23xLx6o3qMi8KJjNtjvvpi7AfTC3Y4oPBRFTIRz08I9"
+      }
+    },
+    {
+      "name": "non-ASCII password, parallelism 2",
+      "password": "pässwört 🔑",
+      "masterKey": "35b716b68fdff612df475e4e96eda10b42484545d6ba27757a9181461c722543",
+      "wrappingKey": "950d1a06e6b787140636cc12453153ec8e8e066ffe47476901000cdea1a48a65",
+      "authKey": "e8bff47d861321599881c43b1a48c8a5c66209adfb382608e8b4e365195d2dbc",
+      "accountKey": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+      "key": {
+        "kdf": "argon2id",
+        "memoryKiB": 512,
+        "passes": 1,
+        "parallelism": 2,
+        "salt": "MDEyMzQ1Njc4OTo7PD0+Pw==",
+        "wrappedKey": "UFFSU1RVVldYWVpbnTP7fwgqBPxJCUkyBeQj2GmNxaqVgtHlM+kFeyLboUKNCK/9f+kXuLzwGpsFBVVm"
+      }
+    }
+  ]
+}
