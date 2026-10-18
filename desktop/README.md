@@ -1,0 +1,50 @@
+# Open Notes for the desktop
+
+A GNOME app (GTK 4, libadwaita) on top of the shared Rust core: folders, notes and the open note
+side by side, collapsing to one column on narrow windows.
+
+| Crate | Purpose |
+| --- | --- |
+| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups |
+| `opennotes-gtk` | The GTK 4 / libadwaita interface (binary `open-notes`) |
+
+## Build and run
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev    # Debian/Ubuntu
+cargo run -p opennotes-gtk --release              # from the repository root
+```
+
+Data lives in `~/.local/share/opennotes` (database, encrypted attachments, `encryption.json`);
+the data key is stored in the GNOME keyring as “Open Notes / data-key”. For development, set
+`OPENNOTES_DATA_DIR=/some/dir` to use a separate data directory.
+
+## Features
+
+Folders and subfolders (create, rename, delete via right click), smart folders and tags
+(browse), Recently Deleted (restore, delete permanently), full text search, pinning, moving,
+duplicating; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
+bulleted/dashed/numbered lists with indentation, links (Ctrl+click opens; note links open the
+note), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
+(compatible with Android), `.opennote` sharing, Markdown export, encryption password.
+
+Not yet: editing tables (shown read-only and preserved), drawings, editing smart folders, sync.
+
+## Tests
+
+- `cargo test -p opennotes-app` – startup states, keyring loss and password recovery.
+- Visual smoke test of the real window in a headless compositor (no system keyring used):
+
+  ```bash
+  dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+      target/debug/examples/tour <screenshot dir> [backup.onbackup] [password]
+  ```
+
+  It imports the backup, types into a new note (shortcuts, lists, checklists), searches,
+  resizes, writes screenshots and prints the saved document JSON.
+- Keyring check in a throwaway D-Bus session (never touches the real keyring):
+
+  ```bash
+  HOME=$(mktemp -d) dbus-run-session -- sh -c \
+    'echo -n test | gnome-keyring-daemon --unlock --components=secrets; target/debug/examples/keyring_check /tmp/kr'
+  ```

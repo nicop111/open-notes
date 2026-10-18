@@ -5,8 +5,9 @@ description: Bootstrap a new Open Notes component (sync server, Linux, iOS/macOS
 
 # Starting a new component
 
-1. **Use the Rust core** (decision 0004): Kotlin clients (Compose Desktop for Linux/Windows) use
-   the UniFFI Kotlin bindings like `android/core`; Apple clients the Swift bindings
+1. **Use the Rust core** (decision 0004): Rust frontends use the crates directly (see
+   `desktop/`: `opennotes-store` for storage, an app layer like `opennotes-app`); Kotlin clients
+   use the UniFFI Kotlin bindings like `android/core`; Apple clients the Swift bindings
    (`OpenNotesCore`, built as an XCFramework – needs a Mac); the web client `core/opennotes-wasm`.
    Confirm the UI toolkit with the owner. For `server/` (Rust, decision 0005) the sync design must
    be decided first (see `spec/SYNC.md`) – don't build a server unasked.
