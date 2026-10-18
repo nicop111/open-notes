@@ -1,6 +1,7 @@
 package com.example.opennotes.core.model
 
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -31,3 +32,11 @@ object MarkSerializer : WireNameEnumSerializer<Mark>(
 object BlockStyleSerializer : WireNameEnumSerializer<BlockStyle>(
     "opennotes.BlockStyle", BlockStyle.entries.toTypedArray(), BlockStyle::wireName, BlockStyle.Body,
 )
+
+/** Span lists drop spans of unknown types when read, as FORMAT.md requires. */
+object KnownSpansSerializer : KSerializer<List<Span>> {
+    private val delegate = ListSerializer(Span.serializer())
+    override val descriptor: SerialDescriptor = delegate.descriptor
+    override fun serialize(encoder: Encoder, value: List<Span>) = delegate.serialize(encoder, value)
+    override fun deserialize(decoder: Decoder): List<Span> = delegate.deserialize(decoder).filter { it.mark != Mark.Unknown }
+}

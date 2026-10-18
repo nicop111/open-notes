@@ -1,0 +1,493 @@
+{
+  "description": "All v1 block types, styles and span types.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "b1",
+        "style": "title",
+        "content": {
+          "text": "Groceries",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "b2",
+        "style": "body",
+        "content": {
+          "text": "Buy for the #Weekend with @Anna, see docs",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "bold"
+            },
+            {
+              "start": 26,
+              "end": 31,
+              "type": "mention",
+              "value": "Anna"
+            },
+            {
+              "start": 37,
+              "end": 41,
+              "type": "link",
+              "value": "https://example.com/docs"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b3",
+        "style": "checklist",
+        "content": {
+          "text": "Milk",
+          "spans": []
+        },
+        "checked": true
+      },
+      {
+        "type": "text",
+        "id": "b4",
+        "style": "checklist",
+        "content": {
+          "text": "Eggs",
+          "spans": [
+            {
+              "start": 0,
+              "end": 4,
+              "type": "highlight",
+              "value": "yellow"
+            }
+          ]
+        },
+        "indent": 1
+      },
+      {
+        "type": "text",
+        "id": "b5",
+        "style": "heading",
+        "content": {
+          "text": "Plan",
+          "spans": []
+        },
+        "collapsed": false
+      },
+      {
+        "type": "text",
+        "id": "b6",
+        "style": "numbered",
+        "content": {
+          "text": "Shop",
+          "spans": [
+            {
+              "start": 0,
+              "end": 4,
+              "type": "italic"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b7",
+        "style": "numbered",
+        "content": {
+          "text": "Cook",
+          "spans": [
+            {
+              "start": 0,
+              "end": 4,
+              "type": "strike"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b8",
+        "style": "quote",
+        "content": {
+          "text": "Eat well",
+          "spans": [
+            {
+              "start": 4,
+              "end": 8,
+              "type": "underline"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b9",
+        "style": "monospaced",
+        "content": {
+          "text": "x = 1",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "b10",
+        "style": "bullet",
+        "content": {
+          "text": "Call home",
+          "spans": [
+            {
+              "start": 5,
+              "end": 9,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      {
+        "type": "text",
+        "id": "b11",
+        "style": "dashed",
+        "content": {
+          "text": "Other note",
+          "spans": [
+            {
+              "start": 0,
+              "end": 10,
+              "type": "link",
+              "value": "opennotes://note/0b6f3c1e-8a52-4d8e-9c1f-6b7a2d9e4f10"
+            }
+          ]
+        }
+      },
+      {
+        "type": "table",
+        "id": "b12",
+        "headerRow": true,
+        "rows": [
+          {
+            "id": "r1",
+            "cells": [
+              {
+                "text": "Item",
+                "spans": []
+              },
+              {
+                "text": "Price",
+                "spans": []
+              }
+            ]
+          },
+          {
+            "id": "r2",
+            "cells": [
+              {
+                "text": "Bread",
+                "spans": []
+              },
+              {
+                "text": "2",
+                "spans": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "attachment",
+        "id": "b13",
+        "attachmentId": "a1",
+        "caption": "Receipt"
+      },
+      {
+        "type": "divider",
+        "id": "b14"
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "b1",
+          "style": "title",
+          "content": {
+            "text": "Groceries",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b2",
+          "style": "body",
+          "content": {
+            "text": "Buy for the #Weekend with @Anna, see docs",
+            "spans": [
+              {
+                "start": 0,
+                "end": 3,
+                "type": "bold"
+              },
+              {
+                "start": 26,
+                "end": 31,
+                "type": "mention",
+                "value": "Anna"
+              },
+              {
+                "start": 37,
+                "end": 41,
+                "type": "link",
+                "value": "https://example.com/docs"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b3",
+          "style": "checklist",
+          "content": {
+            "text": "Milk",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": true,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b4",
+          "style": "checklist",
+          "content": {
+            "text": "Eggs",
+            "spans": [
+              {
+                "start": 0,
+                "end": 4,
+                "type": "highlight",
+                "value": "yellow"
+              }
+            ]
+          },
+          "indent": 1,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b5",
+          "style": "heading",
+          "content": {
+            "text": "Plan",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b6",
+          "style": "numbered",
+          "content": {
+            "text": "Shop",
+            "spans": [
+              {
+                "start": 0,
+                "end": 4,
+                "type": "italic"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b7",
+          "style": "numbered",
+          "content": {
+            "text": "Cook",
+            "spans": [
+              {
+                "start": 0,
+                "end": 4,
+                "type": "strike"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b8",
+          "style": "quote",
+          "content": {
+            "text": "Eat well",
+            "spans": [
+              {
+                "start": 4,
+                "end": 8,
+                "type": "underline"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b9",
+          "style": "monospaced",
+          "content": {
+            "text": "x = 1",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b10",
+          "style": "bullet",
+          "content": {
+            "text": "Call home",
+            "spans": [
+              {
+                "start": 5,
+                "end": 9,
+                "type": "code"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "b11",
+          "style": "dashed",
+          "content": {
+            "text": "Other note",
+            "spans": [
+              {
+                "start": 0,
+                "end": 10,
+                "type": "link",
+                "value": "opennotes://note/0b6f3c1e-8a52-4d8e-9c1f-6b7a2d9e4f10"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "table",
+          "id": "b12",
+          "rows": [
+            {
+              "id": "r1",
+              "cells": [
+                {
+                  "text": "Item",
+                  "spans": []
+                },
+                {
+                  "text": "Price",
+                  "spans": []
+                }
+              ]
+            },
+            {
+              "id": "r2",
+              "cells": [
+                {
+                  "text": "Bread",
+                  "spans": []
+                },
+                {
+                  "text": "2",
+                  "spans": []
+                }
+              ]
+            }
+          ],
+          "headerRow": true
+        },
+        {
+          "type": "attachment",
+          "id": "b13",
+          "attachmentId": "a1",
+          "caption": "Receipt"
+        },
+        {
+          "type": "divider",
+          "id": "b14"
+        }
+      ]
+    },
+    "title": "Groceries",
+    "plainText": "Groceries\nBuy for the #Weekend with @Anna, see docs\nMilk\nEggs\nPlan\nShop\nCook\nEat well\nx = 1\nCall home\nOther note\nItem Price\nBread 2\nReceipt",
+    "preview": "Buy for the #Weekend with @Anna, see docs Milk Eggs Plan Shop Cook Eat well x = 1 Call home Other note Item Price Bread 2 Receipt",
+    "tags": [
+      "weekend"
+    ],
+    "mentions": [
+      "Anna"
+    ],
+    "checklist": {
+      "done": 1,
+      "total": 2
+    },
+    "numbering": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      1,
+      2,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "markdown": "# Groceries\n\n**Buy** for the #Weekend with @Anna, see [docs](https://example.com/docs)\n\n- [x] Milk\n    - [ ] ==Eggs==\n\n## Plan\n\n1. _Shop_\n2. ~~Cook~~\n\n> Eat <u>well</u>\n\n```\nx = 1\n```\n\n* Call `home`\n- [Other note](opennotes://note/0b6f3c1e-8a52-4d8e-9c1f-6b7a2d9e4f10)\n\n| Item | Price |\n| --- | --- |\n| Bread | 2 |\n\n![Receipt](a1)\n\n---\n"
+  }
+}

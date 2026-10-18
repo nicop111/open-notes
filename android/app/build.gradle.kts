@@ -78,3 +78,10 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.room.testing)
 }
+
+// Shared conformance fixtures of all Open Notes components (spec/test-vectors).
+val testVectors = layout.projectDirectory.dir("../../spec/test-vectors")
+tasks.withType<Test>().configureEach {
+    systemProperty("openNotes.testVectors", testVectors.asFile.absolutePath)
+    inputs.dir(testVectors)
+}

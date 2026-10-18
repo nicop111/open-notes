@@ -59,7 +59,7 @@ data class MarkSpec(val mark: Mark, val value: String? = null) {
 @Serializable
 data class RichText(
     val text: String = "",
-    val spans: List<Span> = emptyList(),
+    @Serializable(with = KnownSpansSerializer::class) val spans: List<Span> = emptyList(),
 ) {
     val length: Int get() = text.length
 

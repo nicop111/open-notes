@@ -1,0 +1,26 @@
+{
+  "description": "AES-256-GCM blobs as used for attachment files and wrapped keys: blob = nonce (12 bytes) || ciphertext || tag (16 bytes). All values hex.",
+  "cases": [
+    {
+      "name": "empty plaintext",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "plaintext": "",
+      "blob": "a0a1a2a3a4a5a6a7a8a9aaab5c699625af4b93a0f8220a2a6119c5d0"
+    },
+    {
+      "name": "short UTF-8 text",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce": "b0b1b2b3b4b5b6b7b8b9babb",
+      "plaintext": "47726f63657269657320e28093204d696c6b20f09fa59b",
+      "blob": "b0b1b2b3b4b5b6b7b8b9babbde2735c889bfd23a34d875225e7dc5abe85769228a8b147c53eb5d63544d9b05161d375dc01a16"
+    },
+    {
+      "name": "binary, more than one AES block",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce": "c0c1c2c3c4c5c6c7c8c9cacb",
+      "plaintext": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70717273",
+      "blob": "c0c1c2c3c4c5c6c7c8c9cacb10593574636d804980c0e7b92eb1f6496c52c11c18c7399d02ea61211b5051998ca7a59446ee7334f0746e22c5f95bb6cd249d399688e65ecc6c649baeaa75525d7dd96ebd932afb3acc4247a80a41d92527c8cca26843eacb47de78da217dadb0f002d413b26f7406ce3f8ccf2cbafa70caa9f2"
+    }
+  ]
+}

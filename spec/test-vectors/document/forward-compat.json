@@ -1,0 +1,103 @@
+{
+  "description": "Newer document version: unknown fields are ignored, unknown styles fall back to body, unknown span types are dropped, unknown block types are preserved verbatim.",
+  "input": {
+    "version": 2,
+    "futureTopLevel": true,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "a",
+        "style": "fancy",
+        "content": {
+          "text": "hi there",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "sparkle"
+            },
+            {
+              "start": 3,
+              "end": 8,
+              "type": "bold"
+            }
+          ]
+        },
+        "future": 1
+      },
+      {
+        "type": "sketch",
+        "id": "b",
+        "strokes": [
+          [
+            0,
+            0
+          ],
+          [
+            10,
+            12
+          ]
+        ],
+        "color": "red"
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 2,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "a",
+          "style": "body",
+          "content": {
+            "text": "hi there",
+            "spans": [
+              {
+                "start": 3,
+                "end": 8,
+                "type": "bold"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "sketch",
+          "id": "b",
+          "strokes": [
+            [
+              0,
+              0
+            ],
+            [
+              10,
+              12
+            ]
+          ],
+          "color": "red"
+        }
+      ]
+    },
+    "title": "hi there",
+    "plainText": "hi there",
+    "preview": "",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false
+    ],
+    "markdown": "hi **there**\n"
+  }
+}

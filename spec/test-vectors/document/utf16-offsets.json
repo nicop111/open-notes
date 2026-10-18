@@ -1,0 +1,74 @@
+{
+  "description": "Span offsets count UTF-16 code units: the emoji U+1F600 is two units, e-acute (precomposed U+00E9) is one.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "u1",
+        "style": "body",
+        "content": {
+          "text": "😀 café bold",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "italic"
+            },
+            {
+              "start": 8,
+              "end": 12,
+              "type": "bold"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "u1",
+          "style": "body",
+          "content": {
+            "text": "😀 café bold",
+            "spans": [
+              {
+                "start": 0,
+                "end": 2,
+                "type": "italic"
+              },
+              {
+                "start": 8,
+                "end": 12,
+                "type": "bold"
+              }
+            ]
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        }
+      ]
+    },
+    "title": "😀 café bold",
+    "plainText": "😀 café bold",
+    "preview": "",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null
+    ],
+    "hidden": [
+      false
+    ],
+    "markdown": "_😀_ café **bold**\n"
+  }
+}

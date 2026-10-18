@@ -1,0 +1,239 @@
+{
+  "description": "Numbered lists count per indent level and restart after non-list blocks; a collapsed heading hides everything up to the next heading of the same or higher level.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "n1",
+        "style": "heading",
+        "content": {
+          "text": "Steps",
+          "spans": []
+        },
+        "collapsed": true
+      },
+      {
+        "type": "text",
+        "id": "n2",
+        "style": "numbered",
+        "content": {
+          "text": "One",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "n3",
+        "style": "numbered",
+        "content": {
+          "text": "One A",
+          "spans": []
+        },
+        "indent": 1
+      },
+      {
+        "type": "text",
+        "id": "n4",
+        "style": "numbered",
+        "content": {
+          "text": "One B",
+          "spans": []
+        },
+        "indent": 1
+      },
+      {
+        "type": "text",
+        "id": "n5",
+        "style": "numbered",
+        "content": {
+          "text": "Two",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "n6",
+        "style": "subheading",
+        "content": {
+          "text": "Details",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "n7",
+        "style": "numbered",
+        "content": {
+          "text": "Restart",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "n8",
+        "style": "heading",
+        "content": {
+          "text": "Visible",
+          "spans": []
+        }
+      },
+      {
+        "type": "text",
+        "id": "n9",
+        "style": "body",
+        "content": {
+          "text": "Shown",
+          "spans": []
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "n1",
+          "style": "heading",
+          "content": {
+            "text": "Steps",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": true
+        },
+        {
+          "type": "text",
+          "id": "n2",
+          "style": "numbered",
+          "content": {
+            "text": "One",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n3",
+          "style": "numbered",
+          "content": {
+            "text": "One A",
+            "spans": []
+          },
+          "indent": 1,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n4",
+          "style": "numbered",
+          "content": {
+            "text": "One B",
+            "spans": []
+          },
+          "indent": 1,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n5",
+          "style": "numbered",
+          "content": {
+            "text": "Two",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n6",
+          "style": "subheading",
+          "content": {
+            "text": "Details",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n7",
+          "style": "numbered",
+          "content": {
+            "text": "Restart",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n8",
+          "style": "heading",
+          "content": {
+            "text": "Visible",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "n9",
+          "style": "body",
+          "content": {
+            "text": "Shown",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        }
+      ]
+    },
+    "title": "Steps",
+    "plainText": "Steps\nOne\nOne A\nOne B\nTwo\nDetails\nRestart\nVisible\nShown",
+    "preview": "One One A One B Two Details Restart Visible Shown",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null,
+      1,
+      1,
+      2,
+      2,
+      null,
+      1,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ],
+    "markdown": "## Steps\n\n1. One\n    1. One A\n    2. One B\n2. Two\n\n### Details\n\n1. Restart\n\n## Visible\n\nShown\n"
+  }
+}
