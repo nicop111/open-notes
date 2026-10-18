@@ -2,8 +2,7 @@
 
 This document specifies the platform-independent representation of notes. Every client
 (Android today; iOS, desktop and web later) and the future sync server use these records.
-The reference implementation is the Android `:core` module (`android/core`, package
-`com.example.opennotes.core.model`). Encryption is specified in [CRYPTO.md](CRYPTO.md), the planned
+The reference implementation is the Rust core (`core/opennotes-core`). Encryption is specified in [CRYPTO.md](CRYPTO.md), the planned
 sync protocol in [SYNC.md](SYNC.md). Conformance fixtures are in [test-vectors/](test-vectors/).
 
 All JSON is UTF-8. Clients must **ignore unknown fields** and must **preserve unknown block
@@ -15,7 +14,8 @@ types** when re-saving a note, so that older clients do not destroy content writ
 | --- | --- |
 | Ids | Random UUID strings, created on the device. Never reused. |
 | Timestamps | Unix epoch **milliseconds**, UTC. |
-| Text offsets | **UTF-16 code units** (native indexing of Kotlin/JVM, JavaScript and Swift `NSString`). |
+| Text offsets | **UTF-16 code units** (native indexing of Kotlin/JVM, JavaScript and Swift `NSString`). An offset inside a surrogate pair is invalid; readers treat it as the start of that character. |
+| Whitespace | Where rules say "blank" or "trimmed": Unicode space separators (Zs, Zl, Zp, including no-break spaces), `\t \n \v \f \r` and U+001C–U+001F. Not U+0085 or U+200B. |
 | Deletion | Records are never removed while they may exist elsewhere. `deletedAt` marks a tombstone; tombstones carry no content. |
 | Revisions | `revision` is incremented on each local change of a record. |
 
@@ -31,7 +31,13 @@ types** when re-saving a note, so that older clients do not destroy content writ
 `version` is the document format version. A client that sees a higher version than it knows
 should open the note read-only (v1 Android currently opens it and preserves unknown parts).
 
-The **title** of a note is the first non-blank line of its text. It is derived, not stored.
+The **title** of a note is the first non-blank line of its text, trimmed. It is derived, not
+stored. Derived values (title, preview, search text, `#tags`, mentions, checklist progress, list
+numbers, collapsed sections, Markdown export) are pinned down by the vectors in
+[test-vectors/document/](test-vectors/document/).
+
+**Tags**: `#` not preceded by an ASCII letter, digit, `_` or another `#`, followed by 1–64
+letters, digits, `_`, `-` or `/` (a longer run is cut after 64 characters); compared lower-cased.
 
 ### Blocks
 
@@ -161,7 +167,8 @@ integrity checks after decryption/download.
 
 A smart folder is a saved query evaluated on each device; it does not own notes. All criteria
 that are set must match. `edited`/`created` are one of `today`, `7d`, `30d`, `365d` relative to
-now. In `folderIds`, `""` stands for the default "Notes" folder.
+now; unknown values written by newer clients are treated as "not set". In `folderIds`, `""`
+stands for the default "Notes" folder.
 
 ## Backup archive
 

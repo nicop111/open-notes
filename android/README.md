@@ -55,7 +55,14 @@ backend; until then notes can be shared as `.opennote` copies).
 
 ## Building
 
-Requirements: Android Studio (or the Android SDK with platform 37) and JDK 17+.
+Requirements: Android Studio (or the Android SDK with platform 37 and NDK 28.2.13676358), JDK 17+,
+and Rust via rustup with the Android targets and `cargo-ndk` – the shared core (`../core`) is
+compiled as part of the Gradle build:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+```
 
 ```bash
 ./gradlew :app:assembleDebug      # build the APK
@@ -66,7 +73,7 @@ The app targets Android 15+ (`minSdk 35`).
 
 ## Project layout
 
-- `core/` – platform independent note model, JSON format, rich text operations, Markdown export
+- `core/` – the note model used by the editor and the bridge to the shared Rust core (`../core`)
 - `app/` – Android app (Room, Compose UI)
 - `docs/ARCHITECTURE.md` – architecture of the Android app
 - `../spec/` – cross-platform specs shared with the other Open Notes components: note and backup

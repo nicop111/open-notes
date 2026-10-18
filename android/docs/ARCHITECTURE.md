@@ -1,10 +1,12 @@
 # Architecture
 
 ```
-open-notes/android/
-├── core/   Pure Kotlin (JVM) – note model, JSON codec, rich text ops, Markdown export.
-│           No Android dependencies → can become a Kotlin Multiplatform `commonMain`.
-└── app/    Android app – Room storage, attachment files, Jetpack Compose UI.
+open-notes/
+├── core/            Rust core shared by all clients (format, derived values, Markdown, records,
+│                    smart filters, encryption, backups) + UniFFI / Wasm bindings
+└── android/
+    ├── core/        Kotlin model used by the editor, conversions to the generated bindings
+    └── app/         Android app – Room storage, attachment files, Jetpack Compose UI
 ```
 
 ## Layers (app)
@@ -61,7 +63,8 @@ The prototype is offline-only, but the data model is prepared for it:
 
 Suggested next steps:
 
-- Move `:core` to Kotlin Multiplatform (`commonMain`) so iOS/desktop/web share model + codec.
+- The platform independent logic already lives in the Rust core (`../../core`, decision 0004);
+  phase 2 moves storage and the sync engine there as well.
 - Add a `SyncEngine` behind `NotesRepository` that exchanges encrypted records (draft protocol:
   [SYNC.md](../../spec/SYNC.md)).
 - Local data is already encrypted at rest (SQLCipher + AES-GCM attachments, see

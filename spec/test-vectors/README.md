@@ -5,11 +5,18 @@ They make the specs in this folder executable: if a client drifts from the forma
 
 | Folder | Spec | Checked by (Android) |
 | --- | --- | --- |
-| `document/` | [FORMAT.md](../FORMAT.md) – note documents, derived values, Markdown export | `android/core/.../DocumentVectorsTest.kt` |
-| `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder and manifest JSON | `android/core/.../RecordVectorsTest.kt` |
-| `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key | `android/app/.../CryptoVectorsTest.kt` |
+| `document/` | [FORMAT.md](../FORMAT.md) – note documents, derived values, Markdown export |
+| `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder and manifest JSON |
+| `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
 
-The Rust core (`core/opennotes-core/tests/vectors.rs`) runs all of them.
+Who runs them:
+
+| Runner | Vectors |
+| --- | --- |
+| Rust core, `core/opennotes-core/tests/vectors.rs` (**reference**, `cargo test`) | all |
+| Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto |
+| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document |
+| Android, `android/app/.../CryptoVectorsTest.kt` | crypto |
 
 ## `document/*.json`
 
@@ -32,8 +39,8 @@ Decode `input`, then compare each key present in `expected`:
 A client may skip keys for features it doesn't have yet, but never `encoded`.
 
 **Changing vectors:** add or edit the `input`, then regenerate the expected values from the
-reference implementation with `cd android && ./gradlew :core:test -PupdateVectors` and **review
-the diff** – a changed expectation is a format change and must match the spec text.
+reference implementation with `UPDATE_VECTORS=1 cargo test --test vectors` (repo root) and
+**review the diff** – a changed expectation is a format change and must match the spec text.
 
 ## `records/*.json`
 
@@ -43,7 +50,7 @@ the diff** – a changed expectation is a format change and must match the spec 
 
 Decode `input` as the given record type and re-encode it; the result must equal `encoded` (as
 JSON values). Optional fields that are `null` are omitted, defaults are written. Expected values
-are regenerated together with the document vectors (`-PupdateVectors`).
+are regenerated together with the document vectors.
 
 ## `crypto/*.json`
 

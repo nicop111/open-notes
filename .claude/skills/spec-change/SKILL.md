@@ -18,18 +18,21 @@ and keep the change in as few commits as possible (spec + vectors + code togethe
 2. **Edit the spec text** (`spec/FORMAT.md`, `spec/CRYPTO.md`, `spec/SYNC.md`). State the rule
    precisely: field names, types, defaults, what readers do with unknown values.
 3. **Add or update test vectors** in `spec/test-vectors/` so the new rule is executable:
-   - Document format: add/edit the `input` of a file in `document/`, then regenerate expectations
-     with `cd android && ./gradlew :core:test -PupdateVectors`. Read the resulting diff line by
-     line – every changed expectation must follow from the spec text.
+   - Document format / records: add/edit the `input` of a file in `document/` or `records/`, then
+     regenerate expectations from the Rust reference with `UPDATE_VECTORS=1 cargo test --test
+     vectors` (repo root). Read the resulting diff line by line – every changed expectation must
+     follow from the spec text.
    - Crypto: extend `tools/gen_crypto_vectors.py` (independent implementation) and run
      `python3 -I spec/test-vectors/tools/gen_crypto_vectors.py`.
    - New kind of vector: document it in `spec/test-vectors/README.md`.
-4. **Update every component that exists** (see the table in the root `CLAUDE.md`), starting with
-   the reference implementation `android/core`. Each must pass the vectors in its own tests.
+4. **Implement it in the Rust core** (`core/opennotes-core`), expose it in the bindings if clients
+   need it (`core/opennotes-ffi`, `core/opennotes-wasm`), then adapt every client that exists
+   (see the table in the root `CLAUDE.md`), e.g. `android/core/.../Ffi.kt` for new fields. Each
+   must pass the vectors in its own tests.
    For components that don't exist yet, nothing to do – they start from the vectors.
 5. **Record the decision** in `spec/decisions/NNNN-title.md` if it affects more than one
    component or changes compatibility.
-6. **Run all test suites** of affected components (Android:
-   `cd android && ./gradlew :core:test :app:testDebugUnitTest --max-workers=2`).
+6. **Run all test suites**: `cargo test` and `core/opennotes-wasm/test.sh` in the root, Android
+   `cd android && ./gradlew :core:test :app:testDebugUnitTest --max-workers=2`.
 7. **Commit** with a `spec:` subject (or the component prefix if the code change dominates) and
    update the root/component `CLAUDE.md` if the state or roadmap changed.

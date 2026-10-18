@@ -6,8 +6,9 @@ and clients for every major platform are planned.
 | Folder | Component | Status |
 | --- | --- | --- |
 | [`spec/`](spec/) | Note format, encryption, sync draft, decision records, test vectors | active |
+| [`core/`](core/) | Rust core shared by all clients (bindings for Kotlin, Swift and the web) | active |
 | [`android/`](android/) | Android app (Kotlin, Jetpack Compose, Material You) | prototype v0.1 |
-| `server/` | Sync backend | not started |
+| `server/` | Sync backend (Rust, self-hostable) | not started |
 | `linux/` | Linux client | not started |
 | `apple/` | iOS and macOS clients | planned |
 | `windows/` | Windows client | planned |
@@ -21,4 +22,5 @@ and clients for every major platform are planned.
 - [spec/decisions/](spec/decisions/) – decisions that affect several components
 - [spec/test-vectors/](spec/test-vectors/) – fixtures every component must pass
 
-Each component is built with its own native tooling inside its folder; see its README.
+Each client is built with its own native tooling inside its folder; the Rust crates form a Cargo
+workspace at the root (`cargo test`). See each folder's README.
