@@ -2167,8 +2167,11 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "keyring",
+ "log",
  "opennotes-core",
+ "opennotes-server",
  "opennotes-store",
+ "opennotes-sync-client",
  "serde",
  "serde_json",
  "zeroize",

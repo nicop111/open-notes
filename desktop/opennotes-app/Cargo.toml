@@ -10,8 +10,13 @@ publish.workspace = true
 [dependencies]
 opennotes-core = { workspace = true, features = ["fs"] }
 opennotes-store.workspace = true
+opennotes-sync-client.workspace = true
+log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 directories = "6"
 keyring = "4"
 zeroize = "1"
+
+[dev-dependencies]
+opennotes-server = { path = "../../server/opennotes-server" }

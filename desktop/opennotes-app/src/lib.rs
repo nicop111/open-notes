@@ -16,6 +16,9 @@ use zeroize::Zeroizing;
 
 pub use opennotes_core;
 pub use opennotes_store;
+pub use opennotes_sync_client;
+
+pub mod sync;
 
 /// Value of the `app` field in exported backups.
 pub const APP_NAME: &str = "open-notes-desktop";
@@ -183,6 +186,20 @@ fn write_key_file(paths: &AppPaths, file: &KeyFile) -> Result<()> {
     Ok(())
 }
 
+fn write_password(paths: &AppPaths, key: &[u8], password: &str, hint: Option<&str>) -> Result<()> {
+    let wrapped = crypto::wrap_key_with_password(key, password, crypto::DEFAULT_ITERATIONS, hint)?;
+    let mut file = read_key_file(paths)?;
+    file.password = Some(wrapped);
+    write_key_file(paths, &file)
+}
+
+/// Sets the encryption password keeping the current hint (used when joining a sync account,
+/// whose password becomes the device's password too).
+pub(crate) fn store_password(paths: &AppPaths, key: &[u8], password: &str) -> Result<()> {
+    let hint = read_key_file(paths)?.password.and_then(|p| p.hint);
+    write_password(paths, key, password, hint.as_deref())
+}
+
 /// Result of starting the app.
 pub enum Startup {
     Ready(Session),
@@ -265,11 +282,15 @@ impl Session {
     /// Sets or changes the encryption password (only the wrapped key changes, no data is
     /// re-encrypted).
     pub fn set_password(&self, password: &str, hint: Option<&str>) -> Result<()> {
-        let wrapped =
-            crypto::wrap_key_with_password(&self.key, password, crypto::DEFAULT_ITERATIONS, hint)?;
-        let mut file = read_key_file(&self.paths)?;
-        file.password = Some(wrapped);
-        write_key_file(&self.paths, &file)
+        write_password(&self.paths, &self.key, password, hint)
+    }
+
+    /// Starts the sync worker (spec/SYNC.md). `on_event` is called on the worker thread.
+    pub fn start_sync(
+        &self,
+        on_event: impl Fn(sync::SyncEvent) + Send + 'static,
+    ) -> Result<sync::SyncWorker> {
+        sync::SyncWorker::start(&self.paths, &self.key, on_event)
     }
 
     /// Exports all notes. Encrypted backups need the encryption password to be set.
@@ -379,5 +400,84 @@ mod tests {
         let session = recover_with_password(&paths, &empty, "correct-horse-1").unwrap();
         assert_eq!(session.store.counts().unwrap().all, 1);
         assert!(matches!(start(&paths, &empty).unwrap(), Startup::Ready(_)));
+    }
+
+    #[test]
+    fn two_desktops_sync_live() {
+        use crate::sync::SyncEvent;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let server_dir =
+            std::env::temp_dir().join(format!("opennotes-app-server-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&server_dir);
+        let server = opennotes_server::testing::TestServer::start(
+            opennotes_server::testing::config(&server_dir),
+        );
+
+        let open = |name: &str| {
+            let paths = temp(name);
+            let keys = MemoryKeys::default();
+            let Startup::Ready(session) = start(&paths, &keys).unwrap() else {
+                panic!()
+            };
+            let (tx, rx) = mpsc::channel();
+            let worker = session
+                .start_sync(move |e| {
+                    let _ = tx.send(e);
+                })
+                .unwrap();
+            (session, worker, rx)
+        };
+        let wait = |rx: &mpsc::Receiver<SyncEvent>, what: &str, f: &dyn Fn(&SyncEvent) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(SyncEvent::AccountFailed(e)) => panic!("{what}: {e}"),
+                    Ok(e) if f(&e) => return,
+                    Ok(_) => {}
+                    Err(_) => panic!("timed out waiting for {what}"),
+                }
+            }
+        };
+
+        let (a, a_sync, a_events) = open("sync-a");
+        let (b, b_sync, b_events) = open("sync-b");
+        a_sync.register(&server.url, "ann", "correct-horse-1", None);
+        wait(&a_events, "registration", &|e| {
+            matches!(e, SyncEvent::Account(Some(_)))
+        });
+        // The sync password became the local encryption password.
+        assert!(a.has_password());
+        b_sync.login(&server.url, "ann", "correct-horse-1");
+        wait(&b_events, "login", &|e| {
+            matches!(e, SyncEvent::Account(Some(_)))
+        });
+        wait(&b_events, "first pass", &|e| {
+            matches!(e, SyncEvent::Finished(_))
+        });
+
+        let mut a = a;
+        let id = a
+            .store
+            .create_note(None, &opennotes_core::NoteDocument::from_plain_text("Live"))
+            .unwrap();
+        a_sync.sync_now();
+        // B learns about it through the WebSocket, without asking.
+        wait(
+            &b_events,
+            "the note on B",
+            &|e| matches!(e, SyncEvent::Finished(r) if r.changed_notes().any(|n| n == id)),
+        );
+        assert_eq!(b.store.note_summary(&id).unwrap().title, "Live");
+
+        b_sync.logout();
+        wait(&b_events, "logout", &|e| {
+            matches!(e, SyncEvent::Account(None))
+        });
+        assert!(b.store.sync_account().unwrap().is_none());
+        drop((a_sync, b_sync));
+        let _ = std::fs::remove_dir_all(&server_dir);
     }
 }

@@ -24,3 +24,13 @@ lto = true
 codegen-units = 1
 opt-level = "s"
 strip = true
+
+# Argon2id (64 MiB) and AES are painfully slow unoptimized; keep debug builds and tests usable.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
