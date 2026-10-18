@@ -1,0 +1,24 @@
+# Open Notes
+
+An offline-first, always-encrypted note app modelled on Apple Notes. End-to-end encrypted sync
+and clients for every major platform are planned.
+
+| Folder | Component | Status |
+| --- | --- | --- |
+| [`spec/`](spec/) | Note format, encryption, sync draft, decision records, test vectors | active |
+| [`android/`](android/) | Android app (Kotlin, Jetpack Compose, Material You) | prototype v0.1 |
+| `server/` | Sync backend | not started |
+| `linux/` | Linux client | not started |
+| `apple/` | iOS and macOS clients | planned |
+| `windows/` | Windows client | planned |
+| `web/` | Web interface | planned |
+
+## Specifications
+
+- [spec/FORMAT.md](spec/FORMAT.md) – notes, folders, attachments, smart folders, backups, `.opennote`
+- [spec/CRYPTO.md](spec/CRYPTO.md) – encryption at rest, password-wrapped key, encrypted backups
+- [spec/SYNC.md](spec/SYNC.md) – sync and end-to-end encryption (draft)
+- [spec/decisions/](spec/decisions/) – decisions that affect several components
+- [spec/test-vectors/](spec/test-vectors/) – fixtures every component must pass
+
+Each component is built with its own native tooling inside its folder; see its README.
