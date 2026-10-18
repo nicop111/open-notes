@@ -137,6 +137,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SwitchRow("Group notes by date", null, settings.groupByDate) {
                     scope.launch { repo.setGroupByDate(it) }
                 }
+                SwitchRow(
+                    "Save new photos to gallery",
+                    "Photos and scans taken in Open Notes are also saved to Pictures/Open Notes (not for locked notes)",
+                    settings.saveCapturesToGallery,
+                ) {
+                    scope.launch { repo.setSaveCapturesToGallery(it) }
+                }
             }
 
             SectionHeader("Locked notes")

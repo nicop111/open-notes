@@ -18,7 +18,12 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     indentation (also Tab / Shift+Tab on hardware keyboards)
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
   - **Tables** (add/remove rows and columns, header row)
-  - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer
+  - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer;
+    take photos directly from the note; optionally also save them to the gallery
+    (Settings → *Save new photos to gallery*, off by default)
+  - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
+    onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
+    multiple pages per scan
   - **Selection across lines**: long-press a word and drag beyond its line to select text spanning
     several paragraphs (mid-line to mid-line), then format, copy or delete it; in *Select* mode you
     can also tap paragraphs to select them whole

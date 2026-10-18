@@ -28,6 +28,8 @@ data class Settings(
     val sortCheckedItems: Boolean = false,
     /** Folders whose subfolders are shown on the folders screen. */
     val expandedFolderIds: Set<String> = emptySet(),
+    /** Also save photos and scans taken in the app to the phone's gallery. */
+    val saveCapturesToGallery: Boolean = false,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -42,6 +44,7 @@ class SettingsRepository(private val context: Context) {
         val startWithTitle = booleanPreferencesKey("start_with_title")
         val sortCheckedItems = booleanPreferencesKey("sort_checked_items")
         val expandedFolders = stringSetPreferencesKey("expanded_folders")
+        val saveCapturesToGallery = booleanPreferencesKey("save_captures_to_gallery")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -57,6 +60,7 @@ class SettingsRepository(private val context: Context) {
             startWithTitle = this[Keys.startWithTitle] ?: defaults.startWithTitle,
             sortCheckedItems = this[Keys.sortCheckedItems] ?: defaults.sortCheckedItems,
             expandedFolderIds = this[Keys.expandedFolders] ?: defaults.expandedFolderIds,
+            saveCapturesToGallery = this[Keys.saveCapturesToGallery] ?: defaults.saveCapturesToGallery,
         )
     }
 
@@ -67,6 +71,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
     suspend fun setStartWithTitle(value: Boolean) = context.dataStore.edit { it[Keys.startWithTitle] = value }
     suspend fun setSortCheckedItems(value: Boolean) = context.dataStore.edit { it[Keys.sortCheckedItems] = value }
+    suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }
     suspend fun setFolderExpanded(folderId: String, expanded: Boolean) = context.dataStore.edit {
         val current = it[Keys.expandedFolders].orEmpty()
         it[Keys.expandedFolders] = if (expanded) current + folderId else current - folderId

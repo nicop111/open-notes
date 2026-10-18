@@ -16,6 +16,9 @@ import com.example.opennotes.data.repo.NoteLockedException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import android.graphics.BitmapFactory
+import com.example.opennotes.data.repo.GallerySaver
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -169,6 +172,34 @@ class NoteEditorViewModel(
         val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
         editor?.insertAttachment(attachment.id)
         repo.onAttachmentAdded(noteId)
+    }
+
+    /** A photo taken with the camera from the editor. */
+    fun addCapturedPhoto(uri: Uri) = viewModelScope.launch {
+        val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
+        editor?.insertAttachment(attachment.id)
+        copyToGalleryIfEnabled(attachmentStore.file(attachment.id).readBytes(), attachment.mimeType)
+        repo.onAttachmentAdded(noteId)
+    }
+
+    /** Pages from the document scanner, one JPEG each. */
+    fun addScannedPages(pages: List<ByteArray>) = viewModelScope.launch {
+        for (bytes in pages) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val attachment = attachmentStore.save(noteId, bytes, "image/jpeg", bounds.outWidth, bounds.outHeight)
+            editor?.insertAttachment(attachment.id)
+            copyToGalleryIfEnabled(bytes, "image/jpeg")
+        }
+        repo.onAttachmentAdded(noteId)
+    }
+
+    /** Honors the "save new photos to gallery" setting; never for locked notes (that would leak them). */
+    private suspend fun copyToGalleryIfEnabled(bytes: ByteArray, mimeType: String) {
+        if (!app.container.settings.settings.first().saveCapturesToGallery) return
+        if (note?.locked != null) return
+        val extension = if (mimeType == "image/png") "png" else "jpg"
+        GallerySaver.saveImage(app, bytes, mimeType, "OpenNotes_${System.currentTimeMillis()}.$extension")
     }
 
     fun addDrawing(png: ByteArray, width: Int, height: Int) = viewModelScope.launch {

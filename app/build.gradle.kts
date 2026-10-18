@@ -65,8 +65,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
-    // Document scanning (edge detection, perspective correction); requires Google Play services.
-    implementation(libs.mlkit.document.scanner)
     // Only needed for the XML splash/window theme (Theme.Material3.DayNight.NoActionBar).
     implementation(libs.material)
 
