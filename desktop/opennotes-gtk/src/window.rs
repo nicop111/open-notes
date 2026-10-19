@@ -13,7 +13,7 @@ use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, derived,
 };
 use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
-use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError};
+use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
 use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
 
 use crate::editor::{Editor, EditorHost};

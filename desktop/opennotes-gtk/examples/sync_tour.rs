@@ -170,7 +170,7 @@ fn main() -> glib::ExitCode {
                     .collect();
                 println!("laptop notes: {laptop:?}");
                 let mut p = phone.lock().unwrap();
-                sync_once(&mut p).unwrap();
+                sync_once(&mut *p).unwrap();
                 let titles: Vec<String> = p
                     .notes(&NoteFilter::All)
                     .unwrap()

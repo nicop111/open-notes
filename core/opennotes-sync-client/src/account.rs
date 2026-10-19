@@ -2,16 +2,16 @@
 //! "Accounts and keys"). The password never leaves the device: only the auth key derived from it
 //! and the Argon2id-wrapped account key are sent.
 
-use opennotes_store::{Store, SyncAccount};
 use opennotes_sync::keys::{self, KdfParams};
-use opennotes_sync::protocol::{ChangePasswordRequest, LoginRequest, RegisterRequest};
+use opennotes_sync::protocol::{ChangePasswordRequest, DeviceInfo, LoginRequest, RegisterRequest};
+use opennotes_sync::storage::{SyncAccount, SyncStorage};
 
 use crate::http::HttpClient;
 use crate::{Result, SyncError};
 
 /// Creates an account with a new random account key and starts syncing this device with it.
 pub fn register(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     server_url: &str,
     username: &str,
     password: &str,
@@ -31,7 +31,7 @@ pub fn register(
 
 /// [`register`] with explicit Argon2id parameters (tests use cheap ones).
 pub fn register_with_params(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     server_url: &str,
     username: &str,
     password: &str,
@@ -62,14 +62,14 @@ pub fn register_with_params(
         account_key,
         last_seq: 0,
     };
-    store.set_sync_account(&account)?;
+    start_syncing(store, &account)?;
     Ok(account)
 }
 
 /// Logs this device in to an existing account (joining it) and starts syncing. The device keeps
 /// its local data key; its existing notes are merged into the account on the first sync.
 pub fn login(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     server_url: &str,
     username: &str,
     password: &str,
@@ -100,26 +100,58 @@ pub fn login(
         account_key,
         last_seq: 0,
     };
-    store.set_sync_account(&account)?;
+    start_syncing(store, &account)?;
     Ok(account)
 }
 
 /// Stops syncing on this device. Tells the server to revoke the token if it is reachable; local
 /// notes stay.
-pub fn logout(store: &mut Store) -> Result<()> {
-    if let Some(account) = store.sync_account()? {
+pub fn logout(store: &mut dyn SyncStorage) -> Result<()> {
+    if let Some(account) = store.account()? {
         let client = HttpClient::new(&account.server_url, Some(&account.token));
         if let Err(e) = client.logout() {
             log::warn!("logout on the server failed (continuing locally): {e}");
         }
     }
-    store.leave_sync()?;
+    store.delete_account()?;
+    store.reset_sync_state()?;
     Ok(())
 }
 
+/// Stores the account. If this device synced with a different account before, the sync state of
+/// all records is reset so everything is pushed (and merged) again.
+fn start_syncing(store: &mut dyn SyncStorage, account: &SyncAccount) -> Result<()> {
+    if store.account()?.is_some_and(|previous| {
+        previous.account_id != account.account_id || previous.server_url != account.server_url
+    }) {
+        store.reset_sync_state()?;
+    }
+    store.save_account(account)?;
+    Ok(())
+}
+
+fn client(store: &dyn SyncStorage) -> Result<HttpClient> {
+    let account = store.account()?.ok_or(SyncError::NotConfigured)?;
+    Ok(HttpClient::new(&account.server_url, Some(&account.token)))
+}
+
+/// The devices logged in to the account (`current` marks this one).
+pub fn devices(store: &dyn SyncStorage) -> Result<Vec<DeviceInfo>> {
+    Ok(client(store)?.account()?.devices)
+}
+
+/// Logs another device out of the account; it can no longer sync until it logs in again.
+pub fn remove_device(store: &dyn SyncStorage, device_id: &str) -> Result<()> {
+    client(store)?.delete_device(device_id)
+}
+
 /// Changes the encryption password of the account: re-wraps the account key, new auth key.
-pub fn change_password(store: &Store, old_password: &str, new_password: &str) -> Result<()> {
-    let account = store.sync_account()?.ok_or(SyncError::NotConfigured)?;
+pub fn change_password(
+    store: &dyn SyncStorage,
+    old_password: &str,
+    new_password: &str,
+) -> Result<()> {
+    let account = store.account()?.ok_or(SyncError::NotConfigured)?;
     let client = HttpClient::new(&account.server_url, Some(&account.token));
     let old = keys::derive_keys_for_login(old_password, &client.prelogin(&account.username)?)?;
     let (wrapped, new) =

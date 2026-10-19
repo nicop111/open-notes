@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 opennotes-core = { workspace = true, features = ["fs"] }
-opennotes-store.workspace = true
 opennotes-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,8 +17,10 @@ tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
 zeroize = "1"
+sha2 = "0.11"
 log = "0.4"
 
 [dev-dependencies]
+opennotes-store.workspace = true
 opennotes-server = { path = "../../server/opennotes-server" }
 tempfile = "3"

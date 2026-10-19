@@ -1,0 +1,100 @@
+//! What the sync engine (`opennotes-sync-client`) needs from a client's local storage
+//! (decision 0009). Implemented by `opennotes-store` (desktop) and, through `opennotes-ffi`, by
+//! the Android app on Room. Records travel as FORMAT.md JSON.
+
+use zeroize::Zeroizing;
+
+use crate::Result;
+
+/// The server account this device syncs with. Implementations store it encrypted (inside the
+/// encrypted database), so the account key is protected by the device's data key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncAccount {
+    pub server_url: String,
+    pub username: String,
+    pub account_id: String,
+    pub device_id: String,
+    pub token: String,
+    pub account_key: Zeroizing<Vec<u8>>,
+    pub last_seq: i64,
+}
+
+/// A local record with its revisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalRecord {
+    /// FORMAT.md JSON.
+    pub json: String,
+    pub revision: i64,
+    pub synced_revision: i64,
+}
+
+impl LocalRecord {
+    pub fn is_dirty(&self) -> bool {
+        self.revision > self.synced_revision
+    }
+}
+
+/// What the device knows about a record on the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordState {
+    /// Server revision the local version is based on (0 = not on the server).
+    pub server_revision: i64,
+    /// The record as last synced (FORMAT.md JSON), the base of merges.
+    pub base: Option<String>,
+    /// For attachments: the blob is on the server.
+    pub blob_uploaded: bool,
+}
+
+/// A record that is dirty (local `revision > syncedRevision`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirtyRecord {
+    pub record_type: String,
+    pub id: String,
+}
+
+/// Local storage as the sync engine sees it. Errors are reported as `opennotes_core::Error`
+/// (use `Io` for storage failures).
+pub trait SyncStorage {
+    fn account(&self) -> Result<Option<SyncAccount>>;
+    /// Stores the account as is (the engine resets the sync state first when it changes).
+    fn save_account(&mut self, account: &SyncAccount) -> Result<()>;
+    fn delete_account(&mut self) -> Result<()>;
+    fn set_last_seq(&mut self, seq: i64) -> Result<()>;
+    /// Forgets all sync state: every record becomes unsynced (`syncedRevision = 0`), record
+    /// states and unreadable envelopes are deleted. The account stays.
+    fn reset_sync_state(&mut self) -> Result<()>;
+
+    /// Dirty records: folders first, then smart folders, attachments, notes.
+    fn dirty_records(&self, limit: u32) -> Result<Vec<DirtyRecord>>;
+    fn dirty_count(&self) -> Result<u32>;
+    fn record(&self, record_type: &str, id: &str) -> Result<Option<LocalRecord>>;
+    /// Writes `json` as the record if its local revision is still `expected_revision` (`None`:
+    /// the record must not exist) and returns `false` otherwise (it changed meanwhile). The new
+    /// local revision is `expected_revision + 1` (or 1); `clean` also sets `syncedRevision` to it,
+    /// otherwise `syncedRevision` stays (0 for a new record). Writing an attachment tombstone
+    /// removes its bytes.
+    fn write_record(
+        &mut self,
+        record_type: &str,
+        json: &str,
+        expected_revision: Option<i64>,
+        clean: bool,
+    ) -> Result<bool>;
+    /// `syncedRevision = max(syncedRevision, revision)`; ignored if the record does not exist.
+    fn mark_synced(&mut self, record_type: &str, id: &str, revision: i64) -> Result<()>;
+    fn record_state(&self, record_type: &str, id: &str) -> Result<Option<RecordState>>;
+    fn set_record_state(&mut self, record_type: &str, id: &str, state: &RecordState) -> Result<()>;
+
+    /// Plain bytes of an attachment, `None` if they are not on this device.
+    fn attachment_bytes(&self, id: &str) -> Result<Option<Vec<u8>>>;
+    fn has_attachment_bytes(&self, id: &str) -> Result<bool>;
+    /// Stores downloaded plain bytes (the engine has checked the SHA-256).
+    fn put_attachment_bytes(&mut self, id: &str, bytes: &[u8]) -> Result<()>;
+    /// Ids of living (not deleted) attachment records.
+    fn living_attachments(&self) -> Result<Vec<String>>;
+
+    /// Keeps an envelope this version cannot read (unknown type, kind or encoding).
+    fn keep_unreadable(&mut self, record_type: &str, id: &str, envelope_json: &str) -> Result<()>;
+    fn unreadable(&self) -> Result<Vec<String>>;
+    fn remove_unreadable(&mut self, record_type: &str, id: &str) -> Result<()>;
+}

@@ -1,5 +1,6 @@
-//! The sync engine of Open Notes clients (spec/SYNC.md, "Client sync engine"), on top of
-//! `opennotes-store` and the protocol crate `opennotes-sync`.
+//! The sync engine of Open Notes clients (spec/SYNC.md, "Client sync engine") on any
+//! `opennotes_sync::storage::SyncStorage` (decision 0009): `opennotes-store` on the desktop, Room
+//! on Android (through `opennotes-ffi`).
 //!
 //! - [`account`] – register, log in (join), log out.
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
@@ -7,7 +8,7 @@
 //! - [`http::HttpClient`] – the HTTPS API (ureq, rustls).
 //! - [`events::listen`] – the `/v1/events` WebSocket; calls back on every new seq.
 //!
-//! All calls block; clients run them on a worker thread with their own `Store` connection.
+//! All calls block; clients run them on a worker thread (with their own store connection).
 
 pub mod account;
 pub mod engine;
@@ -16,8 +17,6 @@ pub mod http;
 
 pub use engine::{SyncReport, sync_once};
 pub use http::HttpClient;
-
-use opennotes_store::StoreError;
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -35,7 +34,7 @@ pub enum SyncError {
     },
     /// This device does not sync (no account).
     NotConfigured,
-    Store(StoreError),
+    /// Local storage or data errors.
     Core(opennotes_core::Error),
 }
 
@@ -50,19 +49,12 @@ impl std::fmt::Display for SyncError {
             }
             SyncError::Server { message, .. } => write!(f, "{message}"),
             SyncError::NotConfigured => write!(f, "sync is not set up on this device"),
-            SyncError::Store(e) => write!(f, "{e}"),
             SyncError::Core(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for SyncError {}
-
-impl From<StoreError> for SyncError {
-    fn from(e: StoreError) -> Self {
-        SyncError::Store(e)
-    }
-}
 
 impl From<opennotes_core::Error> for SyncError {
     fn from(e: opennotes_core::Error) -> Self {

@@ -136,6 +136,17 @@ impl HttpClient {
         self.get("/account")
     }
 
+    pub fn delete_device(&self, device_id: &str) -> Result<()> {
+        let response = self
+            .authorize(
+                self.agent
+                    .delete(self.url(&format!("/devices/{device_id}"))),
+            )
+            .call()
+            .map_err(network)?;
+        Self::check(response).map(|_| ())
+    }
+
     pub fn account_key(&self) -> Result<WrappedAccountKey> {
         self.get("/account/key")
     }

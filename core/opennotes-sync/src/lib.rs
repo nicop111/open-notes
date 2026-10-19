@@ -6,6 +6,8 @@
 //! - [`envelope`] – sealing/opening record envelopes and attachment blobs with the account key.
 //! - [`merge`] – three-way merge of note documents (by block id) and of records (by field).
 //! - [`names`] – validation of record types/ids and usernames.
+//! - [`records`] – normalizing record JSON from other devices.
+//! - [`storage`] – the `SyncStorage` trait clients implement for the engine (decision 0009).
 //!
 //! Conformance is checked against spec/test-vectors/sync (tests/vectors.rs).
 
@@ -14,6 +16,8 @@ pub mod keys;
 pub mod merge;
 pub mod names;
 pub mod protocol;
+pub mod records;
+pub mod storage;
 
 pub use opennotes_core::{Error, Result};
 

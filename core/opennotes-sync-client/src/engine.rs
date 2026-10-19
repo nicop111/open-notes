@@ -1,12 +1,17 @@
-//! One sync pass (spec/SYNC.md, "Client sync engine"): pull and merge, push dirty records with
-//! compare-and-swap (blobs first), download missing blobs.
+//! One sync pass (spec/SYNC.md, "Client sync engine") on any [`SyncStorage`] (decision 0009):
+//! pull and merge, push dirty records with compare-and-swap (blobs first), download missing
+//! blobs.
 
 use std::collections::HashSet;
 
-use opennotes_store::{OutgoingRecord, Store};
 use opennotes_sync::envelope::{self, SnapshotInput};
+use opennotes_sync::merge;
 use opennotes_sync::names::record_type;
 use opennotes_sync::protocol::{Envelope, MAX_PUSH_ENVELOPES, PushResult};
+use opennotes_sync::records::{is_deleted, normalize, without_revision};
+use opennotes_sync::storage::{RecordState, SyncStorage};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::http::HttpClient;
 use crate::{Result, SyncError};
@@ -36,10 +41,28 @@ impl SyncReport {
 
 /// Push rounds per pass (conflicts need a second round; more means something keeps failing).
 const MAX_PUSH_ROUNDS: usize = 8;
+/// Attempts to apply a remote version while the user keeps changing the same record.
+const MAX_APPLY_ATTEMPTS: usize = 5;
+
+fn parse(json: &str) -> Result<Value> {
+    serde_json::from_str(json).map_err(|e| SyncError::Core(e.into()))
+}
+
+/// A dirty record ready to be sealed.
+struct Outgoing {
+    record_type: String,
+    id: String,
+    local_revision: i64,
+    deleted: bool,
+    /// Normalized FORMAT.md JSON.
+    json: String,
+    state: RecordState,
+    needs_blob: bool,
+}
 
 /// Runs one pass for the account stored in `store`.
-pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
-    let account = store.sync_account()?.ok_or(SyncError::NotConfigured)?;
+pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
+    let account = store.account()?.ok_or(SyncError::NotConfigured)?;
     let client = HttpClient::new(&account.server_url, Some(&account.token));
     let key = account.account_key.clone();
     let mut report = SyncReport::default();
@@ -49,12 +72,7 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
 
     let mut refused: HashSet<(String, String)> = HashSet::new();
     for _ in 0..MAX_PUSH_ROUNDS {
-        let outgoing: Vec<OutgoingRecord> = store
-            .outgoing(MAX_PUSH_ENVELOPES + refused.len())?
-            .into_iter()
-            .filter(|r| !refused.contains(&(r.record_type.to_owned(), r.id.clone())))
-            .take(MAX_PUSH_ENVELOPES)
-            .collect();
+        let outgoing = outgoing(store, &refused)?;
         if outgoing.is_empty() {
             break;
         }
@@ -62,7 +80,14 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
             if let Some(bytes) = store.attachment_bytes(&record.id)? {
                 let blob = envelope::seal_blob(&key, &record.id, &bytes)?;
                 client.put_blob(&record.id, &blob)?;
-                store.mark_blob_uploaded(&record.id)?;
+                store.set_record_state(
+                    record_type::ATTACHMENT,
+                    &record.id,
+                    &RecordState {
+                        blob_uploaded: true,
+                        ..record.state.clone()
+                    },
+                )?;
                 report.blobs_uploaded += 1;
             }
         }
@@ -72,9 +97,9 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
                 envelope::seal_snapshot(
                     &key,
                     &SnapshotInput {
-                        record_type: r.record_type,
+                        record_type: &r.record_type,
                         id: &r.id,
-                        base_revision: r.server_revision,
+                        base_revision: r.state.server_revision,
                         deleted: r.deleted,
                         record_json: &r.json,
                     },
@@ -86,7 +111,7 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
         for (record, result) in outgoing.iter().zip(response.results) {
             match result {
                 PushResult::Ok { revision, .. } => {
-                    store.mark_pushed(record, revision)?;
+                    mark_pushed(store, record, revision)?;
                     report.pushed += 1;
                     accepted += 1;
                 }
@@ -94,25 +119,33 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
                     current: Some(current),
                 } => {
                     report.conflicts += 1;
-                    if current.revision <= record.server_revision {
+                    if current.revision <= record.state.server_revision {
                         // The server lost newer versions of this record: our base is not on
                         // the server any more, merge without it.
-                        store.forget_server_revision(record.record_type, &record.id)?;
+                        store.set_record_state(
+                            &record.record_type,
+                            &record.id,
+                            &RecordState::default(),
+                        )?;
                     }
                     apply_envelope(store, &key, &current, &mut report)?;
                 }
                 PushResult::Conflict { current: None } => {
-                    store.forget_server_revision(record.record_type, &record.id)?;
+                    store.set_record_state(
+                        &record.record_type,
+                        &record.id,
+                        &RecordState::default(),
+                    )?;
                 }
                 PushResult::Rejected { error, message } => {
-                    refused.insert((record.record_type.to_owned(), record.id.clone()));
+                    refused.insert((record.record_type.clone(), record.id.clone()));
                     report.problems.push(format!(
                         "{} {} refused by the server: {error} {message}",
                         record.record_type, record.id
                     ));
                 }
                 PushResult::Unknown => {
-                    refused.insert((record.record_type.to_owned(), record.id.clone()));
+                    refused.insert((record.record_type.clone(), record.id.clone()));
                 }
             }
         }
@@ -123,9 +156,6 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
             store.set_last_seq(last_seq)?;
         }
     }
-    if store.sync_account()?.is_some_and(|a| a.last_seq < last_seq) {
-        store.set_last_seq(last_seq)?;
-    }
     // Writes of other devices interleaved with ours: pull them (our own come back and are skipped).
     pull_all(store, &client, &key, last_seq, &mut report)?;
 
@@ -133,9 +163,153 @@ pub fn sync_once(store: &mut Store) -> Result<SyncReport> {
     Ok(report)
 }
 
+/// Dirty records to push (at most one request). Tombstones of records the server never had are
+/// settled locally instead of being sent.
+fn outgoing(
+    store: &mut dyn SyncStorage,
+    refused: &HashSet<(String, String)>,
+) -> Result<Vec<Outgoing>> {
+    let limit = (MAX_PUSH_ENVELOPES + refused.len()) as u32;
+    let mut out = Vec::new();
+    for dirty in store.dirty_records(limit)? {
+        if out.len() >= MAX_PUSH_ENVELOPES
+            || refused.contains(&(dirty.record_type.clone(), dirty.id.clone()))
+        {
+            continue;
+        }
+        let Some(local) = store.record(&dirty.record_type, &dirty.id)? else {
+            continue;
+        };
+        let value = normalize(&dirty.record_type, &dirty.id, &parse(&local.json)?)?;
+        let deleted = is_deleted(&value);
+        let state = store
+            .record_state(&dirty.record_type, &dirty.id)?
+            .unwrap_or_default();
+        if deleted && state.server_revision == 0 {
+            store.mark_synced(&dirty.record_type, &dirty.id, local.revision)?;
+            continue;
+        }
+        let needs_blob = dirty.record_type == record_type::ATTACHMENT
+            && !deleted
+            && !state.blob_uploaded
+            && store.has_attachment_bytes(&dirty.id)?;
+        out.push(Outgoing {
+            record_type: dirty.record_type,
+            id: dirty.id,
+            local_revision: local.revision,
+            deleted,
+            json: value.to_string(),
+            state,
+            needs_blob,
+        });
+    }
+    Ok(out)
+}
+
+/// The server accepted `record` as `server_revision`.
+fn mark_pushed(store: &mut dyn SyncStorage, record: &Outgoing, server_revision: i64) -> Result<()> {
+    store.mark_synced(&record.record_type, &record.id, record.local_revision)?;
+    if record.record_type == record_type::NOTE
+        && !record.deleted
+        && store.record(&record.record_type, &record.id)?.is_none()
+    {
+        // Deleted for good while the push was on its way: send a tombstone next time.
+        let mut note = parse(&record.json)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if let Value::Object(map) = &mut note {
+            map.insert(
+                "document".into(),
+                serde_json::json!({ "version": 1, "blocks": [] }),
+            );
+            map.remove("locked");
+            map.insert("deletedAt".into(), now.into());
+            map.insert("updatedAt".into(), now.into());
+        }
+        store.write_record(&record.record_type, &note.to_string(), None, false)?;
+    }
+    store.set_record_state(
+        &record.record_type,
+        &record.id,
+        &RecordState {
+            server_revision,
+            base: Some(record.json.clone()),
+            blob_uploaded: record.state.blob_uploaded || record.needs_blob,
+        },
+    )?;
+    Ok(())
+}
+
+/// Applies a remote version: not dirty locally → written as is; dirty → merged with the last
+/// synced version as base and kept dirty unless the merge equals the remote version. Versions
+/// this device already has are ignored. Returns whether anything changed.
+pub fn apply_remote(
+    store: &mut dyn SyncStorage,
+    record_type_name: &str,
+    id: &str,
+    server_revision: i64,
+    json: &str,
+) -> Result<bool> {
+    let remote = normalize(record_type_name, id, &parse(json)?)?;
+    let remote_json = remote.to_string();
+    for _ in 0..MAX_APPLY_ATTEMPTS {
+        let state = store.record_state(record_type_name, id)?;
+        if state
+            .as_ref()
+            .is_some_and(|s| server_revision <= s.server_revision)
+        {
+            return Ok(false);
+        }
+        let written = match store.record(record_type_name, id)? {
+            Some(local) if local.is_dirty() => {
+                let base = state
+                    .as_ref()
+                    .and_then(|s| s.base.as_deref())
+                    .map(parse)
+                    .transpose()?;
+                let local_value = parse(&local.json)?;
+                let merged =
+                    merge::merge_records(record_type_name, base.as_ref(), &local_value, &remote);
+                let merged = normalize(record_type_name, id, &merged)?;
+                let clean = without_revision(&merged) == without_revision(&remote);
+                store.write_record(
+                    record_type_name,
+                    &merged.to_string(),
+                    Some(local.revision),
+                    clean,
+                )?
+            }
+            Some(local) => {
+                store.write_record(record_type_name, &remote_json, Some(local.revision), true)?
+            }
+            None => store.write_record(record_type_name, &remote_json, None, true)?,
+        };
+        if written {
+            store.set_record_state(
+                record_type_name,
+                id,
+                &RecordState {
+                    server_revision,
+                    base: Some(remote_json),
+                    // Another device uploaded the record, so its blob is on the server.
+                    blob_uploaded: record_type_name == record_type::ATTACHMENT
+                        || state.is_some_and(|s| s.blob_uploaded),
+                },
+            )?;
+            return Ok(true);
+        }
+        // Changed locally between reading and writing: read again and merge.
+    }
+    Err(SyncError::Core(opennotes_core::Error::Io(format!(
+        "{record_type_name} {id} keeps changing, try again later"
+    ))))
+}
+
 /// Pulls everything after `after` and returns the new seq.
 fn pull_all(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     client: &HttpClient,
     key: &[u8],
     mut after: i64,
@@ -148,7 +322,8 @@ fn pull_all(
             report.problems.push(
                 "the server went back in time (restored backup?): merging everything again".into(),
             );
-            store.restart_sync()?;
+            store.reset_sync_state()?;
+            store.set_last_seq(0)?;
             after = 0;
             continue;
         }
@@ -172,14 +347,13 @@ fn is_known_type(name: &str) -> bool {
 
 /// Decrypts and applies one envelope; unreadable ones are kept for a later version.
 fn apply_envelope(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     key: &[u8],
     envelope: &Envelope,
     report: &mut SyncReport,
 ) -> Result<()> {
-    let keep = |store: &mut Store| -> Result<()> {
-        let json =
-            serde_json::to_string(envelope).map_err(|e| SyncError::Network(e.to_string()))?;
+    let keep = |store: &mut dyn SyncStorage| -> Result<()> {
+        let json = serde_json::to_string(envelope).map_err(|e| SyncError::Core(e.into()))?;
         store.keep_unreadable(&envelope.record_type, &envelope.id, &json)?;
         Ok(())
     };
@@ -187,28 +361,34 @@ fn apply_envelope(
         return keep(store);
     }
     match envelope::open_envelope(key, envelope) {
-        Ok(json) => match store.apply_remote(
-            &envelope.record_type,
-            &envelope.id,
-            envelope.revision,
-            &json,
-        ) {
-            Ok(true) => {
-                report
-                    .changed
-                    .push((envelope.record_type.clone(), envelope.id.clone()));
-                Ok(())
+        Ok(json) => {
+            match apply_remote(
+                store,
+                &envelope.record_type,
+                &envelope.id,
+                envelope.revision,
+                &json,
+            ) {
+                Ok(true) => {
+                    report
+                        .changed
+                        .push((envelope.record_type.clone(), envelope.id.clone()));
+                    Ok(())
+                }
+                Ok(false) => Ok(()),
+                Err(SyncError::Core(
+                    e @ (opennotes_core::Error::InvalidData(_)
+                    | opennotes_core::Error::Unsupported(_)),
+                )) => {
+                    report.problems.push(format!(
+                        "{} {} could not be applied: {e}",
+                        envelope.record_type, envelope.id
+                    ));
+                    Ok(())
+                }
+                Err(e) => Err(e),
             }
-            Ok(false) => Ok(()),
-            Err(opennotes_store::StoreError::Core(e)) => {
-                report.problems.push(format!(
-                    "{} {} could not be applied: {e}",
-                    envelope.record_type, envelope.id
-                ));
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        },
+        }
         Err(opennotes_core::Error::Unsupported(_)) => keep(store),
         Err(e) => {
             // Wrong key or tampered: never apply, never stop the whole sync for it.
@@ -222,8 +402,12 @@ fn apply_envelope(
 }
 
 /// Envelopes kept by an older version are applied once this version can read them.
-fn retry_unreadable(store: &mut Store, key: &[u8], report: &mut SyncReport) -> Result<()> {
-    for json in store.unreadable_envelopes()? {
+fn retry_unreadable(
+    store: &mut dyn SyncStorage,
+    key: &[u8],
+    report: &mut SyncReport,
+) -> Result<()> {
+    for json in store.unreadable()? {
         let Ok(envelope) = serde_json::from_str::<Envelope>(&json) else {
             continue;
         };
@@ -232,7 +416,8 @@ fn retry_unreadable(store: &mut Store, key: &[u8], report: &mut SyncReport) -> R
         }
         if let Ok(record) = envelope::open_envelope(key, &envelope) {
             store.remove_unreadable(&envelope.record_type, &envelope.id)?;
-            if store.apply_remote(
+            if apply_remote(
+                store,
                 &envelope.record_type,
                 &envelope.id,
                 envelope.revision,
@@ -247,28 +432,57 @@ fn retry_unreadable(store: &mut Store, key: &[u8], report: &mut SyncReport) -> R
     Ok(())
 }
 
+/// Living attachments known from the server whose bytes are not on this device yet.
+fn missing_blobs(store: &dyn SyncStorage) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for id in store.living_attachments()? {
+        let on_server = store
+            .record_state(record_type::ATTACHMENT, &id)?
+            .is_some_and(|s| s.server_revision > 0);
+        if on_server && !store.has_attachment_bytes(&id)? {
+            missing.push(id);
+        }
+    }
+    Ok(missing)
+}
+
 fn download_blobs(
-    store: &mut Store,
+    store: &mut dyn SyncStorage,
     client: &HttpClient,
     key: &[u8],
     report: &mut SyncReport,
 ) -> Result<()> {
-    for id in store.missing_blobs()? {
+    for id in missing_blobs(store)? {
         let Some(blob) = client.get_blob(&id)? else {
             continue;
         };
-        match envelope::open_blob(key, &id, &blob) {
-            Ok(bytes) => match store.store_downloaded_blob(&id, &bytes) {
-                Ok(()) => {
-                    report.blobs_downloaded += 1;
-                    report.changed.push((record_type::ATTACHMENT.into(), id));
-                }
-                Err(e) => report.problems.push(format!("attachment {id}: {e}")),
-            },
-            Err(e) => report
+        let bytes = match envelope::open_blob(key, &id, &blob) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                report
+                    .problems
+                    .push(format!("attachment {id} could not be decrypted: {e}"));
+                continue;
+            }
+        };
+        let expected = store
+            .record(record_type::ATTACHMENT, &id)?
+            .and_then(|r| parse(&r.json).ok())
+            .and_then(|v| v.get("sha256").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !expected.is_empty() && expected != actual {
+            report
                 .problems
-                .push(format!("attachment {id} could not be decrypted: {e}")),
+                .push(format!("attachment {id} does not match its checksum"));
+            continue;
         }
+        store.put_attachment_bytes(&id, &bytes)?;
+        report.blobs_downloaded += 1;
+        report.changed.push((record_type::ATTACHMENT.into(), id));
     }
     Ok(())
 }

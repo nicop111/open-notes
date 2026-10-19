@@ -2305,6 +2305,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "tungstenite 0.30.0",
  "ureq",

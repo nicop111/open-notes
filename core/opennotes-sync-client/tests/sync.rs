@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use opennotes_core::{Block, NoteDocument, RichText, crypto};
 use opennotes_server::testing::{self, FAST_KDF, TestServer};
-use opennotes_store::{NoteFilter, Store};
+use opennotes_store::{NoteFilter, Store, SyncStorage};
 use opennotes_sync_client::{SyncError, account, events, sync_once};
 
 struct Device {
@@ -364,50 +364,30 @@ fn websocket_notifies_other_devices() {
 }
 
 #[test]
-fn logged_out_devices_are_refused() {
+fn devices_can_be_listed_and_removed() {
     let (server, _dir) = server();
     let (mut a, mut b) = joined_pair(&server);
-    let token = b.store.sync_account().unwrap().unwrap().token;
-    let client = opennotes_sync_client::HttpClient::new(&server.url, Some(&token));
-    let account = client.account().unwrap();
-    let other = account
-        .devices
-        .iter()
-        .find(|d| !d.current)
-        .unwrap()
-        .id
-        .clone();
-    // A revokes B.
-    let a_token = a.store.sync_account().unwrap().unwrap().token;
-    let a_client = opennotes_sync_client::HttpClient::new(&server.url, Some(&a_token));
-    assert_eq!(
-        other,
-        a_client
-            .account()
-            .unwrap()
-            .devices
-            .iter()
-            .find(|d| d.current)
-            .unwrap()
-            .id
-    );
-    let b_device = account
-        .devices
-        .iter()
-        .find(|d| d.current)
-        .unwrap()
-        .id
-        .clone();
-    let response = ureq::delete(format!("{}/v1/devices/{b_device}", server.url))
-        .header("Authorization", &format!("Bearer {a_token}"))
-        .call()
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 204);
+    let devices = account::devices(&a.store).unwrap();
+    assert_eq!(devices.len(), 2);
+    let me = devices.iter().find(|d| d.current).unwrap();
+    assert_eq!(me.name, "laptop");
+    let phone = devices.iter().find(|d| !d.current).unwrap();
+    assert_eq!(phone.name, "phone");
+    account::remove_device(&a.store, &phone.id).unwrap();
+    assert_eq!(account::devices(&a.store).unwrap().len(), 1);
+    // The removed device is refused and has to log in again.
     assert!(matches!(
         sync_once(&mut b.store),
         Err(SyncError::Unauthorized)
     ));
+    assert!(matches!(
+        account::devices(&b.store),
+        Err(SyncError::Unauthorized)
+    ));
     sync_once(&mut a.store).unwrap();
+    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert_eq!(account::devices(&a.store).unwrap().len(), 2);
 }
 
 #[test]

@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub use opennotes_core;
-pub use sync::{OutgoingRecord, SyncAccount};
+pub use opennotes_sync::storage::{SyncAccount, SyncStorage};
 
 mod sync;
 
