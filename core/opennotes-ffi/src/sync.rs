@@ -1,0 +1,956 @@
+//! Sync for Kotlin/Swift clients (spec/SYNC.md, decision 0009): the client implements
+//! [`SyncStore`] on its own database; the engine of `opennotes-sync-client` (network, crypto,
+//! merging, WebSocket) runs in Rust. All functions block – call them off the main thread.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use opennotes_core::records as r;
+use opennotes_sync::names::record_type;
+use opennotes_sync::storage as s;
+use opennotes_sync_client as client;
+use zeroize::Zeroizing;
+
+use crate::document::NoteDocument;
+use crate::records::{Attachment, Folder, Note, SmartFolder};
+use crate::{CoreError, core};
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum SyncError {
+    #[error("cannot reach the server: {details}")]
+    Network { details: String },
+    #[error("this device was logged out")]
+    Unauthorized,
+    #[error("wrong username or password")]
+    WrongCredentials,
+    #[error("{message}")]
+    Server {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    #[error("sync is not set up on this device")]
+    NotConfigured,
+    #[error("{details}")]
+    Local { details: String },
+}
+
+impl From<client::SyncError> for SyncError {
+    fn from(e: client::SyncError) -> Self {
+        match e {
+            client::SyncError::Network(details) => SyncError::Network { details },
+            client::SyncError::Unauthorized => SyncError::Unauthorized,
+            client::SyncError::WrongCredentials => SyncError::WrongCredentials,
+            client::SyncError::Server {
+                status,
+                code,
+                message,
+            } => SyncError::Server {
+                status,
+                message: if message.is_empty() {
+                    code.clone()
+                } else {
+                    message
+                },
+                code,
+            },
+            client::SyncError::NotConfigured => SyncError::NotConfigured,
+            client::SyncError::Core(e) => SyncError::Local {
+                details: e.to_string(),
+            },
+        }
+    }
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for SyncError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        SyncError::Local { details: e.reason }
+    }
+}
+
+type SyncResult<T> = std::result::Result<T, SyncError>;
+
+/// A record as the client stores it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncRecord {
+    Folder { folder: Folder },
+    Note { note: Note },
+    Attachment { attachment: Attachment },
+    SmartFolder { folder: SmartFolder },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LocalSyncRecord {
+    pub record: SyncRecord,
+    pub revision: i64,
+    pub synced_revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncAccount {
+    pub server_url: String,
+    pub username: String,
+    pub account_id: String,
+    pub device_id: String,
+    pub token: String,
+    pub account_key: Vec<u8>,
+    pub last_seq: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RecordState {
+    pub server_revision: i64,
+    /// Opaque to the client: store and return it as is.
+    pub base: Option<String>,
+    pub blob_uploaded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DirtyRecord {
+    pub record_type: String,
+    pub id: String,
+}
+
+/// The client's storage, as specified by `opennotes_sync::storage::SyncStorage` (see there for
+/// the exact rules, e.g. `write_record` only writes if the local revision is still
+/// `expected_revision`). Record types: `folder`, `note`, `attachment`, `smartFolder`.
+#[uniffi::export(with_foreign)]
+pub trait SyncStore: Send + Sync {
+    fn account(&self) -> Result<Option<SyncAccount>, CoreError>;
+    fn save_account(&self, account: SyncAccount) -> Result<(), CoreError>;
+    fn delete_account(&self) -> Result<(), CoreError>;
+    fn set_last_seq(&self, seq: i64) -> Result<(), CoreError>;
+    fn reset_sync_state(&self) -> Result<(), CoreError>;
+    fn dirty_records(&self, limit: u32) -> Result<Vec<DirtyRecord>, CoreError>;
+    fn dirty_count(&self) -> Result<u32, CoreError>;
+    fn record(&self, record_type: String, id: String)
+    -> Result<Option<LocalSyncRecord>, CoreError>;
+    fn write_record(
+        &self,
+        record: SyncRecord,
+        expected_revision: Option<i64>,
+        clean: bool,
+    ) -> Result<bool, CoreError>;
+    fn mark_synced(&self, record_type: String, id: String, revision: i64) -> Result<(), CoreError>;
+    fn record_state(
+        &self,
+        record_type: String,
+        id: String,
+    ) -> Result<Option<RecordState>, CoreError>;
+    fn set_record_state(
+        &self,
+        record_type: String,
+        id: String,
+        state: RecordState,
+    ) -> Result<(), CoreError>;
+    fn attachment_bytes(&self, id: String) -> Result<Option<Vec<u8>>, CoreError>;
+    fn has_attachment_bytes(&self, id: String) -> Result<bool, CoreError>;
+    fn put_attachment_bytes(&self, id: String, bytes: Vec<u8>) -> Result<(), CoreError>;
+    fn living_attachments(&self) -> Result<Vec<String>, CoreError>;
+    fn keep_unreadable(
+        &self,
+        record_type: String,
+        id: String,
+        envelope_json: String,
+    ) -> Result<(), CoreError>;
+    fn unreadable(&self) -> Result<Vec<String>, CoreError>;
+    fn remove_unreadable(&self, record_type: String, id: String) -> Result<(), CoreError>;
+}
+
+fn to_json(record: SyncRecord) -> core::Result<(&'static str, String)> {
+    let (kind, json) = match record {
+        SyncRecord::Folder { folder } => (
+            record_type::FOLDER,
+            serde_json::to_string(&r::Folder::from(folder)),
+        ),
+        SyncRecord::Note { note } => {
+            let note: r::Note = note.try_into().map_err(core::Error::from)?;
+            (record_type::NOTE, serde_json::to_string(&note))
+        }
+        SyncRecord::Attachment { attachment } => (
+            record_type::ATTACHMENT,
+            serde_json::to_string(&r::Attachment::from(attachment)),
+        ),
+        SyncRecord::SmartFolder { folder } => (
+            record_type::SMART_FOLDER,
+            serde_json::to_string(&r::SmartFolder::from(folder)),
+        ),
+    };
+    Ok((kind, json?))
+}
+
+fn from_json(record_type_name: &str, json: &str) -> core::Result<SyncRecord> {
+    Ok(match record_type_name {
+        record_type::FOLDER => SyncRecord::Folder {
+            folder: serde_json::from_str::<r::Folder>(json)?.into(),
+        },
+        record_type::NOTE => SyncRecord::Note {
+            note: serde_json::from_str::<r::Note>(json)?.into(),
+        },
+        record_type::ATTACHMENT => SyncRecord::Attachment {
+            attachment: serde_json::from_str::<r::Attachment>(json)?.into(),
+        },
+        record_type::SMART_FOLDER => SyncRecord::SmartFolder {
+            folder: serde_json::from_str::<r::SmartFolder>(json)?.into(),
+        },
+        other => return Err(core::Error::Unsupported(format!("record type '{other}'"))),
+    })
+}
+
+/// The foreign store as the engine's storage.
+struct Adapter(Arc<dyn SyncStore>);
+
+fn err(e: CoreError) -> core::Error {
+    e.into()
+}
+
+impl s::SyncStorage for Adapter {
+    fn account(&self) -> core::Result<Option<s::SyncAccount>> {
+        Ok(self.0.account().map_err(err)?.map(|a| s::SyncAccount {
+            server_url: a.server_url,
+            username: a.username,
+            account_id: a.account_id,
+            device_id: a.device_id,
+            token: a.token,
+            account_key: Zeroizing::new(a.account_key),
+            last_seq: a.last_seq,
+        }))
+    }
+
+    fn save_account(&mut self, a: &s::SyncAccount) -> core::Result<()> {
+        self.0
+            .save_account(SyncAccount {
+                server_url: a.server_url.clone(),
+                username: a.username.clone(),
+                account_id: a.account_id.clone(),
+                device_id: a.device_id.clone(),
+                token: a.token.clone(),
+                account_key: a.account_key.to_vec(),
+                last_seq: a.last_seq,
+            })
+            .map_err(err)
+    }
+
+    fn delete_account(&mut self) -> core::Result<()> {
+        self.0.delete_account().map_err(err)
+    }
+
+    fn set_last_seq(&mut self, seq: i64) -> core::Result<()> {
+        self.0.set_last_seq(seq).map_err(err)
+    }
+
+    fn reset_sync_state(&mut self) -> core::Result<()> {
+        self.0.reset_sync_state().map_err(err)
+    }
+
+    fn dirty_records(&self, limit: u32) -> core::Result<Vec<s::DirtyRecord>> {
+        Ok(self
+            .0
+            .dirty_records(limit)
+            .map_err(err)?
+            .into_iter()
+            .map(|d| s::DirtyRecord {
+                record_type: d.record_type,
+                id: d.id,
+            })
+            .collect())
+    }
+
+    fn dirty_count(&self) -> core::Result<u32> {
+        self.0.dirty_count().map_err(err)
+    }
+
+    fn record(&self, record_type_name: &str, id: &str) -> core::Result<Option<s::LocalRecord>> {
+        let Some(local) = self
+            .0
+            .record(record_type_name.into(), id.into())
+            .map_err(err)?
+        else {
+            return Ok(None);
+        };
+        let (_, json) = to_json(local.record)?;
+        Ok(Some(s::LocalRecord {
+            json,
+            revision: local.revision,
+            synced_revision: local.synced_revision,
+        }))
+    }
+
+    fn write_record(
+        &mut self,
+        record_type_name: &str,
+        json: &str,
+        expected_revision: Option<i64>,
+        clean: bool,
+    ) -> core::Result<bool> {
+        let record = from_json(record_type_name, json)?;
+        self.0
+            .write_record(record, expected_revision, clean)
+            .map_err(err)
+    }
+
+    fn mark_synced(&mut self, record_type_name: &str, id: &str, revision: i64) -> core::Result<()> {
+        self.0
+            .mark_synced(record_type_name.into(), id.into(), revision)
+            .map_err(err)
+    }
+
+    fn record_state(
+        &self,
+        record_type_name: &str,
+        id: &str,
+    ) -> core::Result<Option<s::RecordState>> {
+        Ok(self
+            .0
+            .record_state(record_type_name.into(), id.into())
+            .map_err(err)?
+            .map(|st| s::RecordState {
+                server_revision: st.server_revision,
+                base: st.base,
+                blob_uploaded: st.blob_uploaded,
+            }))
+    }
+
+    fn set_record_state(
+        &mut self,
+        record_type_name: &str,
+        id: &str,
+        state: &s::RecordState,
+    ) -> core::Result<()> {
+        self.0
+            .set_record_state(
+                record_type_name.into(),
+                id.into(),
+                RecordState {
+                    server_revision: state.server_revision,
+                    base: state.base.clone(),
+                    blob_uploaded: state.blob_uploaded,
+                },
+            )
+            .map_err(err)
+    }
+
+    fn attachment_bytes(&self, id: &str) -> core::Result<Option<Vec<u8>>> {
+        self.0.attachment_bytes(id.into()).map_err(err)
+    }
+
+    fn has_attachment_bytes(&self, id: &str) -> core::Result<bool> {
+        self.0.has_attachment_bytes(id.into()).map_err(err)
+    }
+
+    fn put_attachment_bytes(&mut self, id: &str, bytes: &[u8]) -> core::Result<()> {
+        self.0
+            .put_attachment_bytes(id.into(), bytes.to_vec())
+            .map_err(err)
+    }
+
+    fn living_attachments(&self) -> core::Result<Vec<String>> {
+        self.0.living_attachments().map_err(err)
+    }
+
+    fn keep_unreadable(
+        &mut self,
+        record_type_name: &str,
+        id: &str,
+        envelope_json: &str,
+    ) -> core::Result<()> {
+        self.0
+            .keep_unreadable(record_type_name.into(), id.into(), envelope_json.into())
+            .map_err(err)
+    }
+
+    fn unreadable(&self) -> core::Result<Vec<String>> {
+        self.0.unreadable().map_err(err)
+    }
+
+    fn remove_unreadable(&mut self, record_type_name: &str, id: &str) -> core::Result<()> {
+        self.0
+            .remove_unreadable(record_type_name.into(), id.into())
+            .map_err(err)
+    }
+}
+
+/// Who this device is logged in as.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncAccountInfo {
+    pub server_url: String,
+    pub username: String,
+    pub device_id: String,
+}
+
+impl From<s::SyncAccount> for SyncAccountInfo {
+    fn from(a: s::SyncAccount) -> Self {
+        SyncAccountInfo {
+            server_url: a.server_url,
+            username: a.username,
+            device_id: a.device_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChangedRecord {
+    pub record_type: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncReport {
+    pub pulled: u32,
+    pub pushed: u32,
+    pub conflicts: u32,
+    pub blobs_uploaded: u32,
+    pub blobs_downloaded: u32,
+    pub changed: Vec<ChangedRecord>,
+    pub problems: Vec<String>,
+}
+
+impl From<client::SyncReport> for SyncReport {
+    fn from(r: client::SyncReport) -> Self {
+        SyncReport {
+            pulled: r.pulled as u32,
+            pushed: r.pushed as u32,
+            conflicts: r.conflicts as u32,
+            blobs_uploaded: r.blobs_uploaded as u32,
+            blobs_downloaded: r.blobs_downloaded as u32,
+            changed: r
+                .changed
+                .into_iter()
+                .map(|(record_type, id)| ChangedRecord { record_type, id })
+                .collect(),
+            problems: r.problems,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncDevice {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    /// This device.
+    pub current: bool,
+}
+
+/// `notes.example.org` → `https://notes.example.org`.
+#[uniffi::export]
+pub fn normalize_server_url(input: String) -> String {
+    client::normalize_server_url(&input)
+}
+
+/// Creates an account and starts syncing this device with it.
+#[uniffi::export]
+pub fn sync_register(
+    store: Arc<dyn SyncStore>,
+    server_url: String,
+    username: String,
+    password: String,
+    invite_code: Option<String>,
+    device_name: String,
+) -> SyncResult<SyncAccountInfo> {
+    let password = Zeroizing::new(password);
+    let mut adapter = Adapter(store);
+    Ok(client::account::register(
+        &mut adapter,
+        &client::normalize_server_url(&server_url),
+        &username,
+        &password,
+        invite_code.as_deref(),
+        &device_name,
+    )?
+    .into())
+}
+
+/// Logs this device in to an existing account and starts syncing.
+#[uniffi::export]
+pub fn sync_login(
+    store: Arc<dyn SyncStore>,
+    server_url: String,
+    username: String,
+    password: String,
+    device_name: String,
+) -> SyncResult<SyncAccountInfo> {
+    let password = Zeroizing::new(password);
+    let mut adapter = Adapter(store);
+    Ok(client::account::login(
+        &mut adapter,
+        &client::normalize_server_url(&server_url),
+        &username,
+        &password,
+        &device_name,
+    )?
+    .into())
+}
+
+/// Stops syncing (local notes stay).
+#[uniffi::export]
+pub fn sync_logout(store: Arc<dyn SyncStore>) -> SyncResult<()> {
+    Ok(client::account::logout(&mut Adapter(store))?)
+}
+
+/// One pass: pull + merge, push, blobs.
+#[uniffi::export]
+pub fn sync_once(store: Arc<dyn SyncStore>) -> SyncResult<SyncReport> {
+    Ok(client::sync_once(&mut Adapter(store))?.into())
+}
+
+#[uniffi::export]
+pub fn sync_devices(store: Arc<dyn SyncStore>) -> SyncResult<Vec<SyncDevice>> {
+    Ok(client::account::devices(&Adapter(store))?
+        .into_iter()
+        .map(|d| SyncDevice {
+            id: d.id,
+            name: d.name,
+            created_at: d.created_at,
+            last_seen_at: d.last_seen_at,
+            current: d.current,
+        })
+        .collect())
+}
+
+/// Logs another device out of the account.
+#[uniffi::export]
+pub fn sync_remove_device(store: Arc<dyn SyncStore>, device_id: String) -> SyncResult<()> {
+    Ok(client::account::remove_device(&Adapter(store), &device_id)?)
+}
+
+/// Changes the account's (encryption) password.
+#[uniffi::export]
+pub fn sync_change_password(
+    store: Arc<dyn SyncStore>,
+    old_password: String,
+    new_password: String,
+) -> SyncResult<()> {
+    Ok(client::account::change_password(
+        &Adapter(store),
+        &old_password,
+        &new_password,
+    )?)
+}
+
+/// Merges an editor's document with a version sync stored meanwhile (by block id); `loaded` is
+/// what the editor started from.
+#[uniffi::export]
+pub fn merge_documents(
+    loaded: NoteDocument,
+    edited: NoteDocument,
+    stored: NoteDocument,
+) -> crate::Result<NoteDocument> {
+    let (loaded, edited, stored): (core::NoteDocument, core::NoteDocument, core::NoteDocument) =
+        (loaded.try_into()?, edited.try_into()?, stored.try_into()?);
+    Ok(opennotes_sync::merge::merge_documents(Some(&loaded), &edited, &stored).into())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncListenerEvent {
+    /// Connected (again): pull, notifications may have been missed.
+    Connected,
+    /// Another device wrote; pull.
+    Seq {
+        seq: i64,
+    },
+    Disconnected {
+        reason: String,
+    },
+    /// The token was refused; the listener stopped.
+    Unauthorized,
+}
+
+#[uniffi::export(with_foreign)]
+pub trait SyncListenerCallback: Send + Sync {
+    fn on_event(&self, event: SyncListenerEvent);
+}
+
+/// The notification WebSocket on a background thread, reconnecting until stopped.
+#[derive(uniffi::Object)]
+pub struct SyncListener {
+    stop: Arc<AtomicBool>,
+}
+
+#[uniffi::export]
+impl SyncListener {
+    #[uniffi::constructor]
+    pub fn start(
+        server_url: String,
+        token: String,
+        callback: Arc<dyn SyncListenerCallback>,
+    ) -> Arc<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            client::events::listen(&server_url, &token, &flag, |event| {
+                callback.on_event(match event {
+                    client::events::Event::Connected => SyncListenerEvent::Connected,
+                    client::events::Event::Seq(seq) => SyncListenerEvent::Seq { seq },
+                    client::events::Event::Disconnected(reason) => {
+                        SyncListenerEvent::Disconnected { reason }
+                    }
+                    client::events::Event::Unauthorized => SyncListenerEvent::Unauthorized,
+                })
+            });
+        });
+        Arc::new(SyncListener { stop })
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for SyncListener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The FFI adapter with an in-memory store (what Kotlin does on Room) against a real server.
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct State {
+        account: Option<SyncAccount>,
+        records: HashMap<(String, String), LocalSyncRecord>,
+        states: HashMap<(String, String), RecordState>,
+        bytes: HashMap<String, Vec<u8>>,
+        unreadable: HashMap<(String, String), String>,
+    }
+
+    #[derive(Default)]
+    struct MemoryStore(Mutex<State>);
+
+    fn key_of(record: &SyncRecord) -> (String, String) {
+        match record {
+            SyncRecord::Folder { folder } => ("folder".into(), folder.id.clone()),
+            SyncRecord::Note { note } => ("note".into(), note.id.clone()),
+            SyncRecord::Attachment { attachment } => ("attachment".into(), attachment.id.clone()),
+            SyncRecord::SmartFolder { folder } => ("smartFolder".into(), folder.id.clone()),
+        }
+    }
+
+    impl MemoryStore {
+        /// A local edit: revision + 1.
+        fn edit(&self, record: SyncRecord) {
+            let mut s = self.0.lock().unwrap();
+            let key = key_of(&record);
+            let (revision, synced) = s
+                .records
+                .get(&key)
+                .map_or((1, 0), |r| (r.revision + 1, r.synced_revision));
+            s.records.insert(
+                key,
+                LocalSyncRecord {
+                    record,
+                    revision,
+                    synced_revision: synced,
+                },
+            );
+        }
+    }
+
+    impl SyncStore for MemoryStore {
+        fn account(&self) -> Result<Option<SyncAccount>, CoreError> {
+            Ok(self.0.lock().unwrap().account.clone())
+        }
+        fn save_account(&self, account: SyncAccount) -> Result<(), CoreError> {
+            self.0.lock().unwrap().account = Some(account);
+            Ok(())
+        }
+        fn delete_account(&self) -> Result<(), CoreError> {
+            self.0.lock().unwrap().account = None;
+            Ok(())
+        }
+        fn set_last_seq(&self, seq: i64) -> Result<(), CoreError> {
+            if let Some(a) = self.0.lock().unwrap().account.as_mut() {
+                a.last_seq = seq;
+            }
+            Ok(())
+        }
+        fn reset_sync_state(&self) -> Result<(), CoreError> {
+            let mut s = self.0.lock().unwrap();
+            s.states.clear();
+            s.unreadable.clear();
+            for r in s.records.values_mut() {
+                r.synced_revision = 0;
+            }
+            Ok(())
+        }
+        fn dirty_records(&self, limit: u32) -> Result<Vec<DirtyRecord>, CoreError> {
+            let s = self.0.lock().unwrap();
+            let mut dirty: Vec<_> = s
+                .records
+                .iter()
+                .filter(|(_, r)| r.revision > r.synced_revision)
+                .map(|((t, id), _)| DirtyRecord {
+                    record_type: t.clone(),
+                    id: id.clone(),
+                })
+                .collect();
+            let order = |t: &str| {
+                ["folder", "smartFolder", "attachment", "note"]
+                    .iter()
+                    .position(|x| *x == t)
+            };
+            dirty.sort_by_key(|d| order(&d.record_type));
+            dirty.truncate(limit as usize);
+            Ok(dirty)
+        }
+        fn dirty_count(&self) -> Result<u32, CoreError> {
+            Ok(self.dirty_records(u32::MAX)?.len() as u32)
+        }
+        fn record(
+            &self,
+            record_type: String,
+            id: String,
+        ) -> Result<Option<LocalSyncRecord>, CoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .records
+                .get(&(record_type, id))
+                .cloned())
+        }
+        fn write_record(
+            &self,
+            record: SyncRecord,
+            expected: Option<i64>,
+            clean: bool,
+        ) -> Result<bool, CoreError> {
+            let mut s = self.0.lock().unwrap();
+            let key = key_of(&record);
+            let current = s.records.get(&key);
+            if current.map(|r| r.revision) != expected {
+                return Ok(false);
+            }
+            let revision = expected.map_or(1, |r| r + 1);
+            let synced = if clean {
+                revision
+            } else {
+                current.map_or(0, |r| r.synced_revision)
+            };
+            if let SyncRecord::Attachment { attachment } = &record
+                && attachment.deleted_at.is_some()
+            {
+                s.bytes.remove(&attachment.id);
+            }
+            s.records.insert(
+                key,
+                LocalSyncRecord {
+                    record,
+                    revision,
+                    synced_revision: synced,
+                },
+            );
+            Ok(true)
+        }
+        fn mark_synced(
+            &self,
+            record_type: String,
+            id: String,
+            revision: i64,
+        ) -> Result<(), CoreError> {
+            if let Some(r) = self.0.lock().unwrap().records.get_mut(&(record_type, id)) {
+                r.synced_revision = r.synced_revision.max(revision);
+            }
+            Ok(())
+        }
+        fn record_state(
+            &self,
+            record_type: String,
+            id: String,
+        ) -> Result<Option<RecordState>, CoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .states
+                .get(&(record_type, id))
+                .cloned())
+        }
+        fn set_record_state(
+            &self,
+            record_type: String,
+            id: String,
+            state: RecordState,
+        ) -> Result<(), CoreError> {
+            self.0
+                .lock()
+                .unwrap()
+                .states
+                .insert((record_type, id), state);
+            Ok(())
+        }
+        fn attachment_bytes(&self, id: String) -> Result<Option<Vec<u8>>, CoreError> {
+            Ok(self.0.lock().unwrap().bytes.get(&id).cloned())
+        }
+        fn has_attachment_bytes(&self, id: String) -> Result<bool, CoreError> {
+            Ok(self.0.lock().unwrap().bytes.contains_key(&id))
+        }
+        fn put_attachment_bytes(&self, id: String, bytes: Vec<u8>) -> Result<(), CoreError> {
+            self.0.lock().unwrap().bytes.insert(id, bytes);
+            Ok(())
+        }
+        fn living_attachments(&self) -> Result<Vec<String>, CoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .records
+                .values()
+                .filter_map(|r| match &r.record {
+                    SyncRecord::Attachment { attachment } if attachment.deleted_at.is_none() => {
+                        Some(attachment.id.clone())
+                    }
+                    _ => None,
+                })
+                .collect())
+        }
+        fn keep_unreadable(
+            &self,
+            record_type: String,
+            id: String,
+            envelope_json: String,
+        ) -> Result<(), CoreError> {
+            self.0
+                .lock()
+                .unwrap()
+                .unreadable
+                .insert((record_type, id), envelope_json);
+            Ok(())
+        }
+        fn unreadable(&self) -> Result<Vec<String>, CoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .unreadable
+                .values()
+                .cloned()
+                .collect())
+        }
+        fn remove_unreadable(&self, record_type: String, id: String) -> Result<(), CoreError> {
+            self.0.lock().unwrap().unreadable.remove(&(record_type, id));
+            Ok(())
+        }
+    }
+
+    fn note(id: &str, text: &str) -> SyncRecord {
+        let document: r::Note = serde_json::from_value(serde_json::json!({
+            "id": id, "createdAt": 1, "updatedAt": 1,
+            "document": core::NoteDocument::from_plain_text(text),
+        }))
+        .unwrap();
+        SyncRecord::Note {
+            note: document.into(),
+        }
+    }
+
+    fn texts(store: &MemoryStore, id: &str) -> Vec<String> {
+        let record = store
+            .record("note".into(), id.into())
+            .unwrap()
+            .unwrap()
+            .record;
+        let SyncRecord::Note { note } = record else {
+            panic!()
+        };
+        let doc: core::NoteDocument = note.document.try_into().unwrap();
+        doc.blocks
+            .iter()
+            .filter_map(|b| b.as_text().map(|t| t.content.text.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn foreign_stores_sync_through_the_engine() {
+        let dir = std::env::temp_dir().join(format!("opennotes-ffi-sync-{}", core::new_id()));
+        let server =
+            opennotes_server::testing::TestServer::start(opennotes_server::testing::config(&dir));
+        let a = Arc::new(MemoryStore::default());
+        let b = Arc::new(MemoryStore::default());
+        // Cheap Argon2id for the test: register through the engine with test parameters.
+        client::account::register_with_params(
+            &mut Adapter(a.clone()),
+            &server.url,
+            "ann",
+            "pw-1",
+            None,
+            "a",
+            &opennotes_server::testing::FAST_KDF,
+        )
+        .unwrap();
+        a.edit(note("n1", "Shopping\nmilk\neggs"));
+        a.edit(SyncRecord::Attachment {
+            attachment: Attachment {
+                id: "a1".into(),
+                note_id: "n1".into(),
+                mime_type: "image/png".into(),
+                file_name: "x.png".into(),
+                byte_size: 3,
+                sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
+                width: None,
+                height: None,
+                created_at: 1,
+                deleted_at: None,
+                encrypted: false,
+            },
+        });
+        a.0.lock().unwrap().bytes.insert("a1".into(), vec![1, 2, 3]);
+        let report = sync_once(a.clone()).unwrap();
+        assert_eq!((report.pushed, report.blobs_uploaded), (2, 1));
+
+        let info = sync_login(
+            b.clone(),
+            server.url.clone(),
+            "ann".into(),
+            "pw-1".into(),
+            "b".into(),
+        )
+        .unwrap();
+        assert_eq!(info.username, "ann");
+        let report = sync_once(b.clone()).unwrap();
+        assert_eq!(report.blobs_downloaded, 1, "{report:?}");
+        assert_eq!(texts(&b, "n1"), ["Shopping", "milk", "eggs"]);
+        assert_eq!(b.dirty_count().unwrap(), 0);
+
+        // Concurrent edits of different blocks merge.
+        let edit = |store: &MemoryStore, index: usize, text: &str| {
+            let SyncRecord::Note { mut note } = store
+                .record("note".into(), "n1".into())
+                .unwrap()
+                .unwrap()
+                .record
+            else {
+                panic!()
+            };
+            let mut doc: core::NoteDocument = note.document.try_into().unwrap();
+            if let core::Block::Text(t) = &mut doc.blocks[index] {
+                t.content = core::RichText::plain(text);
+            }
+            note.document = doc.into();
+            store.edit(SyncRecord::Note { note });
+        };
+        edit(&a, 1, "oat milk");
+        edit(&b, 2, "6 eggs");
+        sync_once(a.clone()).unwrap();
+        sync_once(b.clone()).unwrap();
+        sync_once(a.clone()).unwrap();
+        assert_eq!(texts(&a, "n1"), ["Shopping", "oat milk", "6 eggs"]);
+        assert_eq!(texts(&b, "n1"), texts(&a, "n1"));
+
+        let devices = sync_devices(a.clone()).unwrap();
+        assert_eq!(devices.len(), 2);
+        let other = devices.iter().find(|d| !d.current).unwrap();
+        sync_remove_device(a.clone(), other.id.clone()).unwrap();
+        assert!(matches!(sync_once(b.clone()), Err(SyncError::Unauthorized)));
+        sync_logout(a.clone()).unwrap();
+        assert!(a.account().unwrap().is_none());
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

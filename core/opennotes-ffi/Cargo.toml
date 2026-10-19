@@ -22,7 +22,12 @@ cli = ["uniffi/cli"]
 [dependencies]
 opennotes-core = { workspace = true, features = ["fs"] }
 opennotes-math.workspace = true
+opennotes-sync.workspace = true
+opennotes-sync-client.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 uniffi = "0.32"
 zeroize = "1"
+
+[dev-dependencies]
+opennotes-server = { path = "../../server/opennotes-server" }

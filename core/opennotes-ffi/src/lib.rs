@@ -9,6 +9,7 @@ mod crypto;
 mod document;
 mod math;
 mod records;
+mod sync;
 
 uniffi::setup_scaffolding!();
 
