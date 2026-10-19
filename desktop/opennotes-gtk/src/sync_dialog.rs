@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use opennotes_app::sync::{AccountInfo, SyncStatus};
+use opennotes_app::sync::{AccountInfo, DeviceInfo, SyncStatus};
 
 use crate::window::Window;
 
@@ -15,6 +15,10 @@ pub struct SyncDialog {
     spinner: adw::Spinner,
     inputs: Vec<gtk::Widget>,
     status_row: Option<adw::ActionRow>,
+    /// The account's devices (only when sync is set up).
+    devices: Option<adw::PreferencesGroup>,
+    device_rows: std::cell::RefCell<Vec<adw::ActionRow>>,
+    window: std::rc::Weak<Window>,
 }
 
 /// Human readable status, shared with the sidebar button's tooltip.
@@ -64,6 +68,7 @@ impl SyncDialog {
         buttons.append(&spinner);
         let mut inputs: Vec<gtk::Widget> = Vec::new();
         let mut status_row = None;
+        let mut devices = None;
         let dialog = adw::Dialog::builder()
             .title("Sync")
             .content_width(460)
@@ -92,6 +97,12 @@ impl SyncDialog {
                 status_row = Some(row);
                 content.append(&group);
                 content.append(&error);
+                devices = Some(
+                    adw::PreferencesGroup::builder()
+                        .title("Devices")
+                        .description("Removing a device logs it out; its notes stay on it.")
+                        .build(),
+                );
 
                 let sync_now = gtk::Button::with_mnemonic("_Sync Now");
                 let w = Rc::downgrade(window);
@@ -230,6 +241,9 @@ impl SyncDialog {
             }
         }
         content.append(&buttons);
+        if let Some(group) = &devices {
+            content.append(group);
+        }
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -241,7 +255,11 @@ impl SyncDialog {
             spinner,
             inputs,
             status_row,
+            devices,
+            device_rows: Default::default(),
+            window: Rc::downgrade(window),
         });
+        this.set_devices(&Ok(Vec::new()));
         *this_weak.borrow_mut() = Some(Rc::downgrade(&this));
         this.dialog.present(Some(&window.window));
         this
@@ -261,6 +279,84 @@ impl SyncDialog {
         for input in &self.inputs {
             input.set_sensitive(!busy);
         }
+    }
+
+    /// Shows the account's devices, each other device with a button to remove it.
+    pub fn set_devices(&self, devices: &Result<Vec<DeviceInfo>, String>) {
+        let Some(group) = &self.devices else { return };
+        for row in self.device_rows.borrow_mut().drain(..) {
+            group.remove(&row);
+        }
+        let rows: Vec<adw::ActionRow> = match devices {
+            Err(e) => vec![
+                adw::ActionRow::builder()
+                    .title("Could not load the devices")
+                    .subtitle(e.as_str())
+                    .build(),
+            ],
+            Ok(list) if list.is_empty() => {
+                vec![adw::ActionRow::builder().title("Loading…").build()]
+            }
+            Ok(list) => {
+                let mut list = list.clone();
+                list.sort_by_key(|d| (!d.current, -d.last_seen_at));
+                list.iter().map(|d| self.device_row(d)).collect()
+            }
+        };
+        for row in rows {
+            group.add(&row);
+            self.device_rows.borrow_mut().push(row);
+        }
+    }
+
+    fn device_row(&self, device: &DeviceInfo) -> adw::ActionRow {
+        let subtitle = if device.current {
+            "This device".to_owned()
+        } else {
+            let seen = glib::DateTime::from_unix_local(device.last_seen_at / 1000)
+                .ok()
+                .and_then(|d| d.format("%x %H:%M").ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            format!("Last seen {seen}")
+        };
+        // Desktop clients call themselves "Open Notes on <host>".
+        let icon = if device.name.starts_with("Open Notes on") {
+            "computer-symbolic"
+        } else {
+            "phone-symbolic"
+        };
+        let row = adw::ActionRow::builder()
+            .title(&device.name)
+            .subtitle(subtitle)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        if !device.current {
+            let remove = gtk::Button::builder()
+                .icon_name("list-remove-symbolic")
+                .tooltip_text("Remove Device")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            let (id, name, window) = (device.id.clone(), device.name.clone(), self.window.clone());
+            remove.connect_clicked(move |button| {
+                let confirm = adw::AlertDialog::new(
+                    Some(&format!("Remove “{name}”?")),
+                    Some("The device is logged out and stops syncing. Its notes stay on it; it can join again with the account password."),
+                );
+                confirm.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
+                confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                let (id, window) = (id.clone(), window.clone());
+                confirm.connect_response(Some("remove"), move |_, _| {
+                    if let Some(w) = window.upgrade() {
+                        w.sync_remove_device(&id);
+                    }
+                });
+                confirm.present(Some(button));
+            });
+            row.add_suffix(&remove);
+        }
+        row
     }
 
     pub fn set_status(&self, status: &SyncStatus) {

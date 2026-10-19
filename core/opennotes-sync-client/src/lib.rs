@@ -17,6 +17,7 @@ pub mod http;
 
 pub use engine::{SyncReport, sync_once};
 pub use http::HttpClient;
+pub use opennotes_sync;
 
 #[derive(Debug)]
 pub enum SyncError {

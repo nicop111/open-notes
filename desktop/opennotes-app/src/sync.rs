@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use opennotes_store::Store;
 use opennotes_sync_client::{SyncError, SyncReport, account, events, sync_once};
+
+pub use opennotes_sync_client::opennotes_sync::protocol::DeviceInfo;
 use zeroize::Zeroizing;
 
 use crate::AppPaths;
@@ -48,6 +50,8 @@ pub enum SyncEvent {
     Account(Option<AccountInfo>),
     /// Registering or logging in failed.
     AccountFailed(String),
+    /// The account's devices (answer to [`SyncWorker::list_devices`] and after removing one).
+    Devices(Result<Vec<DeviceInfo>, String>),
 }
 
 enum Command {
@@ -64,6 +68,8 @@ enum Command {
         password: Zeroizing<String>,
     },
     Logout,
+    ListDevices,
+    RemoveDevice(String),
     Stop,
 }
 
@@ -120,6 +126,18 @@ impl SyncWorker {
             username: username.into(),
             password: Zeroizing::new(password.into()),
         });
+    }
+
+    /// Loads the account's devices; answered with [`SyncEvent::Devices`].
+    pub fn list_devices(&self) {
+        let _ = self.commands.send(Command::ListDevices);
+    }
+
+    /// Logs another device out of the account, then answers with [`SyncEvent::Devices`].
+    pub fn remove_device(&self, device_id: &str) {
+        let _ = self
+            .commands
+            .send(Command::RemoveDevice(device_id.to_owned()));
     }
 
     /// Stops syncing on this device (local notes stay).
@@ -237,6 +255,14 @@ impl Worker {
                     (self.on_event)(SyncEvent::Account(None));
                     (self.on_event)(SyncEvent::Status(SyncStatus::Off));
                 }
+                Command::ListDevices => self.send_devices(),
+                Command::RemoveDevice(id) => {
+                    if let Err(e) = account::remove_device(&self.store, &id) {
+                        (self.on_event)(SyncEvent::Devices(Err(e.to_string())));
+                    } else {
+                        self.send_devices();
+                    }
+                }
                 Command::Stop => break,
             }
         }
@@ -262,6 +288,11 @@ impl Worker {
             }
             Err(e) => (self.on_event)(SyncEvent::AccountFailed(e.to_string())),
         }
+    }
+
+    fn send_devices(&self) {
+        let devices = account::devices(&self.store).map_err(|e| e.to_string());
+        (self.on_event)(SyncEvent::Devices(devices));
     }
 
     fn sync(&mut self) {

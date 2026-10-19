@@ -35,7 +35,15 @@ fn main() {
     let mut store = open(dir);
     match command {
         "register" => {
-            account::register(&mut store, &args[2], &args[3], &args[4], args.get(5).map(String::as_str), "sync_cli").unwrap();
+            account::register(
+                &mut store,
+                &args[2],
+                &args[3],
+                &args[4],
+                args.get(5).map(String::as_str),
+                "sync_cli",
+            )
+            .unwrap();
             println!("{:?}", sync_once(&mut store).unwrap());
         }
         "login" => {
@@ -44,7 +52,10 @@ fn main() {
         }
         "add" => {
             let id = store
-                .create_note(None, &NoteDocument::from_plain_text(&args[2].replace("\\n", "\n")))
+                .create_note(
+                    None,
+                    &NoteDocument::from_plain_text(&args[2].replace("\\n", "\n")),
+                )
                 .unwrap();
             println!("{id} {:?}", sync_once(&mut store).unwrap());
         }
@@ -56,7 +67,12 @@ fn main() {
                 .find(|n| n.title == args[2])
                 .expect("no such note");
             let mut doc = store.document(&note.id).unwrap();
-            doc.blocks.extend(NoteDocument::from_plain_text(&format!("x\n{}", args[3])).blocks.into_iter().skip(1));
+            doc.blocks.extend(
+                NoteDocument::from_plain_text(&format!("x\n{}", args[3]))
+                    .blocks
+                    .into_iter()
+                    .skip(1),
+            );
             store.save_document(&note.id, &doc).unwrap();
             println!("{:?}", sync_once(&mut store).unwrap());
         }
@@ -75,12 +91,19 @@ fn main() {
         }
         "devices" => {
             for d in account::devices(&store).unwrap() {
-                println!("{}{} ({})", if d.current { "* " } else { "  " }, d.name, d.id);
+                println!(
+                    "{}{} ({})",
+                    if d.current { "* " } else { "  " },
+                    d.name,
+                    d.id
+                );
             }
         }
         "listen" => {
             let a = store.sync_account().unwrap().unwrap();
-            events::listen(&a.server_url, &a.token, &AtomicBool::new(false), |e| println!("{e:?}"));
+            events::listen(&a.server_url, &a.token, &AtomicBool::new(false), |e| {
+                println!("{e:?}")
+            });
         }
         other => panic!("unknown command {other}"),
     }

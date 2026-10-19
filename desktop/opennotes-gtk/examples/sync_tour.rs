@@ -95,6 +95,13 @@ fn main() -> glib::ExitCode {
 
         let url = server_url.clone();
         let (phone1, phone2) = (phone.clone(), phone.clone());
+        let phone_device = phone
+            .lock()
+            .unwrap()
+            .sync_account()
+            .unwrap()
+            .unwrap()
+            .device_id;
         let (live1, live2, live3) = (live_note.clone(), live_note.clone(), live_note.clone());
         let steps: Vec<Step> = vec![
             ("s01-sync-off", Box::new(|_| {})),
@@ -148,6 +155,10 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),
+            (
+                "s10-phone-removed",
+                Box::new(move |w| w.sync_remove_device(&phone_device)),
+            ),
         ];
         let index = Rc::new(Cell::new(0usize));
         let app = app.clone();
@@ -170,7 +181,7 @@ fn main() -> glib::ExitCode {
                     .collect();
                 println!("laptop notes: {laptop:?}");
                 let mut p = phone.lock().unwrap();
-                sync_once(&mut *p).unwrap();
+                println!("phone after removal: {:?}", sync_once(&mut *p).err());
                 let titles: Vec<String> = p
                     .notes(&NoteFilter::All)
                     .unwrap()

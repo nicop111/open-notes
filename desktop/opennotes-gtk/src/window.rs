@@ -2496,6 +2496,12 @@ impl Window {
         }
     }
 
+    pub fn sync_remove_device(&self, device_id: &str) {
+        if let Some(sync) = self.sync.borrow().as_ref() {
+            sync.remove_device(device_id);
+        }
+    }
+
     pub fn sync_logout(&self) {
         self.close_sync_dialog();
         if let Some(sync) = self.sync.borrow().as_ref() {
@@ -2516,6 +2522,11 @@ impl Window {
             }
         });
         *self.sync_dialog.borrow_mut() = Some(dialog);
+        if self.sync_account.borrow().is_some()
+            && let Some(sync) = self.sync.borrow().as_ref()
+        {
+            sync.list_devices();
+        }
     }
 
     fn on_sync_event(self: &Rc<Self>, event: SyncEvent) {
@@ -2540,6 +2551,11 @@ impl Window {
                 }
                 *self.sync_account.borrow_mut() = account;
                 self.update_sync_button();
+            }
+            SyncEvent::Devices(devices) => {
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.set_devices(&devices);
+                }
             }
             SyncEvent::AccountFailed(message) => match self.sync_dialog.borrow().as_ref() {
                 Some(dialog) => dialog.show_error(&message),

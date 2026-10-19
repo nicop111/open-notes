@@ -41,7 +41,7 @@ closes); links open with a click (hand cursor on hover).
 **Sync** (main menu → Sync…): log in to or create an account on an Open Notes server
 ([server/README.md](../server/README.md)); the password also becomes the encryption password.
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);
-offline changes go out later. Edits to different paragraphs of the same note merge; if two
+offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
 devices change the same paragraph, both versions are kept one below the other. The button next
 to the main menu shows the status.
 
