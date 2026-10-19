@@ -84,6 +84,9 @@ object SearchRoute
 @Serializable
 object SettingsRoute
 
+@Serializable
+object SyncRoute
+
 /** Width from which the note list and the open note are shown side by side (tablets, unfolded foldables). */
 private val TwoPaneMinWidth = 840.dp
 
@@ -174,7 +177,10 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                             SearchScreen(onBack = { nav.popBackStack() }, onOpenNote = { openNote(it) })
                         }
                         composable<SettingsRoute> {
-                            SettingsScreen(onBack = { nav.popBackStack() })
+                            SettingsScreen(onBack = { nav.popBackStack() }, onOpenSync = { nav.navigate(SyncRoute) })
+                        }
+                        composable<SyncRoute> {
+                            com.example.opennotes.ui.sync.SyncScreen(onBack = { nav.popBackStack() })
                         }
                     }
                 }

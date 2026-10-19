@@ -15,10 +15,15 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         NoteTagEntity::class,
         AttachmentEntity::class,
         SmartFolderEntity::class,
+        SyncAccountEntity::class,
+        SyncRecordStateEntity::class,
+        SyncUnreadableEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6),
+    ],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
@@ -26,6 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
     abstract fun attachmentDao(): AttachmentDao
     abstract fun smartFolderDao(): SmartFolderDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
         const val NAME = "open-notes.db"

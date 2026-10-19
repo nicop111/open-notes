@@ -10,6 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.export.MarkdownExporter
 import com.example.opennotes.core.model.NoteCodec
+import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.model.toFfi
+import com.example.opennotes.core.model.toModel
+import com.example.opennotes.ffi.mergeDocuments
 import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.data.db.NoteEntity
 import com.example.opennotes.data.repo.LegacyLockedNoteException
@@ -20,6 +24,8 @@ import android.graphics.BitmapFactory
 import com.example.opennotes.data.repo.GallerySaver
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class NoteEditorViewModel(
@@ -52,12 +58,30 @@ class NoteEditorViewModel(
 
     private var sortChecked = false
 
+    /**
+     * The document as last read from or written to the database. If the stored one differs when
+     * saving, sync changed the note meanwhile and the edits are merged with it by block.
+     */
+    private var loaded: NoteDocument? = null
+
+    /** [EditorState.contentVersion] at the last save: unsaved edits exist while it differs. */
+    private var savedVersion = 0
+
+    /** Saves and reactions to stored changes run one at a time. */
+    private val saveLock = Mutex()
+
     init {
         viewModelScope.launch {
             val entity = repo.getNote(noteId) ?: return@launch
             note = entity
             launch { app.container.settings.settings.collect { sortChecked = it.sortCheckedItems } }
-            launch { repo.observeNote(noteId).collect { if (it != null) note = it } }
+            launch {
+                repo.observeNote(noteId).collect {
+                    if (it == null) return@collect
+                    note = it
+                    onStoredChange(it)
+                }
+            }
             load()
         }
     }
@@ -69,9 +93,25 @@ class NoteEditorViewModel(
             legacyLocked = true
             return
         }
+        show(document)
+    }
+
+    private fun show(document: NoteDocument) {
         val state = EditorState(document, sortCheckedItems = { sortChecked })
+        loaded = document
+        savedVersion = state.contentVersion
         editor = state
         observe(state)
+    }
+
+    /** The note row changed: if it was another device (sync), show or merge its version. */
+    private suspend fun onStoredChange(entity: NoteEntity) = saveLock.withLock {
+        val state = editor ?: return@withLock
+        val shown = loaded ?: return@withLock
+        if (entity.locked != null || entity.deletedAt != null) return@withLock
+        // Our own saves set `loaded` before writing, so they end here.
+        if (entity.content == NoteCodec.encode(shown)) return@withLock
+        if (state.contentVersion != savedVersion) saveLocked() else show(NoteCodec.decode(entity.content))
     }
 
     @OptIn(FlowPreview::class)
@@ -85,10 +125,28 @@ class NoteEditorViewModel(
         }
     }
 
-    suspend fun save() {
+    suspend fun save() = saveLock.withLock { saveLocked() }
+
+    private suspend fun saveLocked() {
         val state = editor ?: return
+        val version = state.contentVersion
+        val edited = state.toDocument()
         try {
-            repo.saveDocument(noteId, state.toDocument())
+            val stored = repo.getDocument(noteId)
+            val base = loaded
+            if (stored != null && base != null && NoteCodec.encode(stored) != NoteCodec.encode(base)) {
+                // Sync changed the note while it was edited: keep both, merged by block.
+                val merged = mergeDocuments(base.toFfi(), edited.toFfi(), stored.toFfi()).toModel()
+                loaded = merged
+                repo.saveDocument(noteId, merged)
+                if (editor === state) show(merged)
+                return
+            }
+            if (editor === state) {
+                loaded = edited
+                savedVersion = version
+            }
+            repo.saveDocument(noteId, edited)
         } catch (_: LegacyLockedNoteException) {
         }
     }

@@ -1,0 +1,131 @@
+package com.example.opennotes.data.db
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+private const val DIRTY_COUNT =
+    "SELECT (SELECT COUNT(*) FROM folders WHERE revision > syncedRevision) + " +
+        "(SELECT COUNT(*) FROM smart_folders WHERE revision > syncedRevision) + " +
+        "(SELECT COUNT(*) FROM attachments WHERE revision > syncedRevision) + " +
+        "(SELECT COUNT(*) FROM notes WHERE revision > syncedRevision)"
+
+/**
+ * Blocking queries for the sync engine, which calls [com.example.opennotes.data.sync.RoomSyncStore]
+ * from a background thread (never the main thread).
+ */
+@Dao
+interface SyncDao {
+    @Query("SELECT * FROM sync_account WHERE id = 1")
+    fun account(): SyncAccountEntity?
+
+    @Query("SELECT * FROM sync_account WHERE id = 1")
+    fun observeAccount(): Flow<SyncAccountEntity?>
+
+    @Upsert
+    fun saveAccount(account: SyncAccountEntity)
+
+    @Query("DELETE FROM sync_account")
+    fun deleteAccount()
+
+    @Query("UPDATE sync_account SET lastSeq = :seq")
+    fun setLastSeq(seq: Long)
+
+    @Query("DELETE FROM sync_records")
+    fun clearRecordStates()
+
+    @Query("DELETE FROM sync_unreadable")
+    fun clearUnreadable()
+
+    @Query("UPDATE folders SET syncedRevision = 0")
+    fun unsyncFolders()
+
+    @Query("UPDATE smart_folders SET syncedRevision = 0")
+    fun unsyncSmartFolders()
+
+    @Query("UPDATE attachments SET syncedRevision = 0")
+    fun unsyncAttachments()
+
+    @Query("UPDATE notes SET syncedRevision = 0")
+    fun unsyncNotes()
+
+    @Query("SELECT id FROM folders WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
+    fun dirtyFolders(limit: Int): List<String>
+
+    @Query("SELECT id FROM smart_folders WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
+    fun dirtySmartFolders(limit: Int): List<String>
+
+    @Query("SELECT id FROM attachments WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
+    fun dirtyAttachments(limit: Int): List<String>
+
+    @Query("SELECT id FROM notes WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
+    fun dirtyNotes(limit: Int): List<String>
+
+    @Query(DIRTY_COUNT)
+    fun dirtyCount(): Int
+
+    /** Emits whenever one of the record tables changes. */
+    @Query(DIRTY_COUNT)
+    fun observeDirtyCount(): Flow<Int>
+
+    @Query("UPDATE folders SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markFolderSynced(id: String, revision: Long)
+
+    @Query("UPDATE smart_folders SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markSmartFolderSynced(id: String, revision: Long)
+
+    @Query("UPDATE attachments SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markAttachmentSynced(id: String, revision: Long)
+
+    @Query("UPDATE notes SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markNoteSynced(id: String, revision: Long)
+
+    @Query("SELECT * FROM folders WHERE id = :id")
+    fun folder(id: String): FolderEntity?
+
+    @Query("SELECT * FROM smart_folders WHERE id = :id")
+    fun smartFolder(id: String): SmartFolderEntity?
+
+    @Query("SELECT * FROM attachments WHERE id = :id")
+    fun attachment(id: String): AttachmentEntity?
+
+    @Query("SELECT * FROM notes WHERE id = :id")
+    fun note(id: String): NoteEntity?
+
+    @Upsert
+    fun upsertFolder(folder: FolderEntity)
+
+    @Upsert
+    fun upsertSmartFolder(folder: SmartFolderEntity)
+
+    @Upsert
+    fun upsertAttachment(attachment: AttachmentEntity)
+
+    @Upsert
+    fun upsertNote(note: NoteEntity)
+
+    @Query("DELETE FROM note_tags WHERE noteId = :noteId")
+    fun clearTags(noteId: String)
+
+    @Upsert
+    fun insertTags(tags: List<NoteTagEntity>)
+
+    @Query("SELECT id FROM attachments WHERE deletedAt IS NULL")
+    fun livingAttachments(): List<String>
+
+    @Query("SELECT * FROM sync_records WHERE type = :type AND id = :id")
+    fun recordState(type: String, id: String): SyncRecordStateEntity?
+
+    @Upsert
+    fun setRecordState(state: SyncRecordStateEntity)
+
+    @Upsert
+    fun keepUnreadable(entry: SyncUnreadableEntity)
+
+    @Query("SELECT envelope FROM sync_unreadable")
+    fun unreadable(): List<String>
+
+    @Query("DELETE FROM sync_unreadable WHERE type = :type AND id = :id")
+    fun removeUnreadable(type: String, id: String)
+}

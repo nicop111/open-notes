@@ -132,3 +132,38 @@ data class FolderWithCount(
 )
 
 data class TagWithCount(val tag: String, val noteCount: Int)
+
+// region Sync (spec/SYNC.md, decision 0009) – the same tables as opennotes-store's sync.rs.
+
+/** The server account this device syncs with (one row). Inside the encrypted database. */
+@Entity(tableName = "sync_account")
+data class SyncAccountEntity(
+    @PrimaryKey val id: Int = 1,
+    val serverUrl: String,
+    val username: String,
+    val accountId: String,
+    val deviceId: String,
+    val token: String,
+    val accountKey: ByteArray,
+    val lastSeq: Long,
+)
+
+/** What the device knows about a record on the server; `base` is opaque (kept for merges). */
+@Entity(tableName = "sync_records", primaryKeys = ["type", "id"])
+data class SyncRecordStateEntity(
+    val type: String,
+    val id: String,
+    val serverRevision: Long,
+    val base: String?,
+    val blobUploaded: Boolean,
+)
+
+/** Envelopes this version cannot read yet (unknown record type or encoding). */
+@Entity(tableName = "sync_unreadable", primaryKeys = ["type", "id"])
+data class SyncUnreadableEntity(
+    val type: String,
+    val id: String,
+    val envelope: String,
+)
+
+// endregion

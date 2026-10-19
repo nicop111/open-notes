@@ -33,6 +33,11 @@ class AttachmentStore(
     /** Whether the attachment's file exists. */
     fun exists(id: String): Boolean = file(id).exists()
 
+    /** Removes the attachment's file (its record stays, e.g. as a tombstone). */
+    fun deleteBytes(id: String) {
+        file(id).delete()
+    }
+
     /** Plain content of an attachment, or null if its file is missing. */
     suspend fun readBytes(id: String): ByteArray? = withContext(Dispatchers.IO) {
         val f = file(id)

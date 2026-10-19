@@ -23,11 +23,11 @@ pub enum SyncError {
     Unauthorized,
     #[error("wrong username or password")]
     WrongCredentials,
-    #[error("{message}")]
+    #[error("{details}")]
     Server {
         status: u16,
         code: String,
-        message: String,
+        details: String,
     },
     #[error("sync is not set up on this device")]
     NotConfigured,
@@ -47,7 +47,7 @@ impl From<client::SyncError> for SyncError {
                 message,
             } => SyncError::Server {
                 status,
-                message: if message.is_empty() {
+                details: if message.is_empty() {
                     code.clone()
                 } else {
                     message

@@ -56,12 +56,13 @@ import com.example.opennotes.ui.common.PasswordDialog
 import com.example.opennotes.ui.common.SetPasswordDialog
 import com.example.opennotes.ui.folders.GroupedCard
 import com.example.opennotes.ui.folders.SectionHeader
+import com.example.opennotes.ui.sync.describe
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.settings
     val settings by repo.settings.collectAsStateWithLifecycle(Settings())
@@ -167,6 +168,18 @@ fun SettingsScreen(onBack: () -> Unit) {
                 ) {
                     scope.launch { repo.setSaveCapturesToGallery(it) }
                 }
+            }
+
+            SectionHeader("Sync")
+            GroupedCard {
+                val syncAccount by app.container.sync.account.collectAsStateWithLifecycle()
+                val syncStatus by app.container.sync.status.collectAsStateWithLifecycle()
+                ActionRow(
+                    "Sync",
+                    syncAccount?.let { "${it.username} on ${it.serverUrl.removePrefix("https://")} · ${syncStatus.describe()}" }
+                        ?: "Keep your notes in sync with your other devices – end-to-end encrypted",
+                    onOpenSync,
+                )
             }
 
             SectionHeader("Encryption")
