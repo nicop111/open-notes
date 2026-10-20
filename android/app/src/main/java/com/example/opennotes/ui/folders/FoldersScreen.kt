@@ -110,6 +110,7 @@ fun FoldersScreen(
             LargeTopAppBar(
                 title = { Text("Folders") },
                 actions = {
+                    com.example.opennotes.ui.sync.SyncIndicator()
                     IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
                     Box {
                         IconButton(onClick = { newMenu = true }) {

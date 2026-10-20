@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -39,7 +40,7 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.DropdownMenu
@@ -55,6 +56,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,8 +85,8 @@ fun EditorToolbar(
     onDraw: () -> Unit,
     onLink: () -> Unit,
     onOpenLink: (String) -> Unit,
-    keyboardVisible: Boolean,
-    onHideKeyboard: () -> Unit,
+    findOpen: Boolean,
+    onToggleFind: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
@@ -119,11 +122,10 @@ fun EditorToolbar(
                 IconToggleButton(checked = showFormatting, onCheckedChange = { onToggleFormatting() }) {
                     Icon(Icons.Outlined.TextFields, "Formatting")
                 }
-                IconButton(onClick = { state.insertTable() }) { Icon(Icons.Outlined.TableChart, "Insert table") }
                 AttachMenu(onPickImage, onTakePhoto, onPickFile, onScan, onDivider = state::insertDivider)
                 IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }
-                if (keyboardVisible) {
-                    IconButton(onClick = onHideKeyboard) { Icon(Icons.Outlined.KeyboardHide, "Hide keyboard") }
+                IconToggleButton(checked = findOpen, onCheckedChange = { onToggleFind() }) {
+                    Icon(Icons.Outlined.Search, if (findOpen) "Close find in note" else "Find in note")
                 }
             }
         }
@@ -177,7 +179,9 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
     val enabled = state.canFormatText
     val paragraphs = state.canFormatParagraphs
     val style = state.targetStyle
-    Column(Modifier.padding(vertical = 8.dp)) {
+    // Compact: no 48 dp minimum touch height for the chips and buttons of this panel.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
+    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         // Paragraph styles
         Row(
             Modifier
@@ -201,7 +205,6 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
         // Inline marks
         Row(
             Modifier
@@ -220,14 +223,17 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
                 checked = field?.hasActiveMark(Mark.Link) == true,
                 onCheckedChange = { onLink() },
                 enabled = enabled && !state.selectionMode,
+                modifier = Compact,
             ) { Icon(Icons.Filled.Link, "Link") }
-            IconButton(onClick = state::requestNoteLink, enabled = enabled && !state.selectionMode) {
+            IconButton(onClick = state::requestNoteLink, enabled = enabled && !state.selectionMode, modifier = Compact) {
                 Icon(Icons.Outlined.Description, "Link to note")
             }
-            IconButton(onClick = state::requestFormula, enabled = enabled && !state.selectionMode) {
+            IconButton(onClick = state::requestFormula, enabled = enabled && !state.selectionMode, modifier = Compact) {
                 Icon(Icons.Filled.Functions, "Formula")
             }
-            IconButton(onClick = state::clearFormatting, enabled = enabled) { Icon(Icons.Filled.FormatClear, "Clear formatting") }
+            IconButton(onClick = state::clearFormatting, enabled = enabled, modifier = Compact) {
+                Icon(Icons.Filled.FormatClear, "Clear formatting")
+            }
         }
         // Lists and indentation
         Row(
@@ -244,15 +250,24 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
             StyleButton(state, style, paragraphs, BlockStyle.Quote, Icons.Filled.FormatQuote, "Block quote")
             VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = { state.indent(-1) }, enabled = state.canOutdent) {
+            IconButton(onClick = { state.indent(-1) }, enabled = state.canOutdent, modifier = Compact) {
                 Icon(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Decrease indent")
             }
-            IconButton(onClick = { state.indent(1) }, enabled = paragraphs) {
+            IconButton(onClick = { state.indent(1) }, enabled = paragraphs, modifier = Compact) {
                 Icon(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Increase indent")
+            }
+            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = { state.insertTable() }, modifier = Compact) {
+                Icon(Icons.Outlined.TableChart, "Insert table")
             }
         }
     }
+    }
 }
+
+/** Buttons of the formatting panel: a bit smaller than the default 48 dp to save space. */
+private val Compact = Modifier.size(40.dp)
 
 @Composable
 private fun MarkButton(state: EditorState, mark: Mark, icon: ImageVector, label: String, enabled: Boolean) {
@@ -260,6 +275,7 @@ private fun MarkButton(state: EditorState, mark: Mark, icon: ImageVector, label:
         checked = state.isMarkActive(mark),
         onCheckedChange = { state.toggleMark(mark) },
         enabled = enabled,
+        modifier = Compact,
     ) { Icon(icon, label) }
 }
 
@@ -276,5 +292,6 @@ private fun StyleButton(
         checked = current == style,
         onCheckedChange = { state.setStyle(style) },
         enabled = enabled,
+        modifier = Compact,
     ) { Icon(icon, label) }
 }

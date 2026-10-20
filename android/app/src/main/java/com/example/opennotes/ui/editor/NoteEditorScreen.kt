@@ -20,6 +20,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Surface
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -125,6 +128,8 @@ fun NoteEditorScreen(
     var viewingImage by remember { mutableStateOf<Pair<String, Any?>?>(null) }
     var findOpen by remember { mutableStateOf(false) }
     val isLocked = note?.locked != null
+    // The top bar slides out while scrolling down and back in when scrolling up.
+    val topBarScroll = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val close = {
         vm.onClose()
@@ -175,6 +180,7 @@ fun NoteEditorScreen(
     }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(topBarScroll.nestedScrollConnection),
         topBar = {
             if (state != null && state.selectionMode) {
                 SelectionBar(
@@ -187,20 +193,18 @@ fun NoteEditorScreen(
                 )
                 return@Scaffold
             }
-            if (findOpen && state != null) {
-                FindBar(state, onClose = {
-                    findOpen = false
-                    state.findQuery = ""
-                })
-                return@Scaffold
-            }
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                scrollBehavior = topBarScroll,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                ),
                 title = {},
                 navigationIcon = {
                     IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
+                    com.example.opennotes.ui.sync.SyncIndicator()
                     if (state != null) {
                         IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {
                             Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
@@ -234,11 +238,6 @@ fun NoteEditorScreen(
                                     state.startSelection()
                                     showFormatting = true
                                 },
-                            )
-                            if (state != null) DropdownMenuItem(
-                                text = { Text("Find in note") },
-                                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                                onClick = { menuOpen = false; findOpen = true },
                             )
                             if (!isLocked) DropdownMenuItem(
                                 text = { Text("Duplicate") },
@@ -275,9 +274,19 @@ fun NoteEditorScreen(
             )
         },
         bottomBar = {
-            if (state != null) {
+            if (state != null) Column(
+                Modifier
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                if (findOpen) FindBar(state)
                 EditorToolbar(
                     state = state,
+                    findOpen = findOpen,
+                    onToggleFind = {
+                        findOpen = !findOpen
+                        if (!findOpen) state.findQuery = ""
+                    },
                     showFormatting = showFormatting,
                     onToggleFormatting = { showFormatting = !showFormatting },
                     onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -302,14 +311,6 @@ fun NoteEditorScreen(
                                 .onFailure { Toast.makeText(context, "Can’t open link", Toast.LENGTH_SHORT).show() }
                         }
                     },
-                    keyboardVisible = WindowInsets.isImeVisible,
-                    onHideKeyboard = {
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                    },
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .imePadding(),
                 )
             }
         },
@@ -483,15 +484,19 @@ fun NoteEditorScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Find in note: a field above the bottom bar; the search button in the bar closes it. */
 @Composable
-private fun FindBar(state: EditorState, onClose: () -> Unit) {
+private fun FindBar(state: EditorState) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val matches = state.findMatches
-    TopAppBar(
-        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close find") } },
-        title = {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             BasicTextField(
                 value = state.findQuery,
                 onValueChange = {
@@ -499,27 +504,26 @@ private fun FindBar(state: EditorState, onClose: () -> Unit) {
                     state.findIndex = 0
                 },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { state.findStep(0) }),
+                keyboardActions = KeyboardActions(onSearch = { state.findStep(1) }),
                 decorationBox = { inner ->
                     if (state.findQuery.isEmpty()) {
-                        Text("Find in note", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Find in note", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     inner()
                 },
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .focusRequester(focus),
             )
-        },
-        actions = {
             if (state.findQuery.isNotEmpty()) {
                 Text(
                     if (matches.isEmpty()) "0/0" else "${state.findIndex.mod(matches.size) + 1}/${matches.size}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
             IconButton(onClick = { state.findStep(-1) }, enabled = matches.isNotEmpty()) {
@@ -528,8 +532,8 @@ private fun FindBar(state: EditorState, onClose: () -> Unit) {
             IconButton(onClick = { state.findStep(1) }, enabled = matches.isNotEmpty()) {
                 Icon(Icons.Filled.KeyboardArrowDown, "Next match")
             }
-        },
-    )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

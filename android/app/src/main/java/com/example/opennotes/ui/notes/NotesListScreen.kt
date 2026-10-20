@@ -3,6 +3,12 @@ package com.example.opennotes.ui.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -112,6 +119,17 @@ fun NotesListScreen(
     var movingNote by remember { mutableStateOf<NoteSummary?>(null) }
     var trashedNote by remember { mutableStateOf<NoteSummary?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
+    /** Ids of the notes marked in selection mode (started by a long press). */
+    var selected by remember(filter) { mutableStateOf(emptySet<String>()) }
+    var movingSelection by remember { mutableStateOf(false) }
+    var confirmDeleteSelection by remember { mutableStateOf(false) }
+    val selecting = selected.isNotEmpty()
+    BackHandler(enabled = selecting) { selected = emptySet() }
+    // Notes that disappear from the list (deleted, moved elsewhere) leave the selection.
+    LaunchedEffect(state.sections) {
+        val visible = state.sections.flatMap { s -> s.notes.map { it.id } }.toSet()
+        if (!visible.containsAll(selected)) selected = selected intersect visible
+    }
 
     fun trashWithUndo(note: NoteSummary) {
         vm.trash(note.id)
@@ -142,12 +160,45 @@ fun NotesListScreen(
         trash = ::trashWithUndo,
         move = { movingNote = it },
         duplicate = { vm.duplicate(it.id) },
+        selected = selected,
+        toggleSelected = { note -> selected = if (note.id in selected) selected - note.id else selected + note.id },
     )
+    val selectedNotes = state.sections.flatMap { it.notes }.filter { it.id in selected }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
+            if (selecting) {
+                SelectionTopBar(
+                    count = selected.size,
+                    isTrash = isTrash,
+                    allPinned = selectedNotes.isNotEmpty() && selectedNotes.all { it.pinned },
+                    onClose = { selected = emptySet() },
+                    onSelectAll = { selected = state.sections.flatMap { s -> s.notes.map { it.id } }.toSet() },
+                    onPin = { pin -> vm.setPinned(selected, pin); selected = emptySet() },
+                    onMove = { movingSelection = true },
+                    onDelete = {
+                        if (isTrash) {
+                            confirmDeleteSelection = true
+                        } else {
+                            val ids = selected
+                            vm.trashAll(ids)
+                            selected = emptySet()
+                            scope.launch {
+                                val result = snackbar.showSnackbar(
+                                    if (ids.size == 1) "Note deleted" else "${ids.size} notes deleted",
+                                    "Undo",
+                                    duration = SnackbarDuration.Short,
+                                )
+                                if (result == SnackbarResult.ActionPerformed) vm.restoreAll(ids)
+                            }
+                        }
+                    },
+                    onRestore = { vm.restoreAll(selected); selected = emptySet() },
+                )
+                return@Scaffold
+            }
             LargeTopAppBar(
                 title = {
                     Column {
@@ -183,7 +234,7 @@ fun NotesListScreen(
             )
         },
         floatingActionButton = {
-            if (!isTrash) FloatingActionButton(onClick = { onNewNote(vm.newNoteFolderId) }) {
+            if (!isTrash && !selecting) FloatingActionButton(onClick = { onNewNote(vm.newNoteFolderId) }) {
                 Icon(Icons.Outlined.EditNote, "New note")
             }
         },
@@ -197,6 +248,30 @@ fun NotesListScreen(
         }
     }
 
+    if (movingSelection) {
+        FolderPickerSheet(
+            currentFolderId = selectedNotes.map { it.folderId }.distinct().singleOrNull(),
+            onPick = { folderId ->
+                vm.moveAll(selected, folderId)
+                selected = emptySet()
+                movingSelection = false
+            },
+            onDismiss = { movingSelection = false },
+        )
+    }
+    if (confirmDeleteSelection) {
+        ConfirmDialog(
+            title = if (selected.size == 1) "Delete note?" else "Delete ${selected.size} notes?",
+            message = "They will be permanently deleted. This can’t be undone.",
+            confirmLabel = "Delete",
+            onDismiss = { confirmDeleteSelection = false },
+            onConfirm = {
+                vm.deleteForeverAll(selected)
+                selected = emptySet()
+                confirmDeleteSelection = false
+            },
+        )
+    }
     movingNote?.let { note ->
         FolderPickerSheet(
             currentFolderId = note.folderId,
@@ -232,7 +307,46 @@ class NoteActions(
     val duplicate: (NoteSummary) -> Unit,
     /** Name of the subfolder a note is in, when it is not directly in the shown folder. */
     val folderLabel: (NoteSummary) -> String? = { null },
-)
+    /** Selection mode: marked notes; while any is marked, taps toggle instead of opening. */
+    val selected: Set<String> = emptySet(),
+    val toggleSelected: (NoteSummary) -> Unit = {},
+) {
+    val selecting: Boolean get() = selected.isNotEmpty()
+
+    fun tap(note: NoteSummary) = if (selecting) toggleSelected(note) else open(note)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionTopBar(
+    count: Int,
+    isTrash: Boolean,
+    allPinned: Boolean,
+    onClose: () -> Unit,
+    onSelectAll: () -> Unit,
+    onPin: (Boolean) -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    TopAppBar(
+        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Done") } },
+        title = { Text(if (count == 1) "1 selected" else "$count selected") },
+        actions = {
+            IconButton(onClick = onSelectAll) { Icon(Icons.Outlined.SelectAll, "Select all") }
+            if (isTrash) {
+                IconButton(onClick = onRestore) { Icon(Icons.Outlined.Restore, "Restore") }
+                IconButton(onClick = onDelete) { Icon(Icons.Outlined.DeleteForever, "Delete permanently") }
+            } else {
+                IconButton(onClick = { onPin(!allPinned) }) {
+                    Icon(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin")
+                }
+                IconButton(onClick = onMove) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") }
+                IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Delete") }
+            }
+        },
+    )
+}
 
 @Composable
 private fun SortMenu(
@@ -278,8 +392,8 @@ private fun NotesList(sections: List<NoteSection>, actions: NoteActions, content
                 val index = section.notes.indexOf(note)
                 val shape = groupedShape(index, section.notes.size)
                 Box(Modifier.padding(horizontal = 16.dp).animateItem()) {
-                    if (isTrash) {
-                        NoteRow(note, shape, index > 0, actions, showMenu = false)
+                    if (isTrash || actions.selecting) {
+                        NoteRow(note, shape, index > 0, actions)
                     } else {
                         SwipeableNoteRow(note, shape, index > 0, actions)
                     }
@@ -335,26 +449,33 @@ private fun SwipeableNoteRow(note: NoteSummary, shape: RoundedCornerShape, divid
             }
         },
     ) {
-        NoteRow(note, shape, divider, actions, showMenu = true)
+        NoteRow(note, shape, divider, actions)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions, showMenu: Boolean) {
-    var menu by remember { mutableStateOf(false) }
-    val app = LocalContext.current.applicationContext as OpenNotesApp
+private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions) {
     Box(Modifier.padding(top = if (divider) 2.dp else 0.dp)) {
         Surface(
             shape = shape,
-            color = if (note.id == actions.selectedId) MaterialTheme.colorScheme.secondaryContainer
+            color = if (note.id in actions.selected) MaterialTheme.colorScheme.primaryContainer
+            else if (note.id == actions.selectedId) MaterialTheme.colorScheme.secondaryContainer
             else MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .combinedClickable(onClick = { actions.open(note) }, onLongClick = { if (showMenu) menu = true }),
+                .combinedClickable(onClick = { actions.tap(note) }, onLongClick = { actions.toggleSelected(note) }),
         ) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (actions.selecting) {
+                    Icon(
+                        if (note.id in actions.selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                        contentDescription = if (note.id in actions.selected) "Selected" else "Not selected",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 12.dp),
+                    )
+                }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (note.isLocked) {
@@ -419,7 +540,6 @@ private fun NoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boole
                 }
             }
         }
-        if (showMenu) NoteContextMenu(note, menu, onDismiss = { menu = false }, actions = actions)
     }
 }
 
@@ -429,32 +549,6 @@ private fun subtitle(note: NoteSummary): String = when {
     note.checklistTotal > 0 -> "${note.checklistDone}/${note.checklistTotal} done"
     note.firstAttachmentId != null -> "Attachment"
     else -> "No additional text"
-}
-
-@Composable
-private fun NoteContextMenu(note: NoteSummary, expanded: Boolean, onDismiss: () -> Unit, actions: NoteActions) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            text = { Text(if (note.pinned) "Unpin" else "Pin") },
-            leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
-            onClick = { onDismiss(); actions.togglePin(note) },
-        )
-        DropdownMenuItem(
-            text = { Text("Move") },
-            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
-            onClick = { onDismiss(); actions.move(note) },
-        )
-        DropdownMenuItem(
-            text = { Text("Duplicate") },
-            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-            onClick = { onDismiss(); actions.duplicate(note) },
-        )
-        DropdownMenuItem(
-            text = { Text("Delete") },
-            leadingIcon = { Icon(Icons.Outlined.Delete, null) },
-            onClick = { onDismiss(); actions.trash(note) },
-        )
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -482,15 +576,16 @@ private fun NotesGallery(sections: List<NoteSection>, actions: NoteActions, cont
                 }
             }
             items(section.notes, key = { it.id }) { note ->
-                var menu by remember { mutableStateOf(false) }
+                val marked = note.id in actions.selected
                 Column(
-                    Modifier.combinedClickable(onClick = { actions.open(note) }, onLongClick = { menu = true }),
+                    Modifier.combinedClickable(onClick = { actions.tap(note) }, onLongClick = { actions.toggleSelected(note) }),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = if (marked) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(0.85f),
@@ -510,7 +605,14 @@ private fun NotesGallery(sections: List<NoteSection>, actions: NoteActions, cont
                                 }
                             }
                         }
-                        NoteContextMenu(note, menu, onDismiss = { menu = false }, actions = actions)
+                        if (marked) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                            )
+                        }
                     }
                     Text(
                         note.title.ifBlank { "New Note" },

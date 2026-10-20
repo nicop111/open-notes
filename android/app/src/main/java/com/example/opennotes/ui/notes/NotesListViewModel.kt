@@ -96,6 +96,13 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
     fun move(id: String, folderId: String?) = viewModelScope.launch { repo.moveToFolder(id, folderId) }
     fun duplicate(id: String) = viewModelScope.launch { repo.duplicate(id) }
 
+    /** Bulk actions of the selection mode. */
+    fun setPinned(ids: Collection<String>, pinned: Boolean) = viewModelScope.launch { ids.forEach { repo.setPinned(it, pinned) } }
+    fun trashAll(ids: Collection<String>) = viewModelScope.launch { ids.forEach { repo.trash(it) } }
+    fun restoreAll(ids: Collection<String>) = viewModelScope.launch { ids.forEach { repo.restore(it) } }
+    fun deleteForeverAll(ids: Collection<String>) = viewModelScope.launch { ids.forEach { repo.deletePermanently(it) } }
+    fun moveAll(ids: Collection<String>, folderId: String?) = viewModelScope.launch { ids.forEach { repo.moveToFolder(it, folderId) } }
+
     /** Folder that new notes created from this list go into. */
     val newNoteFolderId: String? get() = (filter as? NoteFilter.InFolder)?.folderId
 }
