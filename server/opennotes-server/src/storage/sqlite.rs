@@ -67,6 +67,10 @@ CREATE TABLE blobs (
 );
 ";
 
+/// A pull page stops after about this many ciphertext bytes (at least one envelope), so
+/// responses stay small even with large notes.
+const PULL_PAGE_BYTES: usize = 8 * 1024 * 1024;
+
 /// `last_seen_at` is written at most this often per device.
 const LAST_SEEN_RESOLUTION_MS: i64 = 60_000;
 
@@ -431,8 +435,20 @@ impl Storage for SqliteStorage {
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let more = envelopes.len() > limit as usize;
+            let mut more = envelopes.len() > limit as usize;
             envelopes.truncate(limit as usize);
+            let mut bytes = 0;
+            if let Some(cut) = envelopes.iter().position(|e| {
+                bytes += e.ciphertext.len();
+                bytes > PULL_PAGE_BYTES
+            }) {
+                // Keep at least one envelope per page.
+                let keep = cut.max(1);
+                if keep < envelopes.len() {
+                    envelopes.truncate(keep);
+                    more = true;
+                }
+            }
             let seq = if more {
                 envelopes.last().and_then(|e| e.server_seq).unwrap_or(after)
             } else {

@@ -143,7 +143,8 @@ Failed logins are rate limited per username (HTTP 429).
 ```
 
 - One result per envelope, in request order; each envelope is checked on its own (a batch may mix
-  outcomes). At most 100 envelopes and 16 MiB per request.
+  outcomes). At most 100 envelopes and 16 MiB per request (clients split larger uploads into
+  several requests); one envelope's ciphertext has at most 8 MiB.
 - **Compare-and-swap**: the server accepts an envelope only if `baseRevision` is the record's
   current server revision (0 = the record does not exist yet) and `revision = baseRevision + 1`
   (the client sealed the ciphertext for that revision). It stores it with the next `serverSeq`.
@@ -164,7 +165,8 @@ Failed logins are rate limited per username (HTTP 429).
 ```
 
 - Returns the current version of every record written after `after`, ordered by `serverSeq`
-  (a record written several times appears once, with its latest version).
+  (a record written several times appears once, with its latest version). A page also ends
+  after about 8 MB of envelopes (at least one envelope), with `more: true`.
 - The client stores `seq` and passes it as `after` next time. With `more: true` it pulls again
   right away.
 - Tombstones are kept forever, so a device that was offline for a long time still learns about

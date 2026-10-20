@@ -21,9 +21,9 @@ use opennotes_sync::keys::{KDF_ARGON2ID, WrappedAccountKey};
 use opennotes_sync::names::{self, record_type};
 use opennotes_sync::protocol::{
     AccountResponse, ChangePasswordRequest, DeviceInfo, InfoResponse, InviteRequest,
-    InviteResponse, LoginRequest, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_PUSH_ENVELOPES,
-    PreloginRequest, PullResponse, PushRequest, PushResponse, PushResult, RegisterRequest,
-    ServerMessage, SessionResponse, error_code,
+    InviteResponse, LoginRequest, MAX_ENVELOPE_BYTES, MAX_PULL_LIMIT, MAX_PUSH_BYTES,
+    MAX_PUSH_ENVELOPES, PreloginRequest, PullResponse, PushRequest, PushResponse, PushResult,
+    RegisterRequest, ServerMessage, SessionResponse, error_code,
 };
 use serde::Deserialize;
 
@@ -38,8 +38,6 @@ use crate::storage::{
 
 type AppStateRef = State<Arc<AppState>>;
 
-/// Largest ciphertext of one envelope.
-pub const MAX_ENVELOPE_BYTES: usize = 8 * 1024 * 1024;
 /// Invites created without an expiry are valid this long.
 pub const DEFAULT_INVITE_DAYS: u32 = 7;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

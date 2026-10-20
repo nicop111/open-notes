@@ -494,3 +494,43 @@ fn external_server() {
     assert_eq!(report.blobs_downloaded, 1, "{report:?}");
     assert_eq!(texts(&b.store, &note), ["Over Docker"]);
 }
+
+#[test]
+fn large_uploads_are_split_and_oversized_notes_reported() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    // 20 notes of ~1 MB: more than one 16 MB request.
+    let line = "y".repeat(1024 * 1024);
+    let ids: Vec<String> = (0..20)
+        .map(|i| {
+            a.store
+                .create_note(
+                    None,
+                    &NoteDocument::from_plain_text(&format!("Big {i}\n{line}")),
+                )
+                .unwrap()
+        })
+        .collect();
+    // One note above the 8 MB envelope limit.
+    let huge = a
+        .store
+        .create_note(
+            None,
+            &NoteDocument::from_plain_text(&format!("Huge\n{}", "z".repeat(9 * 1024 * 1024))),
+        )
+        .unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(report.pushed, 20, "{:?}", report.problems);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.contains(&huge) && p.contains("too large")),
+        "{:?}",
+        report.problems
+    );
+    let report = sync_once(&mut b.store).unwrap();
+    assert_eq!(report.changed_notes().count(), 20);
+    assert_eq!(texts(&b.store, &ids[19])[0], "Big 19");
+    assert!(b.store.note(&huge).is_err());
+}

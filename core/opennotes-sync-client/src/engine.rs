@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use opennotes_sync::envelope::{self, SnapshotInput};
 use opennotes_sync::merge;
 use opennotes_sync::names::record_type;
-use opennotes_sync::protocol::{Envelope, MAX_PUSH_ENVELOPES, PushResult};
+use opennotes_sync::protocol::{
+    Envelope, MAX_ENVELOPE_BYTES, MAX_PUSH_BYTES, MAX_PUSH_ENVELOPES, PushResult,
+};
 use opennotes_sync::records::{is_deleted, normalize, without_revision};
 use opennotes_sync::storage::{RecordState, SyncStorage};
 use serde_json::Value;
@@ -39,8 +41,18 @@ impl SyncReport {
     }
 }
 
-/// Push rounds per pass (conflicts need a second round; more means something keeps failing).
-const MAX_PUSH_ROUNDS: usize = 8;
+/// Push rounds in a row without any accepted record before a pass gives up (conflicts need a
+/// second round; more means something keeps failing). Rounds that make progress don't count.
+const MAX_IDLE_PUSH_ROUNDS: usize = 8;
+/// Request body budget for one push: the server accepts [`MAX_PUSH_BYTES`]; Base64 and JSON
+/// overhead are estimated, so stay well below.
+const PUSH_BUDGET: usize = MAX_PUSH_BYTES * 3 / 4;
+
+/// Estimated size of a record's envelope in a push request (Base64 of nonce, encoding byte,
+/// JSON and tag, plus the envelope's fields).
+fn envelope_size(json_len: usize) -> usize {
+    (json_len + 1 + 28) * 4 / 3 + 512
+}
 /// Attempts to apply a remote version while the user keeps changing the same record.
 const MAX_APPLY_ATTEMPTS: usize = 5;
 
@@ -71,8 +83,9 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
     let mut last_seq = pull_all(store, &client, &key, account.last_seq, &mut report)?;
 
     let mut refused: HashSet<(String, String)> = HashSet::new();
-    for _ in 0..MAX_PUSH_ROUNDS {
-        let outgoing = outgoing(store, &refused)?;
+    let mut idle_rounds = 0;
+    while idle_rounds < MAX_IDLE_PUSH_ROUNDS {
+        let outgoing = outgoing(store, &mut refused, &mut report)?;
         if outgoing.is_empty() {
             break;
         }
@@ -149,6 +162,11 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                 }
             }
         }
+        if accepted == 0 {
+            idle_rounds += 1;
+        } else {
+            idle_rounds = 0;
+        }
         // Without writes of other devices in between, the accepted envelopes got exactly the
         // seqs after ours, so there is nothing new to pull.
         if accepted > 0 && response.seq == last_seq + accepted {
@@ -163,14 +181,17 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
     Ok(report)
 }
 
-/// Dirty records to push (at most one request). Tombstones of records the server never had are
-/// settled locally instead of being sent.
+/// Dirty records for one push request: at most [`MAX_PUSH_ENVELOPES`] and about
+/// [`PUSH_BUDGET`] bytes. Tombstones of records the server never had are settled locally instead
+/// of being sent; records too large for the server are reported and skipped.
 fn outgoing(
     store: &mut dyn SyncStorage,
-    refused: &HashSet<(String, String)>,
+    refused: &mut HashSet<(String, String)>,
+    report: &mut SyncReport,
 ) -> Result<Vec<Outgoing>> {
     let limit = (MAX_PUSH_ENVELOPES + refused.len()) as u32;
     let mut out = Vec::new();
+    let mut bytes = 0;
     for dirty in store.dirty_records(limit)? {
         if out.len() >= MAX_PUSH_ENVELOPES
             || refused.contains(&(dirty.record_type.clone(), dirty.id.clone()))
@@ -189,6 +210,23 @@ fn outgoing(
             store.mark_synced(&dirty.record_type, &dirty.id, local.revision)?;
             continue;
         }
+        let json = value.to_string();
+        if json.len() + 1 + 28 > MAX_ENVELOPE_BYTES {
+            report.problems.push(format!(
+                "{} {} is too large to sync ({} MB, the limit is {} MB)",
+                dirty.record_type,
+                dirty.id,
+                json.len() / (1024 * 1024),
+                MAX_ENVELOPE_BYTES / (1024 * 1024)
+            ));
+            refused.insert((dirty.record_type, dirty.id));
+            continue;
+        }
+        let size = envelope_size(json.len());
+        if !out.is_empty() && bytes + size > PUSH_BUDGET {
+            break;
+        }
+        bytes += size;
         let needs_blob = dirty.record_type == record_type::ATTACHMENT
             && !deleted
             && !state.blob_uploaded
@@ -198,7 +236,7 @@ fn outgoing(
             id: dirty.id,
             local_revision: local.revision,
             deleted,
-            json: value.to_string(),
+            json,
             state,
             needs_blob,
         });

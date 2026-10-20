@@ -422,3 +422,20 @@ fn invite_registration_and_rate_limit() {
     let (status, _) = Client::new(&server).get("/healthz");
     assert_eq!(status, 200);
 }
+
+#[test]
+fn large_push_requests_are_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(testing::config(dir.path()));
+    let anon = Client::new(&server);
+    let creds = credentials("pw");
+    let (_, session) = register(&anon, "ann", &creds, None);
+    let client = anon.with_token(&token(&session));
+    // ~6 MB in one request: well above axum's 2 MB default, below MAX_PUSH_BYTES.
+    let big = format!(r#"{{"id":"n1","text":"{}"}}"#, "x".repeat(6 * 1024 * 1024));
+    let (status, body) = client.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&creds.account_key, "note", "n1", 0, &big)] }),
+    );
+    assert_eq!(status, 200, "{body}");
+}

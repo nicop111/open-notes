@@ -145,6 +145,8 @@ pub struct PushRequest {
 pub const MAX_PUSH_ENVELOPES: usize = 100;
 /// Largest push request body.
 pub const MAX_PUSH_BYTES: usize = 16 * 1024 * 1024;
+/// Largest ciphertext of one envelope.
+pub const MAX_ENVELOPE_BYTES: usize = 8 * 1024 * 1024;
 /// Default and largest `limit` of a pull.
 pub const MAX_PULL_LIMIT: u32 = 500;
 
