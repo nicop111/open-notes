@@ -1,6 +1,8 @@
 package com.example.opennotes.data.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -70,6 +72,7 @@ class SyncManager(
     private val engine = Mutex()
     private val requests = Channel<Unit>(Channel.CONFLATED)
     private var listener: SyncListener? = null
+    @Volatile
     private var foreground = false
 
     val account: StateFlow<SyncAccountInfo?> = dao.observeAccount()
@@ -110,6 +113,33 @@ class SyncManager(
         scope.launch(Dispatchers.IO) {
             if (dao.account() != null) SyncWorker.schedule(context)
         }
+        watchNetwork()
+    }
+
+    /**
+     * Reacts to the network right away instead of waiting for timeouts and the listener's
+     * reconnect backoff: offline as soon as the network is gone, reconnect and sync as soon as
+     * one is back (e.g. Wi-Fi turned on again).
+     */
+    private fun watchNetwork() {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (account.value == null) return
+                stopListener()
+                if (foreground) startListener()
+                requestSync()
+            }
+
+            override fun onLost(network: Network) {
+                if (account.value == null) return
+                // Another network may take over right away (Wi-Fi → mobile); onAvailable follows.
+                if (connectivity.activeNetwork == null) {
+                    stopListener()
+                    _status.value = SyncStatus.Offline("No network connection")
+                }
+            }
+        })
     }
 
     fun requestSync() {

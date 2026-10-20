@@ -3,6 +3,21 @@ package com.example.opennotes.ui.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.filled.Close
@@ -58,12 +73,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -207,6 +219,7 @@ fun NotesListScreen(
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    com.example.opennotes.ui.sync.SyncIndicator()
                     IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
                     if (isTrash) {
                         IconButton(onClick = { confirmEmpty = true }, enabled = state.count > 0) {
@@ -384,7 +397,19 @@ fun EmptyState(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun NotesList(sections: List<NoteSection>, actions: NoteActions, contentPadding: PaddingValues, isTrash: Boolean) {
-    LazyColumn(contentPadding = contentPadding) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // A newly pinned note moves to the top: scroll there so it doesn't seem to vanish.
+    val listActions = NoteActions(
+        selectedId = actions.selectedId, open = actions.open,
+        togglePin = { note ->
+            actions.togglePin(note)
+            if (!note.pinned) scope.launch { delay(150); listState.animateScrollToItem(0) }
+        },
+        trash = actions.trash, move = actions.move, duplicate = actions.duplicate,
+        folderLabel = actions.folderLabel, selected = actions.selected, toggleSelected = actions.toggleSelected,
+    )
+    LazyColumn(state = listState, contentPadding = contentPadding) {
         for (section in sections) {
             if (section.title.isNotEmpty()) item(key = "header-${section.title}") { SectionHeader(section.title) }
             else item(key = "spacer-${section.hashCode()}") { Spacer(Modifier.padding(top = 8.dp)) }
@@ -392,10 +417,10 @@ private fun NotesList(sections: List<NoteSection>, actions: NoteActions, content
                 val index = section.notes.indexOf(note)
                 val shape = groupedShape(index, section.notes.size)
                 Box(Modifier.padding(horizontal = 16.dp).animateItem()) {
-                    if (isTrash || actions.selecting) {
-                        NoteRow(note, shape, index > 0, actions)
+                    if (isTrash || listActions.selecting) {
+                        NoteRow(note, shape, index > 0, listActions)
                     } else {
-                        SwipeableNoteRow(note, shape, index > 0, actions)
+                        SwipeableNoteRow(note, shape, index > 0, listActions)
                     }
                 }
             }
@@ -414,42 +439,118 @@ private fun groupedShape(index: Int, size: Int): RoundedCornerShape {
     )
 }
 
+/**
+ * Swipe gestures on a note: to the right pins/unpins (the row springs back right away), to the
+ * left reveals "Move" and "Delete".
+ */
 @Composable
 private fun SwipeableNoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions) {
-    val dismissState = rememberSwipeToDismissBoxState()
-    LaunchedEffect(dismissState.currentValue) {
-        when (dismissState.currentValue) {
-            SwipeToDismissBoxValue.EndToStart -> actions.trash(note)
-            SwipeToDismissBoxValue.StartToEnd -> {
-                actions.togglePin(note)
-                dismissState.reset()
-            }
-            SwipeToDismissBoxValue.Settled -> {}
-        }
-    }
-    SwipeToDismissBox(
-        state = dismissState,
-        backgroundContent = {
-            val toEnd = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            val color = if (toEnd) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val offset = remember(note.id) { Animatable(0f) }
+    val buttonWidth = 88.dp
+    val revealPx = with(density) { (buttonWidth * 2).toPx() }
+    val pinPx = with(density) { 96.dp.toPx() }
+    // Close the revealed buttons when the note changes (moved, pinned elsewhere, …).
+    LaunchedEffect(note) { if (offset.value != 0f) offset.animateTo(0f) }
+    Box(Modifier.padding(top = if (divider) 2.dp else 0.dp).height(IntrinsicSize.Min)) {
+        // Behind the row: pin on the left, move and delete on the right.
+        Row(
+            Modifier
+                .matchParentSize()
+                .clip(shape),
+        ) {
+            val pinning = offset.value > 0f
             Box(
                 Modifier
-                    .fillMaxSize()
-                    .padding(top = if (divider) 2.dp else 0.dp)
-                    .clip(shape)
-                    .background(color)
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(if (pinning) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                     .padding(horizontal = 24.dp),
-                contentAlignment = if (toEnd) Alignment.CenterStart else Alignment.CenterEnd,
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Icon(
-                    if (toEnd) Icons.Outlined.PushPin else Icons.Outlined.Delete,
-                    if (toEnd) "Pin" else "Delete",
-                    tint = if (toEnd) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                )
+                if (pinning) {
+                    Icon(
+                        Icons.Outlined.PushPin,
+                        if (note.pinned) "Unpin" else "Pin",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
             }
-        },
+            if (offset.value < 0f) {
+                SwipeAction(
+                    Icons.AutoMirrored.Outlined.DriveFileMove, "Move",
+                    MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, buttonWidth,
+                ) {
+                    scope.launch { offset.animateTo(0f) }
+                    actions.move(note)
+                }
+                SwipeAction(
+                    Icons.Outlined.Delete, "Delete",
+                    MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, buttonWidth,
+                ) {
+                    scope.launch { offset.snapTo(0f) }
+                    actions.trash(note)
+                }
+            }
+        }
+        Box(
+            Modifier
+                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = rememberDraggableState { delta ->
+                        scope.launch { offset.snapTo((offset.value + delta).coerceIn(-revealPx * 1.15f, pinPx * 1.4f)) }
+                    },
+                    onDragStopped = {
+                        when {
+                            offset.value >= pinPx -> {
+                                actions.togglePin(note)
+                                offset.animateTo(0f)
+                            }
+                            offset.value <= -revealPx / 2 -> offset.animateTo(-revealPx)
+                            else -> offset.animateTo(0f)
+                        }
+                    },
+                ),
+        ) {
+            NoteRow(
+                note, shape, divider = false,
+                actions = if (offset.value != 0f) {
+                    // A tap on a row with revealed buttons closes them instead of opening the note.
+                    NoteActions(
+                        selectedId = actions.selectedId,
+                        open = { scope.launch { offset.animateTo(0f) } },
+                        togglePin = actions.togglePin, trash = actions.trash, move = actions.move,
+                        duplicate = actions.duplicate, folderLabel = actions.folderLabel,
+                        selected = actions.selected, toggleSelected = actions.toggleSelected,
+                    )
+                } else actions,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwipeAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    container: Color,
+    content: Color,
+    width: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .width(width)
+            .fillMaxHeight()
+            .background(container)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        NoteRow(note, shape, divider, actions)
+        Icon(icon, null, tint = content)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = content)
     }
 }
 
