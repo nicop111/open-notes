@@ -21,7 +21,10 @@ data class Settings(
     /** Wallpaper colors instead of the shared palette (design/palette.json); opt-in. */
     val dynamicColor: Boolean = false,
     val sort: NoteSort = NoteSort.DateEdited,
-    val groupByDate: Boolean = true,
+    /** Group the note list by the sort field: date sections, or first letters for titles. */
+    val group: Boolean = true,
+    /** A folder also lists the notes of its subfolders (and counts them). */
+    val showSubfolderNotes: Boolean = true,
     val layout: NotesLayout = NotesLayout.List,
     /** Whether new notes start with a Title line, like Apple Notes' default. */
     val startWithTitle: Boolean = true,
@@ -40,7 +43,8 @@ class SettingsRepository(private val context: Context) {
         val theme = stringPreferencesKey("theme")
         val dynamicColor = booleanPreferencesKey("dynamic_color")
         val sort = stringPreferencesKey("sort")
-        val groupByDate = booleanPreferencesKey("group_by_date")
+        val group = booleanPreferencesKey("group_by_date") // name from when it only grouped by date
+        val showSubfolderNotes = booleanPreferencesKey("show_subfolder_notes")
         val layout = stringPreferencesKey("layout")
         val startWithTitle = booleanPreferencesKey("start_with_title")
         val sortCheckedItems = booleanPreferencesKey("sort_checked_items")
@@ -56,7 +60,8 @@ class SettingsRepository(private val context: Context) {
             themeMode = enumOr(this[Keys.theme], defaults.themeMode),
             dynamicColor = this[Keys.dynamicColor] ?: defaults.dynamicColor,
             sort = enumOr(this[Keys.sort], defaults.sort),
-            groupByDate = this[Keys.groupByDate] ?: defaults.groupByDate,
+            group = this[Keys.group] ?: defaults.group,
+            showSubfolderNotes = this[Keys.showSubfolderNotes] ?: defaults.showSubfolderNotes,
             layout = enumOr(this[Keys.layout], defaults.layout),
             startWithTitle = this[Keys.startWithTitle] ?: defaults.startWithTitle,
             sortCheckedItems = this[Keys.sortCheckedItems] ?: defaults.sortCheckedItems,
@@ -68,7 +73,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun setThemeMode(value: ThemeMode) = context.dataStore.edit { it[Keys.theme] = value.name }
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setSort(value: NoteSort) = context.dataStore.edit { it[Keys.sort] = value.name }
-    suspend fun setGroupByDate(value: Boolean) = context.dataStore.edit { it[Keys.groupByDate] = value }
+    suspend fun setGroup(value: Boolean) = context.dataStore.edit { it[Keys.group] = value }
+    suspend fun setShowSubfolderNotes(value: Boolean) = context.dataStore.edit { it[Keys.showSubfolderNotes] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
     suspend fun setStartWithTitle(value: Boolean) = context.dataStore.edit { it[Keys.startWithTitle] = value }
     suspend fun setSortCheckedItems(value: Boolean) = context.dataStore.edit { it[Keys.sortCheckedItems] = value }

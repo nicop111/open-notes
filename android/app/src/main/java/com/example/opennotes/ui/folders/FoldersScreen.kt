@@ -1,5 +1,20 @@
 package com.example.opennotes.ui.folders
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
+import com.example.opennotes.ui.common.FolderNode
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -102,6 +117,11 @@ fun FoldersScreen(
     val settings by settingsRepo.settings.collectAsStateWithLifecycle(Settings())
     var newMenu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
+    var reordering by remember { mutableStateOf(false) }
+    val reorder = remember { FolderReorder { id, index -> scope.launch { repo.reorderFolder(id, index) } } }
+    // The database order arrived (or something else changed): show it instead of the local one.
+    LaunchedEffect(folders) { if (reorder.draggingId == null) reorder.order = null }
+    BackHandler(enabled = reordering) { reordering = false }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -110,6 +130,10 @@ fun FoldersScreen(
             LargeTopAppBar(
                 title = { Text("Folders") },
                 actions = {
+                    if (reordering) {
+                        TextButton(onClick = { reordering = false }) { Text("Done") }
+                        return@LargeTopAppBar
+                    }
                     com.example.opennotes.ui.sync.SyncIndicator()
                     IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
                     Box {
@@ -135,7 +159,7 @@ fun FoldersScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onNewNote) { Icon(Icons.Outlined.EditNote, "New note") }
+            if (!reordering) FloatingActionButton(onClick = onNewNote) { Icon(Icons.Outlined.EditNote, "New note") }
         },
     ) { padding ->
         LazyColumn(
@@ -144,6 +168,24 @@ fun FoldersScreen(
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
         ) {
+            if (reordering) {
+                item { SectionHeader("Drag to change the order") }
+                item {
+                    GroupedCard {
+                        val shown = reorder.order ?: folders
+                        visibleFolderTree(shown, settings.expandedFolderIds, settings.showSubfolderNotes).forEachIndexed { i, node ->
+                            // Keyed, so the dragged row keeps its running gesture when it moves.
+                            key(node.folder.id) {
+                                if (i > 0) RowDivider()
+                                ReorderFolderRow(node, reorder, shown) {
+                                    scope.launch { settingsRepo.setFolderExpanded(node.folder.id, !node.expanded) }
+                                }
+                            }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             item {
                 SearchPill(onSearch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
@@ -155,7 +197,7 @@ fun FoldersScreen(
                     FolderRow(Icons.AutoMirrored.Outlined.Notes, DEFAULT_FOLDER_NAME, defaultCount, onClick = {
                         onOpenFilter(NoteFilter.InFolder(null))
                     })
-                    for (node in visibleFolderTree(folders, settings.expandedFolderIds)) {
+                    for (node in visibleFolderTree(folders, settings.expandedFolderIds, settings.showSubfolderNotes)) {
                         val folder = node.folder
                         RowDivider()
                         FolderRowWithMenu(
@@ -169,6 +211,7 @@ fun FoldersScreen(
                             onAddSubfolder = { dialog = FolderDialog.Create(folder.id) },
                             onMove = { dialog = FolderDialog.Move(folder) },
                             onDelete = { dialog = FolderDialog.Delete(folder) },
+                            onReorder = { reordering = true },
                         )
                     }
                     for (smart in smartFolders) {
@@ -385,6 +428,7 @@ private fun FolderRowWithMenu(
     onAddSubfolder: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
+    onReorder: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -402,7 +446,123 @@ private fun FolderRowWithMenu(
                 onClick = { menu = false; onAddSubfolder() },
             )
             DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { menu = false; onMove() })
+            DropdownMenuItem(text = { Text("Reorder folders") }, leadingIcon = { Icon(Icons.Outlined.SwapVert, null) }, onClick = { menu = false; onReorder() })
             DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
         }
+    }
+}
+
+/**
+ * Drag-to-reorder of folders among their siblings. While a drag runs, [order] holds the folders
+ * in the order shown (a folder moves with its subfolders); on release the new position is saved.
+ */
+private class FolderReorder(private val onDrop: (id: String, index: Int) -> Unit) {
+    var order by mutableStateOf<List<FolderWithCount>?>(null)
+    var draggingId by mutableStateOf<String?>(null)
+    /** How far the dragged row is drawn from its place in the layout. */
+    var offset by mutableFloatStateOf(0f)
+    private val tops = mutableMapOf<String, Float>()
+    private val heights = mutableMapOf<String, Float>()
+
+    fun positioned(id: String, top: Float, height: Float) {
+        val previous = tops[id]
+        // The dragged row got a new place in the layout: keep it under the finger.
+        if (id == draggingId && previous != null) offset -= top - previous
+        tops[id] = top
+        heights[id] = height
+    }
+
+    fun start(id: String, folders: List<FolderWithCount>) {
+        order = folders
+        draggingId = id
+        offset = 0f
+    }
+
+    fun drag(delta: Float) {
+        val id = draggingId ?: return
+        val list = order ?: return
+        offset += delta
+        val me = list.firstOrNull { it.id == id } ?: return
+        val siblings = list.filter { it.parentId == me.parentId }
+        val i = siblings.indexOf(me)
+        val center = (tops[id] ?: return) + offset + (heights[id] ?: 0f) / 2
+        fun centerOf(f: FolderWithCount) = (tops[f.id] ?: Float.NaN) + (heights[f.id] ?: 0f) / 2
+        val below = siblings.getOrNull(i + 1)
+        val above = siblings.getOrNull(i - 1)
+        val target = when {
+            below != null && center > centerOf(below) -> below
+            above != null && center < centerOf(above) -> above
+            else -> return
+        }
+        val rest = list - me
+        val at = rest.indexOf(target) + if (target == below) 1 else 0
+        order = rest.subList(0, at) + me + rest.subList(at, rest.size)
+    }
+
+    fun end() {
+        val id = draggingId ?: return
+        val list = order
+        draggingId = null
+        offset = 0f
+        val me = list?.firstOrNull { it.id == id } ?: return
+        onDrop(id, list.filter { it.parentId == me.parentId }.indexOf(me))
+    }
+}
+
+@Composable
+private fun ReorderFolderRow(
+    node: FolderNode,
+    reorder: FolderReorder,
+    folders: List<FolderWithCount>,
+    onToggleExpanded: () -> Unit,
+) {
+    val id = node.folder.id
+    val dragging = reorder.draggingId == id
+    val currentFolders by rememberUpdatedState(folders)
+    Surface(
+        color = if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+        shadowElevation = if (dragging) 6.dp else 0.dp,
+        modifier = Modifier
+            .zIndex(if (dragging) 1f else 0f)
+            // Before the translation: the layout place, not where the row is drawn.
+            .onGloballyPositioned { reorder.positioned(id, it.positionInParent().y, it.size.height.toFloat()) }
+            .graphicsLayer { translationY = if (dragging) reorder.offset else 0f },
+    ) {
+        ListItem(
+            headlineContent = { Text(node.folder.name) },
+            leadingContent = { Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (node.hasChildren) {
+                        IconButton(onClick = onToggleExpanded, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                if (node.expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = if (node.expanded) "Hide subfolders" else "Show subfolders",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.Filled.DragHandle,
+                        contentDescription = "Drag to reorder",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .size(40.dp)
+                            .padding(8.dp)
+                            .pointerInput(id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { reorder.start(id, currentFolders) },
+                                    onVerticalDrag = { change, delta -> change.consume(); reorder.drag(delta) },
+                                    onDragEnd = { reorder.end() },
+                                    onDragCancel = { reorder.end() },
+                                )
+                            },
+                    )
+                }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.padding(start = (node.depth * 20).dp),
+        )
     }
 }

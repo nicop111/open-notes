@@ -158,8 +158,11 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 SwitchRow("Sort checked items", "Move checked items to the bottom of a checklist", settings.sortCheckedItems) {
                     scope.launch { repo.setSortCheckedItems(it) }
                 }
-                SwitchRow("Group notes by date", null, settings.groupByDate) {
-                    scope.launch { repo.setGroupByDate(it) }
+                SwitchRow("Group notes", "By date, or by first letter when sorted by title", settings.group) {
+                    scope.launch { repo.setGroup(it) }
+                }
+                SwitchRow("Show notes of subfolders", "A folder also lists the notes of its subfolders", settings.showSubfolderNotes) {
+                    scope.launch { repo.setShowSubfolderNotes(it) }
                 }
                 SwitchRow(
                     "Save new photos to gallery",

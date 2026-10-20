@@ -22,6 +22,7 @@ import com.example.opennotes.core.model.SmartFilter
 import com.example.opennotes.core.model.SmartFolder
 import kotlinx.coroutines.flow.Flow
 import com.example.opennotes.core.model.folderSubtree
+import com.example.opennotes.core.model.reorderFolders
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -100,6 +101,19 @@ class NotesRepository(
         folders.upsert(folder.copy(parentId = parentId, updatedAt = clock(), revision = folder.revision + 1))
     }
 
+    /** Moves a folder to position [to] among the folders with the same parent (display order). */
+    suspend fun reorderFolder(id: String, to: Int) = db.withTransaction {
+        val folder = folders.get(id) ?: return@withTransaction
+        val siblings = folders.getAll()
+            .filter { it.parentId == folder.parentId }
+            .sortedWith(compareBy<FolderEntity> { it.sortOrder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        val now = clock()
+        for ((fid, order) in reorderFolders(siblings.map { it.id to it.sortOrder }, id, to)) {
+            val f = siblings.first { it.id == fid }
+            folders.upsert(f.copy(sortOrder = order, updatedAt = now, revision = f.revision + 1))
+        }
+    }
+
     private suspend fun isDescendant(candidate: String, ancestor: String): Boolean {
         var current = folders.get(candidate)?.parentId
         while (current != null) {
@@ -141,11 +155,11 @@ class NotesRepository(
     // region Notes
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeNotes(filter: NoteFilter): Flow<List<NoteSummary>> = when (filter) {
+    fun observeNotes(filter: NoteFilter, includeSubfolders: Boolean = true): Flow<List<NoteSummary>> = when (filter) {
         NoteFilter.All -> notes.observeAll()
-        // A folder shows its own notes and those of all its subfolders.
-        is NoteFilter.InFolder -> if (filter.folderId == null) {
-            notes.observeInFolder(null)
+        // A folder shows its own notes and (by default) those of all its subfolders.
+        is NoteFilter.InFolder -> if (filter.folderId == null || !includeSubfolders) {
+            notes.observeInFolder(filter.folderId)
         } else {
             folders.observeFolders()
                 .map { all -> folderSubtree(filter.folderId, all.associate { it.id to it.parentId }) }

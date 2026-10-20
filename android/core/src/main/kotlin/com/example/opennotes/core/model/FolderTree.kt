@@ -17,3 +17,17 @@ fun folderSubtree(rootId: String, parentOf: Map<String, String?>): Set<String> =
  */
 fun folderPath(folderId: String, parentOf: Map<String, String?>, below: String? = null): List<String> =
     com.example.opennotes.ffi.folderPath(folderId, parentOf.parents(), below)
+
+/**
+ * New `sortOrder` values (folder id to value) after moving [movedId] to position [to] among its
+ * [siblings] (id to current sortOrder, in display order). Only changed folders are returned.
+ */
+fun reorderFolders(siblings: List<Pair<String, Int>>, movedId: String, to: Int): Map<String, Int> =
+    com.example.opennotes.ffi.reorderFolders(
+        siblings.map { (id, order) -> com.example.opennotes.ffi.FolderOrder(id, order) },
+        movedId,
+        to.coerceAtLeast(0).toUInt(),
+    ).associate { it.id to it.sortOrder }
+
+/** Group of a note in a list sorted by title: its upper-cased first letter, or `#`. */
+fun titleGroup(title: String): String = com.example.opennotes.ffi.titleGroup(title)

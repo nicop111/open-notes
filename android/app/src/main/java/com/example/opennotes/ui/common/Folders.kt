@@ -51,12 +51,16 @@ data class FolderNode(
     val depth: Int,
     val hasChildren: Boolean,
     val expanded: Boolean,
-    /** Notes in this folder and all its subfolders. */
+    /** Notes shown for this folder: with those of its subfolders, unless that setting is off. */
     val totalCount: Int,
 )
 
 /** Folders in tree order, leaving out those below a collapsed folder. */
-fun visibleFolderTree(folders: List<FolderWithCount>, expandedIds: Set<String>): List<FolderNode> {
+fun visibleFolderTree(
+    folders: List<FolderWithCount>,
+    expandedIds: Set<String>,
+    includeSubfolders: Boolean = true,
+): List<FolderNode> {
     val parents = folders.associate { it.id to it.parentId }
     val counts = folders.associate { it.id to it.noteCount }
     val withChildren = folders.mapNotNull { it.parentId }.toSet()
@@ -74,7 +78,7 @@ fun visibleFolderTree(folders: List<FolderWithCount>, expandedIds: Set<String>):
             depth = depth,
             hasChildren = hasChildren,
             expanded = expanded,
-            totalCount = folderSubtree(folder.id, parents).sumOf { counts[it] ?: 0 },
+            totalCount = if (includeSubfolders) folderSubtree(folder.id, parents).sumOf { counts[it] ?: 0 } else folder.noteCount,
         )
         if (hasChildren && !expanded) hideBelowDepth = depth
     }

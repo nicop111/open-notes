@@ -244,7 +244,8 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
     val topPadding = when (block.style) {
         BlockStyle.Title -> 4.dp
         BlockStyle.Heading, BlockStyle.Subheading -> 10.dp
-        else -> 0.dp
+        // A little air between list items, so two items read apart (as on the desktop).
+        else -> if (block.style.isList) 5.dp else 0.dp
     }
     val selecting = state.selectionMode
     val formulas = rememberFormulaSlots(field.rich, baseStyle)

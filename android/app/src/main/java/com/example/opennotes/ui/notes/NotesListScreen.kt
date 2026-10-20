@@ -1,5 +1,11 @@
 package com.example.opennotes.ui.notes
 
+import kotlin.math.sign
+import kotlin.math.ln
+import kotlin.math.exp
+import kotlin.math.abs
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -248,9 +254,9 @@ fun NotesListScreen(
                             SortMenu(
                                 expanded = menuOpen,
                                 sort = state.settings.sort,
-                                groupByDate = state.settings.groupByDate,
+                                group = state.settings.group,
                                 onSort = { vm.setSort(it); menuOpen = false },
-                                onGroup = { vm.setGroupByDate(it); menuOpen = false },
+                                onGroup = { vm.setGroup(it); menuOpen = false },
                                 onDismiss = { menuOpen = false },
                             )
                         }
@@ -378,7 +384,7 @@ private fun SelectionTopBar(
 private fun SortMenu(
     expanded: Boolean,
     sort: NoteSort,
-    groupByDate: Boolean,
+    group: Boolean,
     onSort: (NoteSort) -> Unit,
     onGroup: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -394,9 +400,9 @@ private fun SortMenu(
         }
         HorizontalDivider()
         DropdownMenuItem(
-            text = { Text("Group by date") },
-            onClick = { onGroup(!groupByDate) },
-            trailingIcon = { if (groupByDate) Text("✓") },
+            text = { Text("Group") },
+            onClick = { onGroup(!group) },
+            trailingIcon = { if (group) Text("✓") },
         )
     }
 }
@@ -496,8 +502,23 @@ private fun SwipeableNoteRow(
     val revealPx = with(density) { (buttonWidth * 2).toPx() }
     val pinPx = with(density) { 96.dp.toPx() }
     val flingPx = with(density) { 600.dp.toPx() }
+    val view = LocalView.current
     // Updated synchronously while dragging; animations write the same value.
     var offset by remember(note.id) { mutableFloatStateOf(0f) }
+    // Rubber band: the row follows the finger less the further it goes, so a swipe has to
+    // overcome some resistance. `limit` is what the row approaches but never reaches.
+    fun limit(towards: Float) = if (towards > 0f) pinPx * 1.6f else revealPx * 1.3f
+    fun resist(finger: Float): Float {
+        val l = limit(finger)
+        return sign(finger) * l * (1f - exp(-abs(finger) / l))
+    }
+    fun unresist(shown: Float): Float {
+        val l = limit(shown)
+        return -sign(shown) * l * ln(1f - (abs(shown) / l).coerceAtMost(0.99f))
+    }
+    var finger by remember(note.id) { mutableFloatStateOf(0f) }
+    // A light tick when letting go would pin or open the buttons.
+    fun armed(value: Float) = value >= pinPx || value <= -revealPx / 2
     var animation by remember { mutableStateOf<Job?>(null) }
     var bounds by remember { mutableStateOf<Rect?>(null) }
     fun settle(target: Float) {
@@ -575,9 +596,17 @@ private fun SwipeableNoteRow(
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
-                        offset = (offset + delta).coerceIn(-revealPx * 1.1f, pinPx * 1.4f)
+                        val before = offset
+                        finger += delta
+                        offset = resist(finger)
+                        if (armed(offset) != armed(before)) {
+                            view.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE)
+                        }
                     },
-                    onDragStarted = { animation?.cancel() },
+                    onDragStarted = {
+                        animation?.cancel()
+                        finger = unresist(offset)
+                    },
                     onDragStopped = { velocity ->
                         when {
                             offset >= pinPx -> {
