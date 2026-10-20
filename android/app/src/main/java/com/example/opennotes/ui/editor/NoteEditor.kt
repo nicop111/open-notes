@@ -141,6 +141,9 @@ fun NoteEditor(
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val startParagraph = state.paragraphAt(down.position.y)
                 var active = false
+                // A finger that moves before the long-press timeout scrolls: even a slow scroll
+                // across paragraphs must never turn into a selection.
+                var scrolling = false
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -150,7 +153,10 @@ fun NoteEditor(
                         break
                     }
                     val held = change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
-                    if (!active && held) {
+                    if (!active && !held && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        scrolling = true
+                    }
+                    if (!active && !scrolling && held) {
                         if (state.selectionMode) {
                             active = true
                             state.startDragSelection(down.position)

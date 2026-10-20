@@ -1,5 +1,6 @@
 package com.example.opennotes.ui.search
 
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -99,7 +100,8 @@ fun SearchScreen(onBack: () -> Unit, onOpenNote: (String) -> Unit) {
             EmptyState("No results", Modifier.padding(padding))
             return@Scaffold
         }
-        LazyColumn(contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 32.dp)) {
+        // The keyboard stays open while searching: results must scroll above it.
+        LazyColumn(Modifier.imePadding(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 32.dp)) {
             if (results.isNotEmpty()) {
                 item {
                     Text(

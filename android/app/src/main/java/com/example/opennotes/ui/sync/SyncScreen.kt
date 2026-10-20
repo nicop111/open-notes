@@ -1,5 +1,7 @@
 package com.example.opennotes.ui.sync
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -95,6 +97,9 @@ fun SyncScreen(onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // Edge to edge: shrink above the keyboard so the focused field scrolls into view.
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 32.dp),
         ) {
