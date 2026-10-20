@@ -1,6 +1,13 @@
 package com.example.opennotes.ui.sync
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -119,9 +126,31 @@ private fun Throwable.friendly(): String = when (this) {
     else -> message ?: toString()
 } ?: toString()
 
+/**
+ * Whether [server] is on the local network (private or link-local address, `.local`/`.lan`
+ * names). Since Android 17 apps need the "nearby devices / local network" permission to reach
+ * such addresses; without it connections time out.
+ */
+internal fun isLocalServer(server: String): Boolean {
+    val withScheme = if ("://" in server) server.trim() else "https://${server.trim()}"
+    val host = Uri.parse(withScheme).host?.lowercase()?.trim('[', ']') ?: return false
+    if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa") || '.' !in host && ':' !in host) {
+        return host != "localhost"
+    }
+    val v4 = host.split('.').mapNotNull { it.toIntOrNull() }
+    if (v4.size == 4) {
+        val (a, b) = v4
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+    }
+    return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")
+}
+
 @Composable
 private fun SetUpSync(sync: SyncManager, previous: SyncAccountInfo?) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    /** The action waiting for the local network permission. */
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     var create by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf(previous?.serverUrl.orEmpty()) }
     var username by remember { mutableStateOf(previous?.username.orEmpty()) }
@@ -130,6 +159,25 @@ private fun SetUpSync(sync: SyncManager, previous: SyncAccountInfo?) {
     var invite by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pending
+        pending = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            error = "Open Notes needs the “Nearby devices” permission to reach a server on your local network. " +
+                "Allow it in the app's settings, or use a server on the internet."
+        }
+    }
+    /** Runs [action], first asking for the local network permission if the server needs it. */
+    fun withLocalNetwork(action: () -> Unit) {
+        val needed = Build.VERSION.SDK_INT >= 37 && isLocalServer(server) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+            PackageManager.PERMISSION_GRANTED
+        if (!needed) return action()
+        pending = action
+        localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    }
 
     SectionHeader(if (previous != null) "Log in again" else "Sync your notes")
     GroupedCard {
@@ -190,13 +238,15 @@ private fun SetUpSync(sync: SyncManager, previous: SyncAccountInfo?) {
                             else -> null
                         }
                         if (error != null) return@Button
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                if (create) sync.register(server.trim(), username.trim(), password, invite.trim())
-                                else sync.login(server.trim(), username.trim(), password)
-                            }.onFailure { error = it.friendly() }
-                            busy = false
+                        withLocalNetwork {
+                            busy = true
+                            scope.launch {
+                                runCatching {
+                                    if (create) sync.register(server.trim(), username.trim(), password, invite.trim())
+                                    else sync.login(server.trim(), username.trim(), password)
+                                }.onFailure { error = it.friendly() }
+                                busy = false
+                            }
                         }
                     },
                 ) { Text(if (create) "Create account" else "Log in") }
