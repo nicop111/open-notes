@@ -175,8 +175,10 @@ val cargoHomeDir = providers.environmentVariable("CARGO_HOME").orElse("${System.
 val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
     group = "rust"
     repoRoot.set(monorepoRoot)
+    // Every workspace crate opennotes-ffi depends on: a change in any of them must rebuild it.
     rustSources.from(
         monorepoRoot.dir("core/opennotes-core"), monorepoRoot.dir("core/opennotes-ffi"), monorepoRoot.dir("core/opennotes-math"),
+        monorepoRoot.dir("core/opennotes-sync"), monorepoRoot.dir("core/opennotes-sync-client"),
         monorepoRoot.file("Cargo.toml"), monorepoRoot.file("Cargo.lock"),
     )
     ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)

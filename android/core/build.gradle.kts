@@ -25,7 +25,11 @@ val hostLibName = when {
     System.getProperty("os.name").startsWith("Windows") -> "opennotes_ffi.dll"
     else -> "libopennotes_ffi.so"
 }
-val rustSources = listOf("core/opennotes-core", "core/opennotes-ffi", "core/opennotes-math", "Cargo.toml", "Cargo.lock").map { File(repoRoot, it) }
+// Every workspace crate opennotes-ffi depends on: a change in any of them must rebuild it.
+val rustSources = listOf(
+    "core/opennotes-core", "core/opennotes-ffi", "core/opennotes-math", "core/opennotes-sync", "core/opennotes-sync-client",
+    "Cargo.toml", "Cargo.lock",
+).map { File(repoRoot, it) }
 
 // Builds the Rust core for this machine: used to generate the bindings and by JVM unit tests.
 val buildRustHost by tasks.registering(Exec::class) {
