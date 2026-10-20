@@ -86,12 +86,19 @@ const CSS: &str = "
 .note-editor, .note-marker { font-size: 1.08em; }
 textview.note-editor.zoom-125 { font-size: 1.35em; }
 textview.note-editor.zoom-150 { font-size: 1.62em; }
+textview.note-editor.zoom-175 { font-size: 1.89em; }
 /* Text view children sit on the text baseline with their bottom edge; move them down by the
    font's descent so markers line up with the text. */
 .note-marker { transform: translateY(5px); }
 .note-check { transform: translateY(4px); }
 .navigation-sidebar row:drop(active) { background-color: alpha(var(--accent-bg-color), 0.25); box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
+/* A folder dragged onto the edge of another goes before / after it: a line, no highlight. */
+.navigation-sidebar row.drop-before:drop(active) { background: none; box-shadow: inset 0 2px var(--accent-bg-color); }
+.navigation-sidebar row.drop-after:drop(active) { background: none; box-shadow: inset 0 -2px var(--accent-bg-color); }
 .note-dates { font-size: 0.85em; }
+/* The sync icon turns while a pass runs (like the Android indicator). */
+@keyframes sync-turn { from { -gtk-icon-transform: rotate(0turn); } to { -gtk-icon-transform: rotate(-1turn); } }
+.sync-turning { animation: sync-turn 1.2s linear infinite; }
 
 /* The active folder and note use the accent color. */
 .folder-sidebar row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
@@ -137,6 +144,7 @@ pub fn run() -> glib::ExitCode {
         .build();
     app.connect_startup(|app| {
         install_resources();
+        app.connect_window_added(|_, window| add_pointer_cursors(window));
         let about = gio::SimpleAction::new("about", None);
         about.connect_activate(glib::clone!(
             #[weak]
@@ -176,6 +184,43 @@ pub fn snapshot(widget: &gtk::Widget, path: &std::path::Path) {
         Some(&gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)),
     );
     let _ = texture.save_to_png(path);
+}
+
+/// Shows the hand cursor over everything clickable in `window` (buttons, checkboxes – also the
+/// ones in notes –, switches, drop-downs). GTK has no CSS for cursors, so the widget under the
+/// pointer gets its cursor on first hover; this also covers widgets created later, in dialogs
+/// and popovers.
+pub fn add_pointer_cursors(window: &impl IsA<gtk::Widget>) {
+    let motion = gtk::EventControllerMotion::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let mark = |controller: &gtk::EventControllerMotion| {
+        let Some(event) = controller.current_event() else { return };
+        let (Some(surface), Some((x, y))) = (event.surface(), event.position()) else {
+            return;
+        };
+        // The window or one of its popovers: pick in the surface the pointer is on.
+        let Some(native) = gtk::Native::for_surface(&surface) else { return };
+        let (dx, dy) = native.surface_transform();
+        let mut widget = native.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT);
+        for _ in 0..4 {
+            let Some(w) = widget else { return };
+            if w.is::<gtk::Button>()
+                || w.is::<gtk::CheckButton>()
+                || w.is::<gtk::Switch>()
+                || w.is::<gtk::DropDown>()
+            {
+                if w.cursor().is_none() && w.is_sensitive() {
+                    w.set_cursor_from_name(Some("pointer"));
+                }
+                return;
+            }
+            widget = w.parent();
+        }
+    };
+    motion.connect_enter(move |c, _, _| mark(c));
+    motion.connect_motion(move |c, _, _| mark(c));
+    window.add_controller(motion);
 }
 
 /// Loads the app's style sheet and icons (compiled into the binary as a GResource).

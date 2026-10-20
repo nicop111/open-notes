@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use opennotes_app::Session;
+use opennotes_app::{DesktopSettings, NoteSort, Session};
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, derived,
 };
@@ -48,6 +48,11 @@ pub struct Window {
     list: gtk::ListBox,
     list_stack: gtk::Stack,
     list_items: RefCell<Vec<NoteSummary>>,
+    /// Preferences from `settings.json`, kept in memory (list rows read them often).
+    prefs: RefCell<DesktopSettings>,
+    sort_action: gio::SimpleAction,
+    group_action: gio::SimpleAction,
+    subfolder_notes_action: gio::SimpleAction,
     /// The row a Shift+click range starts from (the last plain or Ctrl click).
     select_anchor: RefCell<Option<String>>,
     list_title: adw::WindowTitle,
@@ -79,7 +84,8 @@ pub struct Window {
     sync: RefCell<Option<SyncWorker>>,
     sync_account: RefCell<Option<AccountInfo>>,
     sync_status: RefCell<SyncStatus>,
-    sync_button: gtk::Button,
+    /// Sync state next to undo/redo (like the Android app); hover explains it.
+    sync_icon: gtk::Image,
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
     find: FindBar,
     zoom_action: gio::SimpleAction,
@@ -211,6 +217,42 @@ fn format_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+fn sort_name(sort: NoteSort) -> &'static str {
+    match sort {
+        NoteSort::DateEdited => "edited",
+        NoteSort::DateCreated => "created",
+        NoteSort::Title => "title",
+    }
+}
+
+/// Pinned notes first, then by `sort` (newest first; titles A–Z, untitled last).
+fn sort_notes(notes: &mut [NoteSummary], sort: NoteSort) {
+    notes.sort_by(|a, b| {
+        b.pinned.cmp(&a.pinned).then_with(|| match sort {
+            NoteSort::DateEdited => b.updated_at.cmp(&a.updated_at),
+            NoteSort::DateCreated => b.created_at.cmp(&a.created_at),
+            NoteSort::Title => {
+                let key = |n: &NoteSummary| {
+                    let t = n.title.trim().to_lowercase();
+                    (t.is_empty(), t)
+                };
+                key(a).cmp(&key(b))
+            }
+        })
+    });
+}
+
+/// Drag-and-drop payload prefix of a folder (notes are dragged as plain ids).
+const FOLDER_DRAG: &str = "folder:";
+
+/// Where a dragged folder lands relative to the folder row it is dropped on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FolderDrop {
+    Before,
+    After,
+    Into,
+}
+
 /// Date group shown above list rows ("Today", "Previous 7 Days" …).
 fn date_group(ms: i64) -> String {
     let (Ok(date), Ok(now)) = (
@@ -257,7 +299,8 @@ impl Window {
         });
         this.connect();
         this.install_actions(app);
-        let zoom = this.session.borrow().settings().zoom;
+        this.install_list_actions();
+        let zoom = this.prefs.borrow().zoom;
         this.apply_zoom(zoom);
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
@@ -266,6 +309,7 @@ impl Window {
     }
 
     fn build(window: adw::ApplicationWindow, session: Session, editor: Rc<Editor>) -> Window {
+        let prefs = session.settings();
         // Folders column.
         let sidebar = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar", "folder-sidebar"])
@@ -283,6 +327,7 @@ impl Window {
         backup_section.append(Some("Import _Shared Note…"), Some("win.import-note"));
         primary_menu.append_section(None, &backup_section);
         let settings_section = gio::Menu::new();
+        settings_section.append(Some("Show Notes of _Subfolders"), Some("win.subfolder-notes"));
         settings_section.append(Some("S_ync…"), Some("win.sync"));
         settings_section.append(Some("Encryption _Password…"), Some("win.set-password"));
         settings_section.append(Some("_About Open Notes"), Some("app.about"));
@@ -294,10 +339,6 @@ impl Window {
             .tooltip_text("Main Menu")
             .build();
         sidebar_header.pack_end(&menu_button);
-        let sync_button = icon_button("emblem-synchronizing-symbolic", "Sync");
-        sync_button.set_action_name(Some("win.sync"));
-        sync_button.set_visible(false);
-        sidebar_header.pack_end(&sync_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_css_class("folders-pane");
         sidebar_view.add_top_bar(&sidebar_header);
@@ -307,6 +348,13 @@ impl Window {
                 .vexpand(true)
                 .build(),
         ));
+        // Folds the folders column away (narrow windows do that by themselves).
+        let hide_sidebar = icon_button("sidebar-show-symbolic", "Hide Folders");
+        hide_sidebar.set_halign(gtk::Align::End);
+        hide_sidebar.set_margin_end(6);
+        hide_sidebar.set_margin_top(6);
+        hide_sidebar.set_margin_bottom(6);
+        sidebar_view.add_bottom_bar(&hide_sidebar);
 
         // Notes column.
         // Multiple selection like a file browser: Ctrl+click toggles, Shift+click selects a range.
@@ -324,6 +372,28 @@ impl Window {
         let new_note = icon_button("document-new-symbolic", "New Note");
         new_note.set_action_name(Some("win.new-note"));
         list_header.pack_end(&new_note);
+        let view_menu = gio::Menu::new();
+        let sort_section = gio::Menu::new();
+        for (label, value) in [
+            ("Date _Edited", "edited"),
+            ("Date _Created", "created"),
+            ("_Title", "title"),
+        ] {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("win.sort"), Some(&value.to_variant()));
+            sort_section.append_item(&item);
+        }
+        view_menu.append_section(Some("Sort By"), &sort_section);
+        let group_section = gio::Menu::new();
+        group_section.append(Some("_Group"), Some("win.group"));
+        view_menu.append_section(None, &group_section);
+        list_header.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("view-sort-descending-symbolic")
+                .menu_model(&view_menu)
+                .tooltip_text("Sort and Group")
+                .build(),
+        );
         let search_button = gtk::ToggleButton::builder()
             .icon_name("edit-find-symbolic")
             .tooltip_text("Search")
@@ -387,6 +457,13 @@ impl Window {
             .build();
         editor_header.pack_end(&note_menu_button);
         editor_header.pack_end(&expand_button);
+        let sync_icon = gtk::Image::builder()
+            .icon_name("sync-done-symbolic")
+            .margin_start(6)
+            .margin_end(6)
+            .visible(false)
+            .build();
+        editor_header.pack_end(&sync_icon);
         editor_header.pack_end(&redo_button);
         editor_header.pack_end(&undo_button);
         editor.bind_undo_buttons(&undo_button, &redo_button);
@@ -460,10 +537,21 @@ impl Window {
             .min_sidebar_width(200.0)
             .max_sidebar_width(280.0)
             .build();
-        outer
-            .bind_property("collapsed", &show_sidebar, "visible")
-            .sync_create()
-            .build();
+        // "Show Folders" whenever the folders column is away: folded, or a narrow window.
+        let update_show_button = {
+            let show_sidebar = show_sidebar.clone();
+            move |outer: &adw::OverlaySplitView| {
+                show_sidebar.set_visible(outer.is_collapsed() || !outer.shows_sidebar());
+            }
+        };
+        update_show_button(&outer);
+        outer.connect_collapsed_notify(update_show_button.clone());
+        outer.connect_show_sidebar_notify(update_show_button);
+        hide_sidebar.connect_clicked(glib::clone!(
+            #[weak]
+            outer,
+            move |_| outer.set_show_sidebar(false)
+        ));
         outer
             .bind_property("show-sidebar", &show_sidebar, "active")
             .bidirectional()
@@ -495,6 +583,18 @@ impl Window {
             list,
             list_stack,
             list_items: RefCell::new(Vec::new()),
+            prefs: RefCell::new(prefs.clone()),
+            sort_action: gio::SimpleAction::new_stateful(
+                "sort",
+                Some(glib::VariantTy::STRING),
+                &sort_name(prefs.sort).to_variant(),
+            ),
+            group_action: gio::SimpleAction::new_stateful("group", None, &prefs.group.to_variant()),
+            subfolder_notes_action: gio::SimpleAction::new_stateful(
+                "subfolder-notes",
+                None,
+                &prefs.show_subfolder_notes.to_variant(),
+            ),
             select_anchor: RefCell::new(None),
             list_title,
             search_bar,
@@ -522,7 +622,7 @@ impl Window {
             sync: RefCell::new(None),
             sync_account: RefCell::new(None),
             sync_status: RefCell::new(SyncStatus::Off),
-            sync_button,
+            sync_icon,
             sync_dialog: RefCell::new(None),
             find,
             zoom_action,
@@ -893,10 +993,21 @@ impl Window {
                 if note.snippet.is_some() {
                     return None;
                 }
-                Some(if note.pinned && note.trashed_at.is_none() {
-                    "Pinned".into()
-                } else {
-                    date_group(note.updated_at)
+                if note.pinned && note.trashed_at.is_none() {
+                    return Some("Pinned".into());
+                }
+                let prefs = this.prefs.borrow();
+                if !prefs.group {
+                    // Only set apart from pinned notes.
+                    let any_pinned = items.first().is_some_and(|n| n.pinned && n.trashed_at.is_none());
+                    return any_pinned.then(|| "Notes".into());
+                }
+                // Grouped by whatever the list is sorted by.
+                Some(match prefs.sort {
+                    _ if note.trashed_at.is_some() => date_group(note.updated_at),
+                    NoteSort::DateEdited => date_group(note.updated_at),
+                    NoteSort::DateCreated => date_group(note.created_at),
+                    NoteSort::Title => opennotes_app::opennotes_core::text::title_group(&note.title),
                 })
             };
             let current = group(row.index());
@@ -1035,7 +1146,33 @@ impl Window {
             }
             glib::Propagation::Stop
         });
-        self.list.add_controller(list_keys);
+        // Moving through the list with the arrow keys shows each note at once (with Shift the
+        // keys extend the selection instead).
+        let list_nav = gtk::EventControllerKey::new();
+        let this = Rc::downgrade(self);
+        list_nav.connect_key_released(move |controller, key, _, state| {
+            let Some(this) = this.upgrade() else { return };
+            let navigation = [
+                gdk::Key::Up,
+                gdk::Key::Down,
+                gdk::Key::Page_Up,
+                gdk::Key::Page_Down,
+                gdk::Key::Home,
+                gdk::Key::End,
+            ];
+            let modifiers = gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK;
+            if !navigation.contains(&key) || state.intersects(modifiers) {
+                return;
+            }
+            let focused = controller
+                .widget()
+                .and_then(|list| list.focus_child())
+                .and_then(|w| w.downcast::<gtk::ListBoxRow>().ok());
+            if let Some(row) = focused {
+                this.click_note_row(&row, false, false);
+            }
+        });
+        self.list.add_controller(list_nav);
 
         // Clicks on note rows select like a file browser; GTK's own handling (which ignores the
         // modifiers when rows activate on a single click) never sees them. Claimed only on
@@ -1073,9 +1210,16 @@ impl Window {
             if surface.is_none() || surface != this.window.surface() {
                 return;
             }
-            let on_row = this
-                .window
-                .pick(x, y, gtk::PickFlags::DEFAULT)
+            let picked = this.window.pick(x, y, gtk::PickFlags::DEFAULT);
+            // Leaving the note (a click in the folders or notes column): it gives up the focus,
+            // so the text cursor goes away and Ctrl+F searches all notes again.
+            let in_note = picked.as_ref().is_some_and(|w| w.is_ancestor(&this.editor_page));
+            let focus_in_note = gtk::prelude::GtkWindowExt::focus(&this.window)
+                .is_some_and(|f| f.is_ancestor(&this.editor_page));
+            if !in_note && focus_in_note {
+                gtk::prelude::GtkWindowExt::set_focus(&this.window, None::<&gtk::Widget>);
+            }
+            let on_row = picked
                 .and_then(|w| w.ancestor(gtk::ListBoxRow::static_type()))
                 .is_some_and(|row| row.parent().as_ref() == Some(this.list.upcast_ref()));
             if !on_row {
@@ -1172,7 +1316,7 @@ impl Window {
             Box::new(|w| w.step_zoom(1)),
         );
         add("zoom-out", &["<Ctrl>minus"], Box::new(|w| w.step_zoom(-1)));
-        add("zoom-reset", &["<Ctrl>0"], Box::new(|w| w.set_zoom(1.0)));
+        add("zoom-reset", &["<Ctrl>0"], Box::new(|w| w.set_zoom(crate::editor::DEFAULT_ZOOM)));
         let this = Rc::downgrade(self);
         self.zoom_action.connect_change_state(move |_, value| {
             let (Some(this), Some(level)) = (this.upgrade(), value.and_then(|v| v.get::<String>()))
@@ -1309,6 +1453,8 @@ impl Window {
             "rename-folder",
             Box::new(|w, id| w.rename_folder_dialog(id)),
         );
+        with_folder("folder-up", Box::new(|w, id| w.step_folder(&id, -1)));
+        with_folder("folder-down", Box::new(|w, id| w.step_folder(&id, 1)));
         with_folder(
             "delete-folder",
             Box::new(|w, id| w.delete_folder_dialog(id)),
@@ -1388,9 +1534,10 @@ impl Window {
             let row = gtk::ListBoxRow::builder().child(&row_box).build();
             if let Some(id) = folder_id {
                 self.attach_folder_menu(&row, id);
+                self.attach_folder_drag(&row, id);
             }
             if matches!(filter, NoteFilter::Folder(_) | NoteFilter::Trash) {
-                self.attach_drop_target(&row, &filter);
+                self.attach_drop_target(&row, &filter, folder_id);
             }
             self.sidebar.append(&row);
             items.push(Some(SidebarItem {
@@ -1460,7 +1607,11 @@ impl Window {
                 &mut items,
                 Some("folder-symbolic"),
                 &f.folder.name,
-                Some(f.note_count),
+                Some(if self.prefs.borrow().show_subfolder_notes {
+                    f.note_count
+                } else {
+                    f.direct_count
+                }),
                 *depth,
                 NoteFilter::Folder(Some(f.folder.id.clone())),
                 Some(&f.folder.id),
@@ -1527,6 +1678,8 @@ impl Window {
         };
         item("New Subfolder…", "win.new-subfolder");
         item("Rename…", "win.rename-folder");
+        item("Move Up", "win.folder-up");
+        item("Move Down", "win.folder-down");
         item("Delete…", "win.delete-folder");
         let click = gtk::GestureClick::builder()
             .button(gdk::BUTTON_SECONDARY)
@@ -1548,20 +1701,166 @@ impl Window {
         row.add_controller(click);
     }
 
-    /// Notes can be dragged from the list onto folders, "Notes" and "Recently Deleted".
-    fn attach_drop_target(self: &Rc<Self>, row: &gtk::ListBoxRow, filter: &NoteFilter) {
+    /// Notes can be dragged from the list onto folders, "Notes" and "Recently Deleted"; folders
+    /// onto folders (upper / lower edge: before / after it, middle: into it) and onto "Notes"
+    /// (to the top level).
+    fn attach_drop_target(
+        self: &Rc<Self>,
+        row: &gtk::ListBoxRow,
+        filter: &NoteFilter,
+        folder_id: Option<&str>,
+    ) {
         let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+        // Where a dragged folder would land, shown as a line above or below the row.
+        let place = |y: f64, row: &gtk::ListBoxRow| -> FolderDrop {
+            let h = row.height().max(1) as f64;
+            if y < h * 0.3 {
+                FolderDrop::Before
+            } else if y > h * 0.7 {
+                FolderDrop::After
+            } else {
+                FolderDrop::Into
+            }
+        };
+        let is_folder_drag = |target: &gtk::DropTarget| {
+            target
+                .value()
+                .and_then(|v| v.get::<String>().ok())
+                .is_some_and(|v| v.starts_with(FOLDER_DRAG))
+        };
+        let row_ref = row.downgrade();
+        let has_folder = folder_id.is_some();
+        target.connect_motion(move |target, _, y| {
+            if let Some(row) = row_ref.upgrade() {
+                row.remove_css_class("drop-before");
+                row.remove_css_class("drop-after");
+                if has_folder && is_folder_drag(target) {
+                    match place(y, &row) {
+                        FolderDrop::Before => row.add_css_class("drop-before"),
+                        FolderDrop::After => row.add_css_class("drop-after"),
+                        FolderDrop::Into => {}
+                    }
+                }
+            }
+            gdk::DragAction::MOVE
+        });
+        let row_ref = row.downgrade();
+        target.connect_leave(move |_| {
+            if let Some(row) = row_ref.upgrade() {
+                row.remove_css_class("drop-before");
+                row.remove_css_class("drop-after");
+            }
+        });
         let this = Rc::downgrade(self);
         let filter = filter.clone();
-        target.connect_drop(move |_, value, _, _| {
-            let (Some(this), Ok(ids)) = (this.upgrade(), value.get::<String>()) else {
+        let folder_id = folder_id.map(str::to_owned);
+        let row_ref = row.downgrade();
+        target.connect_drop(move |_, value, _, y| {
+            let (Some(this), Ok(text)) = (this.upgrade(), value.get::<String>()) else {
                 return false;
             };
-            let ids: Vec<String> = ids.lines().map(str::to_owned).collect();
+            if let Some(moved) = text.strip_prefix(FOLDER_DRAG) {
+                let moved = moved.to_owned();
+                // After the drop has finished: the sidebar is rebuilt.
+                let place = match (&folder_id, row_ref.upgrade()) {
+                    (Some(target), Some(row)) => Some((target.clone(), place(y, &row))),
+                    (None, _) if filter == NoteFilter::Folder(None) => None,
+                    _ => return false,
+                };
+                glib::idle_add_local_once(move || this.drop_folder(&moved, place));
+                return true;
+            }
+            let ids: Vec<String> = text.lines().map(str::to_owned).collect();
             this.drop_notes(&ids, &filter);
             true
         });
         row.add_controller(target);
+    }
+
+    fn attach_folder_drag(self: &Rc<Self>, row: &gtk::ListBoxRow, folder_id: &str) {
+        let source = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .content(&gdk::ContentProvider::for_value(
+                &format!("{FOLDER_DRAG}{folder_id}").to_value(),
+            ))
+            .build();
+        let row_ref = row.downgrade();
+        source.connect_drag_begin(move |source, _| {
+            if let Some(row) = row_ref.upgrade() {
+                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), 0, 0);
+            }
+        });
+        row.add_controller(source);
+    }
+
+    /// Places a dragged folder relative to `place`'s folder, or at the end of the top level.
+    fn drop_folder(self: &Rc<Self>, id: &str, place: Option<(String, FolderDrop)>) {
+        if place.as_ref().is_some_and(|(target, _)| target == id) {
+            return;
+        }
+        let result = (|| -> Result<(), StoreError> {
+            let mut session = self.session.borrow_mut();
+            let store = &mut session.store;
+            let folders = store.folders()?;
+            let parent_of = |fid: &str| {
+                folders
+                    .iter()
+                    .find(|f| f.folder.id == fid)
+                    .and_then(|f| f.folder.parent_id.clone())
+            };
+            let (parent, anchor) = match &place {
+                None => (None, None),
+                Some((target, FolderDrop::Into)) => (Some(target.clone()), None),
+                Some((target, drop)) => (parent_of(target), Some((target.clone(), *drop))),
+            };
+            store.move_folder(id, parent.as_deref())?;
+            if store.folder(id)?.parent_id != parent {
+                return Ok(()); // would have put the folder inside itself
+            }
+            let siblings: Vec<String> = store
+                .folders()?
+                .into_iter()
+                .filter(|f| f.folder.parent_id == parent && f.folder.id != id)
+                .map(|f| f.folder.id)
+                .collect();
+            let index = match anchor {
+                Some((target, drop)) => {
+                    let at = siblings.iter().position(|f| *f == target).unwrap_or(siblings.len());
+                    at + usize::from(drop == FolderDrop::After)
+                }
+                None => siblings.len(),
+            };
+            store.reorder_folder(id, index)
+        })();
+        if let Err(e) = result {
+            self.toast(&e.to_string());
+        }
+        self.refresh_sidebar();
+        self.refresh_list();
+    }
+
+    /// "Move Up" / "Move Down": one place among the folder's siblings.
+    fn step_folder(self: &Rc<Self>, id: &str, delta: i32) {
+        let result = (|| -> Result<(), StoreError> {
+            let mut session = self.session.borrow_mut();
+            let store = &mut session.store;
+            let parent = store.folder(id)?.parent_id;
+            let siblings: Vec<String> = store
+                .folders()?
+                .into_iter()
+                .filter(|f| f.folder.parent_id == parent)
+                .map(|f| f.folder.id)
+                .collect();
+            let Some(at) = siblings.iter().position(|f| f == id) else {
+                return Ok(());
+            };
+            let to = (at as i32 + delta).clamp(0, siblings.len() as i32 - 1) as usize;
+            store.reorder_folder(id, to)
+        })();
+        if let Err(e) = result {
+            self.toast(&e.to_string());
+        }
+        self.refresh_sidebar();
     }
 
     /// Dragging a selected note drags all selected notes (ids joined by newlines).
@@ -1632,8 +1931,12 @@ impl Window {
         self.open_note(&id);
         self.inner.set_show_content(true);
         self.list.unselect_all();
-        if let Some(row) = self.list.row_at_index(index) {
+        // By id: saving the previous note may have moved the rows.
+        let position = self.list_items.borrow().iter().position(|n| n.id == id);
+        if let Some(row) = position.and_then(|i| self.list.row_at_index(i as i32)) {
             self.list.select_row(Some(&row));
+            // A rebuild dropped the focused row; keep the keyboard in the list.
+            row.grab_focus();
         }
     }
 
@@ -1853,10 +2156,20 @@ impl Window {
             self.show_search(&self.search_entry.text());
             return;
         }
-        let filter = self.filter.borrow().clone();
+        let filter = match self.filter.borrow().clone() {
+            NoteFilter::Folder(Some(id)) if !self.prefs.borrow().show_subfolder_notes => {
+                NoteFilter::FolderOnly(id)
+            }
+            f => f,
+        };
         let notes = self.session.borrow().store.notes(&filter);
         match notes {
-            Ok(notes) => self.fill_list(notes),
+            Ok(mut notes) => {
+                if filter != NoteFilter::Trash {
+                    sort_notes(&mut notes, self.prefs.borrow().sort);
+                }
+                self.fill_list(notes)
+            }
             Err(e) => self.toast(&e.to_string()),
         }
         self.sync_if_dirty();
@@ -2157,9 +2470,10 @@ impl Window {
         let menu = gio::Menu::new();
         let zoom = gio::Menu::new();
         for (label, value) in [
-            ("_Normal Text", "100"),
-            ("_Large Text", "125"),
-            ("_Larger Text", "150"),
+            ("_Small Text", "100"),
+            ("_Normal Text", "125"),
+            ("_Large Text", "150"),
+            ("L_arger Text", "175"),
         ] {
             let item = gio::MenuItem::new(Some(label), None);
             item.set_action_and_target_value(Some("win.zoom"), Some(&value.to_variant()));
@@ -2195,6 +2509,56 @@ impl Window {
         delete.append(Some("_Delete Note"), Some("win.delete-note"));
         menu.append_section(None, &delete);
         menu
+    }
+
+    /// Changes and saves the preferences.
+    fn update_prefs(&self, change: impl FnOnce(&mut DesktopSettings)) {
+        change(&mut self.prefs.borrow_mut());
+        let prefs = self.prefs.borrow().clone();
+        if let Err(e) = self.session.borrow().save_settings(&prefs) {
+            self.toast(&e.to_string());
+        }
+    }
+
+    fn install_list_actions(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.sort_action.connect_change_state(move |action, value| {
+            let (Some(this), Some(name)) = (this.upgrade(), value.and_then(|v| v.str())) else {
+                return;
+            };
+            let sort = match name {
+                "created" => NoteSort::DateCreated,
+                "title" => NoteSort::Title,
+                _ => NoteSort::DateEdited,
+            };
+            action.set_state(&sort_name(sort).to_variant());
+            this.update_prefs(|p| p.sort = sort);
+            this.refresh_list();
+        });
+        let this = Rc::downgrade(self);
+        self.group_action.connect_change_state(move |action, value| {
+            let (Some(this), Some(group)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+            else {
+                return;
+            };
+            action.set_state(&group.to_variant());
+            this.update_prefs(|p| p.group = group);
+            this.refresh_list();
+        });
+        let this = Rc::downgrade(self);
+        self.subfolder_notes_action.connect_change_state(move |action, value| {
+            let (Some(this), Some(show)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+            else {
+                return;
+            };
+            action.set_state(&show.to_variant());
+            this.update_prefs(|p| p.show_subfolder_notes = show);
+            this.refresh_sidebar();
+            this.refresh_list();
+        });
+        self.window.add_action(&self.sort_action);
+        self.window.add_action(&self.group_action);
+        self.window.add_action(&self.subfolder_notes_action);
     }
 
     // region Find in note and zoom
@@ -2235,11 +2599,7 @@ impl Window {
         }
         self.save_now();
         self.apply_zoom(zoom);
-        let mut settings = self.session.borrow().settings();
-        settings.zoom = zoom;
-        if let Err(e) = self.session.borrow().save_settings(&settings) {
-            self.toast(&e.to_string());
-        }
+        self.update_prefs(|p| p.zoom = zoom);
         // Rebuild the open note so list markers and formulas get the new size.
         let current = self.current.borrow().clone();
         if let Some(id) = current {
@@ -3035,6 +3395,44 @@ impl Window {
     }
 
     #[doc(hidden)]
+    pub fn test_action_with(&self, name: &str, value: &str) {
+        let _ = gtk::prelude::WidgetExt::activate_action(
+            &self.window,
+            &format!("win.{name}"),
+            Some(&value.to_variant()),
+        );
+    }
+
+    /// Folds the folders column (the button at its bottom).
+    #[doc(hidden)]
+    pub fn test_fold_sidebar(&self, folded: bool) {
+        self.outer.set_show_sidebar(!folded);
+    }
+
+    /// Drops the folder `name` before / after / into the folder `target` (as drag and drop does).
+    #[doc(hidden)]
+    pub fn test_place_folder(self: &Rc<Self>, name: &str, target: &str, how: &str) {
+        let id_of = |n: &str| {
+            self.session
+                .borrow()
+                .store
+                .folders()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|f| f.folder.name == n)
+                .map(|f| f.folder.id)
+        };
+        let drop = match how {
+            "before" => FolderDrop::Before,
+            "after" => FolderDrop::After,
+            _ => FolderDrop::Into,
+        };
+        if let (Some(id), Some(target)) = (id_of(name), id_of(target)) {
+            self.drop_folder(&id, Some((target, drop)));
+        }
+    }
+
+    #[doc(hidden)]
     pub fn test_show_text_options(&self, show: bool) {
         // The bar is: find row, formatting panel, buttons.
         if let Some(container) = self
@@ -3209,7 +3607,7 @@ impl Window {
                     dialog.set_status(&status);
                 }
                 *self.sync_status.borrow_mut() = status;
-                self.update_sync_button();
+                self.update_sync_icon();
             }
             SyncEvent::Account(account) => {
                 let joined = account.is_some() && self.sync_dialog.borrow().is_some();
@@ -3220,7 +3618,7 @@ impl Window {
                     self.toast("Sync is off – notes stay on this device");
                 }
                 *self.sync_account.borrow_mut() = account;
-                self.update_sync_button();
+                self.update_sync_icon();
             }
             SyncEvent::Devices(devices) => {
                 if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
@@ -3289,23 +3687,34 @@ impl Window {
         *self.loaded.borrow_mut() = Some(document);
     }
 
-    fn update_sync_button(&self) {
+    /// Same states and texts as the Android indicator: synced, synchronizing (turning) or
+    /// offline (problems count as offline: nothing reaches the server). Hidden while sync is off.
+    fn update_sync_icon(&self) {
         let status = self.sync_status.borrow();
         let configured = self.sync_account.borrow().is_some();
-        self.sync_button
-            .set_visible(configured || *status == SyncStatus::LoggedOut);
-        let icon = match &*status {
-            SyncStatus::Offline(_) => "network-offline-symbolic",
-            SyncStatus::Error(_) | SyncStatus::LoggedOut => "dialog-warning-symbolic",
-            _ => "emblem-synchronizing-symbolic",
+        let icon = &self.sync_icon;
+        icon.set_visible(configured || *status == SyncStatus::LoggedOut);
+        let (name, text) = match &*status {
+            SyncStatus::Syncing => ("sync-busy-symbolic", "Synchronizing…".to_owned()),
+            SyncStatus::Off | SyncStatus::UpToDate(_) => {
+                ("sync-done-symbolic", "All notes are up to date.".to_owned())
+            }
+            SyncStatus::Offline(_) => (
+                "sync-offline-symbolic",
+                "Offline – changes are kept on this device and sent later.".to_owned(),
+            ),
+            SyncStatus::LoggedOut => (
+                "sync-offline-symbolic",
+                "Not syncing: this device was logged out. Log in again in the menu → Sync.".to_owned(),
+            ),
+            SyncStatus::Error(e) => ("sync-offline-symbolic", format!("Not syncing: {e}")),
         };
-        self.sync_button.set_icon_name(icon);
-        self.sync_button
-            .set_tooltip_text(Some(&crate::sync_dialog::status_text(&status)));
+        icon.set_icon_name(Some(name));
+        icon.set_tooltip_text(Some(&text));
         if matches!(&*status, SyncStatus::Syncing) {
-            self.sync_button.add_css_class("dim-label");
+            icon.add_css_class("sync-turning");
         } else {
-            self.sync_button.remove_css_class("dim-label");
+            icon.remove_css_class("sync-turning");
         }
     }
 

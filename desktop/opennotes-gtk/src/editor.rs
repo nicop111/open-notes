@@ -130,10 +130,13 @@ pub struct Editor {
 const PAGE_MARGIN: f64 = 24.0;
 const INDENT_STEP: f64 = 28.0;
 /// Width reserved for a list marker; wrapped lines of list items start after it.
-const MARKER_WIDTH: f64 = 30.0;
+/// About 1.25 em, the proportions of the Android editor.
+const MARKER_WIDTH: f64 = 22.0;
 
 /// Zoom levels of the note text.
-pub const ZOOM_LEVELS: [f64; 3] = [1.0, 1.25, 1.5];
+pub const ZOOM_LEVELS: [f64; 4] = [1.0, 1.25, 1.5, 1.75];
+/// The standard text size ("Normal").
+pub const DEFAULT_ZOOM: f64 = 1.25;
 
 fn find_colors() -> (gdk::RGBA, gdk::RGBA, gdk::RGBA) {
     let dark = adw::StyleManager::default().is_dark();
@@ -1434,7 +1437,7 @@ impl Editor {
         let widget: gtk::Widget = match style {
             BlockStyle::Checklist => {
                 let check = gtk::CheckButton::new();
-                check.set_margin_end(6);
+                check.set_margin_end(2);
                 check.add_css_class("note-check");
                 let this = Rc::downgrade(self);
                 check.connect_toggled(move |c| {
@@ -1450,8 +1453,8 @@ impl Editor {
                 } else {
                     "•"
                 }));
-                label.set_margin_end(8);
-                label.set_width_chars(2);
+                label.set_margin_end(4);
+                label.set_width_chars(1);
                 // Bullets start at the text's left edge; numbers are right-aligned so their
                 // dots line up (9. / 10.).
                 label.set_xalign(if style == BlockStyle::Numbered { 1.0 } else { 0.0 });

@@ -60,6 +60,10 @@ fn main() -> glib::ExitCode {
         for title in ["Second", "Third"] {
             session.store.create_note(None, &NoteDocument::from_plain_text(&format!("{title}\nbody"))).unwrap();
         }
+        session.store.create_note(None, &NoteDocument::from_plain_text("Apples\nbody")).unwrap();
+        for name in ["Work", "Home", "Trips"] {
+            session.store.create_folder(name, None).unwrap();
+        }
         let window = Window::new(app, session);
         window.window.set_default_size(1400, 900);
         window.window.present();
@@ -76,6 +80,9 @@ fn main() -> glib::ExitCode {
             ("5-context-menu", Box::new(|w| w.test_context_menu("Third"))),
             ("6-pinned-both", Box::new(|w| w.test_action("notes-pin"))),
             ("7-deleted-both", Box::new(|w| { w.test_select_notes(&["Second", "Third"]); w.test_context_menu("Second"); w.test_action("notes-delete"); })),
+            ("8-sorted-by-title", Box::new(|w| { w.test_action("notes-undo-trash"); w.test_action_with("sort", "title"); })),
+            ("9-folders-reordered", Box::new(|w| { w.test_place_folder("Trips", "Work", "before"); w.test_place_folder("Home", "Work", "into"); })),
+            ("10-folders-folded", Box::new(|w| { w.test_action_with("sort", "edited"); w.test_fold_sidebar(true); })),
         ];
         let index = Rc::new(Cell::new(0usize));
         let (app, out) = (app.clone(), out.clone());

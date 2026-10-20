@@ -204,19 +204,45 @@ pub(crate) fn store_password(paths: &AppPaths, key: &[u8], password: &str) -> Re
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSettings {
-    /// Text size of notes: 1.0, 1.25 or 1.5.
+    /// Text size of notes: 1.0 (small), 1.25 (normal), 1.5 or 1.75.
     #[serde(default = "default_zoom")]
     pub zoom: f64,
+    /// Order of the note list.
+    #[serde(default)]
+    pub sort: NoteSort,
+    /// Group the note list by the sort field (dates, or first letters for titles).
+    #[serde(default = "yes")]
+    pub group: bool,
+    /// A folder also lists (and counts) the notes of its subfolders.
+    #[serde(default = "yes")]
+    pub show_subfolder_notes: bool,
+}
+
+/// Order of the note list (pinned notes always come first).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteSort {
+    #[default]
+    DateEdited,
+    DateCreated,
+    Title,
 }
 
 fn default_zoom() -> f64 {
-    1.0
+    1.25
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for DesktopSettings {
     fn default() -> Self {
         DesktopSettings {
             zoom: default_zoom(),
+            sort: NoteSort::default(),
+            group: true,
+            show_subfolder_notes: true,
         }
     }
 }
