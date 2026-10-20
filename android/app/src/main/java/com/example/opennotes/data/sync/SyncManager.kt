@@ -133,10 +133,16 @@ class SyncManager(
 
             override fun onLost(network: Network) {
                 if (account.value == null) return
-                // Another network may take over right away (Wi-Fi → mobile); onAvailable follows.
-                if (connectivity.activeNetwork == null) {
-                    stopListener()
+                stopListener()
+                // Android may still report the lost network as active at this moment.
+                val other = connectivity.activeNetwork?.takeIf { it != network }
+                if (other == null) {
                     _status.value = SyncStatus.Offline("No network connection")
+                } else {
+                    // Another network took over (e.g. Wi-Fi → mobile data): whether the server is
+                    // reachable from there (a home server is not) shows the next pass.
+                    if (foreground) startListener()
+                    requestSync()
                 }
             }
         })
@@ -157,7 +163,9 @@ class SyncManager(
             _status.value = SyncStatus.Off
             return@withLock
         }
-        _status.value = SyncStatus.Syncing
+        // While offline, attempts (which may take until the connect timeout) keep showing
+        // "offline" until one succeeds.
+        if (_status.value !is SyncStatus.Offline) _status.value = SyncStatus.Syncing
         _status.value = try {
             val report = syncOnce(store)
             report.problems.forEach { Log.w(TAG, it) }
@@ -216,7 +224,9 @@ class SyncManager(
                         when (event) {
                             is SyncListenerEvent.Connected, is SyncListenerEvent.Seq,
                             is SyncListenerEvent.Unauthorized -> requestSync()
-                            is SyncListenerEvent.Disconnected -> Unit
+                            // The connection to the server broke: a pass shows at once whether
+                            // the server is still reachable (and marks us offline if not).
+                            is SyncListenerEvent.Disconnected -> requestSync()
                         }
                     }
                 })
