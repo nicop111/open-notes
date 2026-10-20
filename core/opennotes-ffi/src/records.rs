@@ -334,6 +334,30 @@ pub fn folder_path(
     core::folders::folder_path(&folder_id, &pairs(parents), below.as_deref())
 }
 
+/// One sibling folder in display order, for [`reorder_folders`].
+#[derive(uniffi::Record)]
+pub struct FolderOrder {
+    pub id: String,
+    pub sort_order: i32,
+}
+
+/// Moves `moved_id` to position `to` among its siblings; returns the folders whose `sortOrder`
+/// changes, with their new value.
+#[uniffi::export]
+pub fn reorder_folders(siblings: Vec<FolderOrder>, moved_id: String, to: u32) -> Vec<FolderOrder> {
+    let pairs: Vec<(String, i32)> = siblings.into_iter().map(|f| (f.id, f.sort_order)).collect();
+    core::folders::reorder_siblings(&pairs, &moved_id, to as usize)
+        .into_iter()
+        .map(|(id, sort_order)| FolderOrder { id, sort_order })
+        .collect()
+}
+
+/// Group of a note in a list sorted by title: its upper-cased first letter, or `#`.
+#[uniffi::export]
+pub fn title_group(title: String) -> String {
+    core::text::title_group(&title)
+}
+
 #[uniffi::export]
 pub fn backup_format() -> String {
     r::BACKUP_FORMAT.into()

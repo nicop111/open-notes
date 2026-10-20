@@ -82,6 +82,13 @@ fn notes_folders_tags_and_search() {
         vec!["Roadmap"]
     );
     assert_eq!(titles(&s, &NoteFilter::Folder(None)), vec!["Groceries"]);
+    // Without the notes of subfolders.
+    assert!(titles(&s, &NoteFilter::FolderOnly(work.id.clone())).is_empty());
+    assert_eq!(
+        titles(&s, &NoteFilter::FolderOnly(projects.id.clone())),
+        vec!["Roadmap"]
+    );
+    assert_eq!(s.folders().unwrap()[0].direct_count, 0);
     let counts: Vec<_> = s
         .folders()
         .unwrap()
@@ -301,4 +308,22 @@ fn attachments_backup_and_shared_notes() {
     // Permanent deletion removes the attachment files too.
     target.delete_note_permanently(&copy).unwrap();
     assert!(target.attachment_bytes(&new_attachment).unwrap().is_none());
+}
+
+#[test]
+fn folders_can_be_reordered() {
+    let (mut s, _, _) = store("reorder");
+    for name in ["A", "B", "C"] {
+        s.create_folder(name, None).unwrap();
+    }
+    let names = |s: &Store| -> Vec<String> {
+        s.folders().unwrap().into_iter().map(|f| f.folder.name).collect()
+    };
+    let c = s.folders().unwrap()[2].folder.clone();
+    s.reorder_folder(&c.id, 0).unwrap();
+    assert_eq!(names(&s), vec!["C", "A", "B"]);
+    let moved = s.folder(&c.id).unwrap();
+    assert_eq!((moved.sort_order, moved.revision), (1, 2));
+    s.reorder_folder(&c.id, 9).unwrap();
+    assert_eq!(names(&s), vec!["A", "B", "C"]);
 }

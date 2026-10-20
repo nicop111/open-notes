@@ -93,6 +93,8 @@ pub enum NoteFilter {
     All,
     /// A folder and all its subfolders; `None` is the default "Notes" folder.
     Folder(Option<String>),
+    /// Only the notes directly in this folder (the setting to hide notes of subfolders).
+    FolderOnly(String),
     Tag(String),
     Smart(String),
     Trash,
@@ -123,6 +125,8 @@ pub struct FolderInfo {
     pub folder: Folder,
     /// Notes in this folder and all its subfolders.
     pub note_count: u32,
+    /// Notes directly in this folder.
+    pub direct_count: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -373,6 +377,7 @@ impl Store {
                 FolderInfo {
                     folder: f.clone(),
                     note_count,
+                    direct_count: direct.get(&f.id).copied().unwrap_or(0),
                 }
             })
             .collect())
@@ -462,6 +467,30 @@ impl Store {
         self.put_folder(&f)
     }
 
+    /// Moves a folder to position `to` among the folders with the same parent (display order).
+    pub fn reorder_folder(&mut self, id: &str, to: usize) -> Result<()> {
+        let moved = self.folder(id)?;
+        let siblings: Vec<(String, i32)> = self
+            .folders()?
+            .into_iter()
+            .map(|i| i.folder)
+            .filter(|f| f.parent_id == moved.parent_id)
+            .map(|f| (f.id, f.sort_order))
+            .collect();
+        let changes = opennotes_core::folders::reorder_siblings(&siblings, id, to);
+        self.transaction(|s| {
+            let now = s.now();
+            for (fid, order) in &changes {
+                let mut f = s.folder(fid)?;
+                f.sort_order = *order;
+                f.updated_at = now;
+                f.revision += 1;
+                s.put_folder(&f)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Like Apple Notes: deleting a folder moves its notes (and those of subfolders) to Recently
     /// Deleted and tombstones the folders.
     pub fn delete_folder(&mut self, id: &str) -> Result<()> {
@@ -516,6 +545,12 @@ impl Store {
                     ids,
                 )
             }
+            NoteFilter::FolderOnly(id) => query(
+                format!(
+                    "SELECT {SUMMARY_COLUMNS} FROM notes n WHERE {ALIVE} AND n.folder_id = ?1 {ORDER}"
+                ),
+                vec![id.clone()],
+            ),
             NoteFilter::Tag(tag) => query(
                 format!(
                     "SELECT {SUMMARY_COLUMNS} FROM notes n JOIN note_tags t ON t.note_id = n.id WHERE {ALIVE} AND t.tag = ?1 {ORDER}"

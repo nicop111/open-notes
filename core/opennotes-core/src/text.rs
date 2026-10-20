@@ -24,6 +24,15 @@ pub fn is_whitespace(c: char) -> bool {
     )
 }
 
+/// Group of a note in a list sorted by title: the upper-cased first letter of the title, or `#`
+/// for titles that start with something else (digits, symbols, emoji) or are empty.
+pub fn title_group(title: &str) -> String {
+    match trim(title).chars().next() {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().collect(),
+        _ => "#".into(),
+    }
+}
+
 pub fn is_blank(s: &str) -> bool {
     s.chars().all(is_whitespace)
 }
@@ -70,6 +79,15 @@ pub fn take_utf16(s: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_groups() {
+        assert_eq!(title_group("  apple pie"), "A");
+        assert_eq!(title_group("Über"), "Ü");
+        assert_eq!(title_group("2024 plans"), "#");
+        assert_eq!(title_group("😀 fun"), "#");
+        assert_eq!(title_group(""), "#");
+    }
 
     #[test]
     fn utf16_offsets() {

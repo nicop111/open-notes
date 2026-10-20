@@ -53,6 +53,27 @@ pub fn folder_path(
     path
 }
 
+/// Moves `moved_id` to position `to` among its siblings and returns the new `sortOrder` of every
+/// sibling whose order changed. `siblings` are `(id, sortOrder)` in their current display order
+/// (including `moved_id`); they are renumbered 1, 2, 3 … so equal or sparse values from older
+/// clients are cleaned up on the way. `to` is clamped to the sibling list.
+pub fn reorder_siblings(siblings: &[(String, i32)], moved_id: &str, to: usize) -> Vec<(String, i32)> {
+    let Some(from) = siblings.iter().position(|(id, _)| id == moved_id) else {
+        return Vec::new();
+    };
+    let mut order: Vec<&(String, i32)> = siblings.iter().collect();
+    let moved = order.remove(from);
+    order.insert(to.min(order.len()), moved);
+    order
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, old))| {
+            let new = i as i32 + 1;
+            (new != *old).then(|| (id.clone(), new))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +98,24 @@ mod tests {
             vec!["work", "projects", "meetings", "alpha"]
         );
         assert_eq!(folder_subtree("home", &tree()), vec!["home"]);
+    }
+
+    #[test]
+    fn reorder_renumbers_changed_siblings() {
+        let siblings: Vec<(String, i32)> = [("a", 1), ("b", 2), ("c", 3), ("d", 4)]
+            .into_iter()
+            .map(|(id, o)| (id.to_owned(), o))
+            .collect();
+        let s = |v: &[(&str, i32)]| -> Vec<(String, i32)> {
+            v.iter().map(|(id, o)| (id.to_string(), *o)).collect()
+        };
+        assert_eq!(reorder_siblings(&siblings, "d", 1), s(&[("d", 2), ("b", 3), ("c", 4)]));
+        assert_eq!(reorder_siblings(&siblings, "a", 9), s(&[("b", 1), ("c", 2), ("d", 3), ("a", 4)]));
+        assert_eq!(reorder_siblings(&siblings, "b", 1), vec![]);
+        assert_eq!(reorder_siblings(&siblings, "x", 0), vec![]);
+        // Equal values (e.g. from an older client) get distinct ones.
+        let same: Vec<(String, i32)> = vec![("a".into(), 1), ("b".into(), 1)];
+        assert_eq!(reorder_siblings(&same, "a", 0), s(&[("b", 2)]));
         assert_eq!(
             folder_path("alpha", &tree(), None),
             vec!["work", "projects", "alpha"]
