@@ -15,6 +15,8 @@ pub struct SyncDialog {
     spinner: adw::Spinner,
     inputs: Vec<gtk::Widget>,
     status_row: Option<adw::ActionRow>,
+    /// The last action was "Create Account" (for the error hint).
+    creating: std::cell::Cell<bool>,
     /// The account's devices (only when sync is set up).
     devices: Option<adw::PreferencesGroup>,
     device_rows: std::cell::RefCell<Vec<adw::ActionRow>>,
@@ -157,8 +159,10 @@ impl SyncDialog {
                 content.append(&group);
 
                 let new_group = adw::PreferencesGroup::builder()
-                    .title("New Account")
-                    .description("Only needed to create an account. If you forget the password, notes cannot be recovered on new devices.")
+                    .description(
+                        "If you forget the password, notes cannot be recovered on new devices.",
+                    )
+                    .visible(false)
                     .build();
                 let repeat = adw::PasswordEntryRow::builder()
                     .title("Repeat Password")
@@ -171,53 +175,73 @@ impl SyncDialog {
                 content.append(&new_group);
                 content.append(&error);
 
-                let login = gtk::Button::builder()
-                    .label("_Log In")
-                    .use_underline(true)
+                // One mode at a time, one action button: logging in and creating an account must
+                // never be confused (a login to a server without the account fails confusingly).
+                let login_mode = gtk::ToggleButton::with_mnemonic("_Log in");
+                login_mode.set_active(true);
+                let create_mode = gtk::ToggleButton::with_mnemonic("_New account");
+                create_mode.set_group(Some(&login_mode));
+                let modes = gtk::Box::builder()
+                    .css_classes(["linked"])
+                    .halign(gtk::Align::Center)
+                    .homogeneous(true)
+                    .build();
+                modes.append(&login_mode);
+                modes.append(&create_mode);
+                content.prepend(&modes);
+                let action = gtk::Button::builder()
+                    .label("Log In")
                     .css_classes(["suggested-action"])
                     .build();
-                let register = gtk::Button::with_mnemonic("_Create Account");
+                {
+                    let (action, new_group, error) =
+                        (action.clone(), new_group.clone(), error.clone());
+                    create_mode.connect_toggled(move |button| {
+                        let creating = button.is_active();
+                        new_group.set_visible(creating);
+                        action.set_label(if creating { "Create Account" } else { "Log In" });
+                        error.set_visible(false);
+                    });
+                }
                 for widget in [
                     server.upcast_ref::<gtk::Widget>(),
                     username.upcast_ref(),
                     password.upcast_ref(),
                     repeat.upcast_ref(),
                     invite.upcast_ref(),
-                    login.upcast_ref(),
-                    register.upcast_ref(),
+                    login_mode.upcast_ref(),
+                    create_mode.upcast_ref(),
+                    action.upcast_ref(),
                 ] {
                     inputs.push(widget.clone());
                 }
-                let fields = (server.clone(), username.clone(), password.clone());
+                // Enter in any field runs the action of the current mode.
+                for row in [&server, &username, &invite] {
+                    let action = action.clone();
+                    row.connect_entry_activated(move |_| action.emit_clicked());
+                }
+                for row in [&password, &repeat] {
+                    let action = action.clone();
+                    row.connect_entry_activated(move |_| action.emit_clicked());
+                }
+                let fields = (server, username, password, repeat, invite, create_mode);
                 let (w, handle) = (Rc::downgrade(window), this_weak.clone());
-                login.connect_clicked(move |_| {
+                action.connect_clicked(move |_| {
                     let (Some(w), Some(this)) = (
                         w.upgrade(),
                         handle.borrow().as_ref().and_then(|h| h.upgrade()),
                     ) else {
                         return;
                     };
-                    let (server, username, password) = &fields;
+                    let (server, username, password, repeat, invite, create_mode) = &fields;
                     if let Some(problem) = check(&server.text(), &username.text(), &password.text())
                     {
                         return this.show_error(problem);
                     }
-                    this.set_busy(true);
-                    w.sync_login(&server.text(), &username.text(), &password.text());
-                });
-                let fields = (server, username, password, repeat, invite);
-                let (w, handle) = (Rc::downgrade(window), this_weak.clone());
-                register.connect_clicked(move |_| {
-                    let (Some(w), Some(this)) = (
-                        w.upgrade(),
-                        handle.borrow().as_ref().and_then(|h| h.upgrade()),
-                    ) else {
-                        return;
-                    };
-                    let (server, username, password, repeat, invite) = &fields;
-                    if let Some(problem) = check(&server.text(), &username.text(), &password.text())
-                    {
-                        return this.show_error(problem);
+                    if !create_mode.is_active() {
+                        this.creating.set(false);
+                        this.set_busy(true);
+                        return w.sync_login(&server.text(), &username.text(), &password.text());
                     }
                     if password.text().chars().count() < 8 {
                         return this.show_error(
@@ -227,6 +251,7 @@ impl SyncDialog {
                     if password.text() != repeat.text() {
                         return this.show_error("The passwords do not match.");
                     }
+                    this.creating.set(true);
                     this.set_busy(true);
                     let invite = invite.text();
                     w.sync_register(
@@ -236,8 +261,7 @@ impl SyncDialog {
                         Some(invite.as_str()).filter(|i| !i.trim().is_empty()),
                     );
                 });
-                buttons.append(&register);
-                buttons.append(&login);
+                buttons.append(&action);
             }
         }
         content.append(&buttons);
@@ -255,6 +279,7 @@ impl SyncDialog {
             spinner,
             inputs,
             status_row,
+            creating: Default::default(),
             devices,
             device_rows: Default::default(),
             window: Rc::downgrade(window),
@@ -267,7 +292,13 @@ impl SyncDialog {
 
     pub fn show_error(&self, message: &str) {
         self.set_busy(false);
-        self.error.set_label(message);
+        let message = if !self.creating.get() && message == "wrong username or password" {
+            "Wrong username or password. No account on this server yet? Choose “New account” above."
+                .to_owned()
+        } else {
+            message.to_owned()
+        };
+        self.error.set_label(&message);
         self.error.set_visible(true);
     }
 
