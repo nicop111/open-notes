@@ -48,6 +48,8 @@ pub struct Window {
     list: gtk::ListBox,
     list_stack: gtk::Stack,
     list_items: RefCell<Vec<NoteSummary>>,
+    /// The row a Shift+click range starts from (the last plain or Ctrl click).
+    select_anchor: RefCell<Option<String>>,
     list_title: adw::WindowTitle,
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
@@ -493,6 +495,7 @@ impl Window {
             list,
             list_stack,
             list_items: RefCell::new(Vec::new()),
+            select_anchor: RefCell::new(None),
             list_title,
             search_bar,
             search_entry,
@@ -1034,6 +1037,53 @@ impl Window {
         });
         self.list.add_controller(list_keys);
 
+        // Clicks on note rows select like a file browser; GTK's own handling (which ignores the
+        // modifiers when rows activate on a single click) never sees them. Claimed only on
+        // release, so dragging rows still works.
+        let rows_click = gtk::GestureClick::builder()
+            .button(1)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let this = Rc::downgrade(self);
+        rows_click.connect_released(move |gesture, _, _, y| {
+            let Some(this) = this.upgrade() else { return };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let state = gesture.current_event_state();
+            match this.list.row_at_y(y as i32) {
+                Some(row) => this.click_note_row(
+                    &row,
+                    state.contains(gdk::ModifierType::CONTROL_MASK),
+                    state.contains(gdk::ModifierType::SHIFT_MASK),
+                ),
+                None => this.collapse_selection(),
+            }
+        });
+        self.list.add_controller(rows_click);
+
+        // A click anywhere else in the window ends a multiple selection.
+        let outside_click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let this = Rc::downgrade(self);
+        outside_click.connect_pressed(move |gesture, _, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            // Popovers (the right-click menu) and dialogs have their own surface.
+            let surface = gesture.current_event().and_then(|e| e.surface());
+            if surface.is_none() || surface != this.window.surface() {
+                return;
+            }
+            let on_row = this
+                .window
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|w| w.ancestor(gtk::ListBoxRow::static_type()))
+                .is_some_and(|row| row.parent().as_ref() == Some(this.list.upcast_ref()));
+            if !on_row {
+                this.collapse_selection();
+            }
+        });
+        self.window.add_controller(outside_click);
+
         let this = Rc::downgrade(self);
         self.pin_action.connect_change_state(move |action, value| {
             let (Some(this), Some(pinned)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
@@ -1542,6 +1592,61 @@ impl Window {
             NoteFilter::Folder(folder) => self.move_notes(ids, folder.clone()),
             NoteFilter::Trash => self.trash_notes(ids),
             _ => {}
+        }
+    }
+
+    /// A left click on a note row: Ctrl toggles the row, Shift selects the range from the
+    /// anchor (Ctrl+Shift adds it), a plain click selects only this note and opens it.
+    fn click_note_row(self: &Rc<Self>, row: &gtk::ListBoxRow, ctrl: bool, shift: bool) {
+        let index = row.index();
+        let Some(id) = self.list_items.borrow().get(index as usize).map(|n| n.id.clone()) else {
+            return;
+        };
+        row.grab_focus();
+        if shift {
+            let anchor = self
+                .select_anchor
+                .borrow()
+                .as_ref()
+                .or(self.current.borrow().as_ref())
+                .and_then(|a| self.list_items.borrow().iter().position(|n| &n.id == a))
+                .map_or(index, |i| i as i32);
+            if !ctrl {
+                self.list.unselect_all();
+            }
+            for i in anchor.min(index)..=anchor.max(index) {
+                self.list.select_row(self.list.row_at_index(i).as_ref());
+            }
+            return;
+        }
+        *self.select_anchor.borrow_mut() = Some(id.clone());
+        if ctrl {
+            if row.is_selected() {
+                self.list.unselect_row(row);
+            } else {
+                self.list.select_row(Some(row));
+            }
+            return;
+        }
+        // Open first: saving the previous note rebuilds the list and selects the open note.
+        self.open_note(&id);
+        self.inner.set_show_content(true);
+        self.list.unselect_all();
+        if let Some(row) = self.list.row_at_index(index) {
+            self.list.select_row(Some(&row));
+        }
+    }
+
+    /// Ends a multiple selection: only the open note stays selected.
+    fn collapse_selection(&self) {
+        if self.list.selected_rows().len() <= 1 {
+            return;
+        }
+        self.list.unselect_all();
+        let current = self.current.borrow().clone();
+        let index = current.and_then(|c| self.list_items.borrow().iter().position(|n| n.id == c));
+        if let Some(i) = index {
+            self.list.select_row(self.list.row_at_index(i as i32).as_ref());
         }
     }
 
@@ -2881,6 +2986,21 @@ impl Window {
     pub fn test_find(&self, query: &str) {
         self.find.toggle.set_active(true);
         self.find.entry.set_text(query);
+    }
+
+    /// A left click on the note with this title, with or without Ctrl/Shift.
+    #[doc(hidden)]
+    pub fn test_click_note(self: &Rc<Self>, title: &str, ctrl: bool, shift: bool) {
+        let index = self.list_items.borrow().iter().position(|n| n.title == title);
+        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
+            self.click_note_row(&row, ctrl, shift);
+        }
+    }
+
+    /// A click outside the note rows.
+    #[doc(hidden)]
+    pub fn test_click_outside(&self) {
+        self.collapse_selection();
     }
 
     /// Selects the notes with these titles in the list (as Ctrl+click would).

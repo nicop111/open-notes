@@ -125,7 +125,8 @@ pub struct Editor {
     host: Rc<dyn EditorHost>,
 }
 
-/// Horizontal geometry of the note text in pixels at zoom 1.
+/// Horizontal geometry of the note text in pixels at zoom 1. A tag's left margin replaces the
+/// view's (the page margin), it does not add to it.
 const PAGE_MARGIN: f64 = 24.0;
 const INDENT_STEP: f64 = 28.0;
 /// Width reserved for a list marker; wrapped lines of list items start after it.
@@ -572,9 +573,9 @@ impl Editor {
         }
         for n in 0..=MAX_INDENT {
             let tag = self.tag(&format!("hang:{n}"));
-            tag.set_left_margin(px(
-                PAGE_MARGIN + (INDENT_STEP * n as f64 + MARKER_WIDTH) * zoom
-            ));
+            // A negative indent is a hanging indent: the first line (the marker) starts at the
+            // margin, wrapped lines start after the marker.
+            tag.set_left_margin(px(PAGE_MARGIN + INDENT_STEP * n as f64 * zoom));
             tag.set_indent(-px(MARKER_WIDTH * zoom));
         }
     }
@@ -1451,7 +1452,9 @@ impl Editor {
                 }));
                 label.set_margin_end(8);
                 label.set_width_chars(2);
-                label.set_xalign(1.0);
+                // Bullets start at the text's left edge; numbers are right-aligned so their
+                // dots line up (9. / 10.).
+                label.set_xalign(if style == BlockStyle::Numbered { 1.0 } else { 0.0 });
                 label.add_css_class("note-marker");
                 label.upcast()
             }
