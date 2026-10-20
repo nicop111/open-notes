@@ -118,7 +118,30 @@ pub struct Editor {
     /// `rise:<px>` tags that lower formulas by their descent (text views put the bottom of
     /// embedded widgets on the baseline and ignore widget baselines).
     rise_tags: RefCell<HashMap<i32, gtk::TextTag>>,
+    /// Text size factor (1.0, 1.25, 1.5); indents and list markers scale with it.
+    zoom: Cell<f64>,
+    /// Find in note: the hits as character offsets and the current one.
+    find: RefCell<(Vec<(i32, i32)>, usize)>,
     host: Rc<dyn EditorHost>,
+}
+
+/// Horizontal geometry of the note text in pixels at zoom 1.
+const PAGE_MARGIN: f64 = 24.0;
+const INDENT_STEP: f64 = 28.0;
+/// Width reserved for a list marker; wrapped lines of list items start after it.
+const MARKER_WIDTH: f64 = 30.0;
+
+/// Zoom levels of the note text.
+pub const ZOOM_LEVELS: [f64; 3] = [1.0, 1.25, 1.5];
+
+fn find_colors() -> (gdk::RGBA, gdk::RGBA, gdk::RGBA) {
+    let dark = adw::StyleManager::default().is_dark();
+    let parse = |hex: &str| gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLUE);
+    (
+        parse(crate::palette::primary_container(dark)),
+        parse(crate::palette::primary(dark)),
+        parse(crate::palette::on_primary(dark)),
+    )
 }
 
 fn style_tag_name(style: BlockStyle) -> String {
@@ -221,6 +244,8 @@ impl Editor {
             tables: RefCell::new(Vec::new()),
             rise_tags: RefCell::new(HashMap::new()),
             images: RefCell::new(Vec::new()),
+            zoom: Cell::new(1.0),
+            find: RefCell::new((Vec::new(), 0)),
             host,
         });
         editor.create_tags();
@@ -241,6 +266,14 @@ impl Editor {
         // Recolor links when switching between light and dark.
         let buffer = editor.buffer.clone();
         adw::StyleManager::default().connect_dark_notify(move |_| {
+            let (hit, current, on_current) = find_colors();
+            if let Some(tag) = buffer.tag_table().lookup("find") {
+                tag.set_background_rgba(Some(&hit));
+            }
+            if let Some(tag) = buffer.tag_table().lookup("find-current") {
+                tag.set_background_rgba(Some(&current));
+                tag.set_foreground_rgba(Some(&on_current));
+            }
             buffer.tag_table().foreach(|tag| {
                 if tag
                     .name()
@@ -384,6 +417,79 @@ impl Editor {
         self.dates_revealer.set_reveal_child(false);
     }
 
+    // region Find in note
+
+    /// Highlights every occurrence of `query` (case-insensitive) and makes the first one at or
+    /// after the cursor current. Returns (current index, count); index is 0-based.
+    pub fn find(&self, query: &str) -> (usize, usize) {
+        self.clear_find_tags();
+        let mut hits = Vec::new();
+        if !query.is_empty() {
+            let mut from = self.buffer.start_iter();
+            let flags = gtk::TextSearchFlags::CASE_INSENSITIVE | gtk::TextSearchFlags::TEXT_ONLY;
+            while let Some((s, e)) = from.forward_search(query, flags, None) {
+                hits.push((s.offset(), e.offset()));
+                from = e;
+            }
+        }
+        let cursor = self.cursor_offset();
+        let current = hits.iter().position(|(s, _)| *s >= cursor).unwrap_or(0);
+        *self.find.borrow_mut() = (hits, current);
+        self.show_find(false)
+    }
+
+    /// Moves to the next (`delta` 1) or previous (-1) hit.
+    pub fn find_step(&self, delta: i32) -> (usize, usize) {
+        {
+            let mut find = self.find.borrow_mut();
+            let count = find.0.len() as i32;
+            if count == 0 {
+                return (0, 0);
+            }
+            find.1 = (find.1 as i32 + delta).rem_euclid(count) as usize;
+        }
+        self.show_find(true)
+    }
+
+    pub fn end_find(&self) {
+        self.clear_find_tags();
+        *self.find.borrow_mut() = (Vec::new(), 0);
+    }
+
+    fn clear_find_tags(&self) {
+        let (s, e) = self.buffer.bounds();
+        self.buffer.remove_tag(&self.tag("find"), &s, &e);
+        self.buffer.remove_tag(&self.tag("find-current"), &s, &e);
+    }
+
+    fn show_find(&self, select: bool) -> (usize, usize) {
+        self.clear_find_tags();
+        let (hits, current) = self.find.borrow().clone();
+        // Above inline formatting such as highlights.
+        let top = self.buffer.tag_table().size() - 1;
+        self.tag("find").set_priority(top - 1);
+        self.tag("find-current").set_priority(top);
+        for (i, (s, e)) in hits.iter().enumerate() {
+            let (s, e) = (
+                self.buffer.iter_at_offset(*s),
+                self.buffer.iter_at_offset(*e),
+            );
+            let tag = if i == current { "find-current" } else { "find" };
+            self.buffer.apply_tag(&self.tag(tag), &s, &e);
+        }
+        if let Some((s, e)) = hits.get(current) {
+            let mut start = self.buffer.iter_at_offset(*s);
+            if select {
+                self.buffer
+                    .select_range(&start, &self.buffer.iter_at_offset(*e));
+            }
+            self.view.scroll_to_iter(&mut start, 0.15, false, 0.0, 0.0);
+        }
+        (current, hits.len())
+    }
+
+    // endregion
+
     // region Tags
 
     fn create_tags(&self) {
@@ -433,13 +539,63 @@ impl Editor {
             table.add(&tag);
         }
         for n in 1..=MAX_INDENT {
-            table.add(
-                &gtk::TextTag::builder()
-                    .name(format!("ind:{n}"))
-                    .left_margin(24 + 28 * n)
-                    .build(),
-            );
+            table.add(&gtk::TextTag::builder().name(format!("ind:{n}")).build());
         }
+        // List items: the marker hangs left of the text, so wrapped lines align with the text.
+        for n in 0..=MAX_INDENT {
+            table.add(&gtk::TextTag::builder().name(format!("hang:{n}")).build());
+        }
+        self.update_geometry();
+        let (hit, current, on_current) = find_colors();
+        table.add(
+            &gtk::TextTag::builder()
+                .name("find")
+                .background_rgba(&hit)
+                .build(),
+        );
+        table.add(
+            &gtk::TextTag::builder()
+                .name("find-current")
+                .background_rgba(&current)
+                .foreground_rgba(&on_current)
+                .build(),
+        );
+    }
+
+    /// Margins of the indent and list tags for the current zoom.
+    fn update_geometry(&self) {
+        let zoom = self.zoom.get();
+        let px = |v: f64| v.round() as i32;
+        for n in 1..=MAX_INDENT {
+            self.tag(&format!("ind:{n}"))
+                .set_left_margin(px(PAGE_MARGIN + INDENT_STEP * zoom * n as f64));
+        }
+        for n in 0..=MAX_INDENT {
+            let tag = self.tag(&format!("hang:{n}"));
+            tag.set_left_margin(px(
+                PAGE_MARGIN + (INDENT_STEP * n as f64 + MARKER_WIDTH) * zoom
+            ));
+            tag.set_indent(-px(MARKER_WIDTH * zoom));
+        }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom.get()
+    }
+
+    /// Sets the text size factor. The page width stays; call [`Editor::set_document`] afterwards
+    /// so list markers and formulas are rebuilt at the new size.
+    pub fn set_zoom(&self, zoom: f64) {
+        self.zoom.set(zoom);
+        for level in ZOOM_LEVELS {
+            self.view
+                .remove_css_class(&format!("zoom-{}", (level * 100.0) as i32));
+        }
+        if zoom != 1.0 {
+            self.view
+                .add_css_class(&format!("zoom-{}", (zoom * 100.0) as i32));
+        }
+        self.update_geometry();
     }
 
     fn tag(&self, name: &str) -> gtk::TextTag {
@@ -1301,6 +1457,10 @@ impl Editor {
             }
         };
         widget.set_valign(gtk::Align::BaselineFill);
+        // Exactly the width the hanging indent reserves (see `update_geometry`).
+        let total = (MARKER_WIDTH * self.zoom.get()).round() as i32;
+        widget.set_size_request(total - widget.margin_end(), -1);
+        widget.set_halign(gtk::Align::Start);
         widget
     }
 
@@ -1511,13 +1671,20 @@ impl Editor {
             self.buffer
                 .remove_tag(&self.tag(&format!("ind:{n}")), &s, &e);
         }
+        for n in 0..=MAX_INDENT {
+            self.buffer
+                .remove_tag(&self.tag(&format!("hang:{n}")), &s, &e);
+        }
         self.buffer.remove_tag(&self.tag("checked"), &s, &e);
         if !text_line {
             return;
         }
         self.buffer
             .apply_tag(&self.tag(&style_tag_name(meta.style)), &s, &e);
-        if meta.indent > 0 {
+        if meta.style.is_list() {
+            self.buffer
+                .apply_tag(&self.tag(&format!("hang:{}", meta.indent)), &s, &e);
+        } else if meta.indent > 0 {
             self.buffer
                 .apply_tag(&self.tag(&format!("ind:{}", meta.indent)), &s, &e);
         }

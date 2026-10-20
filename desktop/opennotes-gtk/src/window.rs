@@ -79,6 +79,20 @@ pub struct Window {
     sync_status: RefCell<SyncStatus>,
     sync_button: gtk::Button,
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
+    find: FindBar,
+    zoom_action: gio::SimpleAction,
+    /// Notes a context menu acts on (the selected ones when right-clicking a selected row).
+    context_notes: RefCell<Vec<String>>,
+    /// Notes of the last bulk delete, for its "Undo" toast.
+    last_trashed: RefCell<Vec<String>>,
+}
+
+/// Find in note: the search row above the bottom bar and its toggle in the bar.
+struct FindBar {
+    toggle: gtk::ToggleButton,
+    revealer: gtk::Revealer,
+    entry: gtk::SearchEntry,
+    count: gtk::Label,
 }
 
 struct Host(Weak<Window>);
@@ -160,6 +174,15 @@ impl EditorHost for Host {
     }
 }
 
+/// "2/5" for the find row ("0/0" without hits, empty without a query).
+fn find_label(query: &str, index: usize, count: usize) -> String {
+    match (query.is_empty(), count) {
+        (true, _) => String::new(),
+        (false, 0) => "0/0".into(),
+        _ => format!("{}/{count}", index + 1),
+    }
+}
+
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder()
         .icon_name(icon)
@@ -232,6 +255,8 @@ impl Window {
         });
         this.connect();
         this.install_actions(app);
+        let zoom = this.session.borrow().settings().zoom;
+        this.apply_zoom(zoom);
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
         this.start_sync();
@@ -282,7 +307,11 @@ impl Window {
         ));
 
         // Notes column.
-        let list = gtk::ListBox::builder().css_classes(["note-list"]).build();
+        // Multiple selection like a file browser: Ctrl+click toggles, Shift+click selects a range.
+        let list = gtk::ListBox::builder()
+            .css_classes(["note-list"])
+            .selection_mode(gtk::SelectionMode::Multiple)
+            .build();
         let list_title = adw::WindowTitle::new("All Notes", "");
         let list_header = adw::HeaderBar::builder().title_widget(&list_title).build();
         let show_sidebar = gtk::ToggleButton::builder()
@@ -360,7 +389,12 @@ impl Window {
         editor_header.pack_end(&undo_button);
         editor.bind_undo_buttons(&undo_button, &redo_button);
         let pin_action = gio::SimpleAction::new_stateful("pin-note", None, &false.to_variant());
-        let (format_bar, format_controls) = Self::build_format_bar(&editor);
+        let (format_bar, format_controls, find) = Self::build_format_bar(&editor);
+        let zoom_action = gio::SimpleAction::new_stateful(
+            "zoom",
+            Some(glib::VariantTy::STRING),
+            &"100".to_variant(),
+        );
         let trash_bar = gtk::Box::builder()
             .spacing(6)
             .halign(gtk::Align::Center)
@@ -487,14 +521,18 @@ impl Window {
             sync_status: RefCell::new(SyncStatus::Off),
             sync_button,
             sync_dialog: RefCell::new(None),
+            find,
+            zoom_action,
+            context_notes: RefCell::new(Vec::new()),
+            last_trashed: RefCell::new(Vec::new()),
         }
     }
 
-    /// The bottom bar like in the Android app: text options (revealing the formatting panel),
-    /// table, attachments and drawing.
+    /// The bottom bar like in the Android app: text options (revealing the formatting panel with
+    /// the table), attachments, drawing and find in note (revealing the search row).
     fn build_format_bar(
         editor: &Rc<Editor>,
-    ) -> (gtk::Box, Vec<(FormatControl, gtk::ToggleButton)>) {
+    ) -> (gtk::Box, Vec<(FormatControl, gtk::ToggleButton)>, FindBar) {
         let mut controls = Vec::new();
         let row = || {
             gtk::Box::builder()
@@ -639,6 +677,12 @@ impl Window {
             });
             lists.append(&b);
         }
+        lists.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let table = icon_button("table-symbolic", "Insert Table");
+        table.set_action_name(Some("win.insert-table"));
+        table.add_css_class("flat");
+        table.add_css_class("circular");
+        lists.append(&table);
         let panel = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -672,11 +716,6 @@ impl Window {
             .sync_create()
             .build();
         bar.append(&text_options);
-        let table = icon_button("table-symbolic", "Insert Table");
-        table.set_action_name(Some("win.insert-table"));
-        table.set_halign(gtk::Align::Center);
-        table.add_css_class("flat");
-        bar.append(&table);
         let attach_menu = gio::Menu::new();
         attach_menu.append(Some("_Image…"), Some("win.insert-image"));
         attach_menu.append(Some("_File…"), Some("win.insert-file"));
@@ -694,13 +733,62 @@ impl Window {
         draw.set_halign(gtk::Align::Center);
         draw.add_css_class("flat");
         bar.append(&draw);
+        let find_toggle = gtk::ToggleButton::builder()
+            .icon_name("edit-find-symbolic")
+            .tooltip_text("Find in Note (Ctrl+F)")
+            .halign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        bar.append(&find_toggle);
+
+        // Find in note: entry, "n/m" and previous/next, above the bar.
+        let entry = gtk::SearchEntry::builder()
+            .placeholder_text("Find in note")
+            .hexpand(true)
+            .build();
+        let count = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .build();
+        let row = gtk::Box::builder()
+            .spacing(6)
+            .margin_top(6)
+            .margin_bottom(2)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+        row.append(&entry);
+        row.append(&count);
+        for (icon, tooltip, delta) in [
+            ("go-up-symbolic", "Previous Match (Shift+Enter)", -1),
+            ("go-down-symbolic", "Next Match (Enter)", 1),
+        ] {
+            let b = icon_button(icon, tooltip);
+            b.add_css_class("flat");
+            let (e, entry, count) = (editor.clone(), entry.clone(), count.clone());
+            b.connect_clicked(move |_| {
+                let (i, n) = e.find_step(delta);
+                count.set_label(&find_label(&entry.text(), i, n));
+            });
+            row.append(&b);
+        }
+        let find_revealer = gtk::Revealer::builder()
+            .child(&row)
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .build();
 
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
+        container.append(&find_revealer);
         container.append(&revealer);
         container.append(&bar);
-        (container, controls)
+        let find = FindBar {
+            toggle: find_toggle,
+            revealer: find_revealer,
+            entry,
+            count,
+        };
+        (container, controls, find)
     }
 
     /// Shows the paragraph style and marks at the cursor in the formatting panel.
@@ -848,8 +936,103 @@ impl Window {
         self.editor.connect_changed(move || {
             if let Some(this) = this.upgrade() {
                 this.schedule_save();
+                if this.find.revealer.reveals_child() {
+                    this.refresh_find();
+                }
             }
         });
+
+        let this = Rc::downgrade(self);
+        self.find.toggle.connect_toggled(move |toggle| {
+            if let Some(this) = this.upgrade() {
+                this.set_find_open(toggle.is_active());
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.find.entry.connect_search_changed(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.refresh_find();
+            }
+        });
+        for (signal_next, delta) in [(true, 1), (false, -1)] {
+            let this = Rc::downgrade(self);
+            let step = move || {
+                if let Some(this) = this.upgrade() {
+                    let (i, n) = this.editor.find_step(delta);
+                    this.find
+                        .count
+                        .set_label(&find_label(&this.find.entry.text(), i, n));
+                }
+            };
+            if signal_next {
+                self.find.entry.connect_activate(move |_| step());
+            } else {
+                self.find.entry.connect_previous_match(move |_| step());
+            }
+        }
+        let keys = gtk::EventControllerKey::new();
+        let this = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Return && modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                let (i, n) = this.editor.find_step(-1);
+                this.find
+                    .count
+                    .set_label(&find_label(&this.find.entry.text(), i, n));
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.find.entry.add_controller(keys);
+        let this = Rc::downgrade(self);
+        self.find.entry.connect_stop_search(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.find.toggle.set_active(false);
+            }
+        });
+
+        // Ctrl + scroll in the note zooms the text.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::downgrade(self);
+        scroll.connect_scroll(move |controller, _, dy| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !controller
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+            if dy < 0.0 {
+                this.step_zoom(1);
+            } else if dy > 0.0 {
+                this.step_zoom(-1);
+            }
+            glib::Propagation::Stop
+        });
+        self.editor.widget.add_controller(scroll);
+
+        // Delete in the note list moves the selected notes to Recently Deleted.
+        let list_keys = gtk::EventControllerKey::new();
+        let this = Rc::downgrade(self);
+        list_keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key != gdk::Key::Delete || *this.filter.borrow() == NoteFilter::Trash {
+                return glib::Propagation::Proceed;
+            }
+            let ids = this.selected_note_ids();
+            if !ids.is_empty() {
+                this.trash_notes(&ids);
+            }
+            glib::Propagation::Stop
+        });
+        self.list.add_controller(list_keys);
 
         let this = Rc::downgrade(self);
         self.pin_action.connect_change_state(move |action, value| {
@@ -918,8 +1101,39 @@ impl Window {
         add(
             "search",
             &["<Ctrl>f"],
-            Box::new(|w| w.search_bar.set_search_mode(true)),
+            Box::new(|w| {
+                // In an open note: find in the note; in the folders or notes column: search notes.
+                let in_note = gtk::prelude::GtkWindowExt::focus(&w.window)
+                    .is_some_and(|f| f.is_ancestor(&w.editor_page));
+                if in_note && w.can_edit_current() {
+                    if w.find.toggle.is_active() {
+                        w.find.entry.grab_focus();
+                    } else {
+                        w.find.toggle.set_active(true);
+                    }
+                } else {
+                    w.search_bar.set_search_mode(true);
+                }
+            }),
         );
+        add(
+            "zoom-in",
+            &["<Ctrl>plus", "<Ctrl>equal"],
+            Box::new(|w| w.step_zoom(1)),
+        );
+        add("zoom-out", &["<Ctrl>minus"], Box::new(|w| w.step_zoom(-1)));
+        add("zoom-reset", &["<Ctrl>0"], Box::new(|w| w.set_zoom(1.0)));
+        let this = Rc::downgrade(self);
+        self.zoom_action.connect_change_state(move |_, value| {
+            let (Some(this), Some(level)) = (this.upgrade(), value.and_then(|v| v.get::<String>()))
+            else {
+                return;
+            };
+            if let Ok(percent) = level.parse::<f64>() {
+                this.set_zoom(percent / 100.0);
+            }
+        });
+        self.window.add_action(&self.zoom_action);
         add(
             "delete-note",
             &["<Ctrl>Delete"],
@@ -991,6 +1205,42 @@ impl Window {
             }),
         );
 
+        // Note list selection (right-click menu, Delete key).
+        let context = |w: &Rc<Window>| w.context_notes.borrow().clone();
+        add(
+            "notes-pin",
+            &[],
+            Box::new(move |w| w.set_notes_pinned(&context(w), true)),
+        );
+        add(
+            "notes-unpin",
+            &[],
+            Box::new(move |w| w.set_notes_pinned(&context(w), false)),
+        );
+        add(
+            "notes-delete",
+            &[],
+            Box::new(move |w| w.trash_notes(&context(w))),
+        );
+        add(
+            "notes-restore",
+            &[],
+            Box::new(move |w| w.restore_notes(&context(w))),
+        );
+        add(
+            "notes-delete-forever",
+            &[],
+            Box::new(move |w| w.delete_notes_forever(&context(w))),
+        );
+        add(
+            "notes-undo-trash",
+            &[],
+            Box::new(|w| {
+                let ids = w.last_trashed.take();
+                w.restore_notes(&ids);
+            }),
+        );
+
         let with_folder = |name: &str, f: FolderAction| {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let this = Rc::downgrade(self);
@@ -1016,6 +1266,13 @@ impl Window {
         with_folder(
             "new-subfolder",
             Box::new(|w, id| w.new_folder_dialog(Some(id))),
+        );
+        with_folder(
+            "notes-move",
+            Box::new(|w, id| {
+                let ids = w.context_notes.borrow().clone();
+                w.move_notes(&ids, if id.is_empty() { None } else { Some(id) });
+            }),
         );
         with_folder(
             "move-note",
@@ -1247,22 +1504,30 @@ impl Window {
         let this = Rc::downgrade(self);
         let filter = filter.clone();
         target.connect_drop(move |_, value, _, _| {
-            let (Some(this), Ok(id)) = (this.upgrade(), value.get::<String>()) else {
+            let (Some(this), Ok(ids)) = (this.upgrade(), value.get::<String>()) else {
                 return false;
             };
-            this.drop_note(&id, &filter);
+            let ids: Vec<String> = ids.lines().map(str::to_owned).collect();
+            this.drop_notes(&ids, &filter);
             true
         });
         row.add_controller(target);
     }
 
+    /// Dragging a selected note drags all selected notes (ids joined by newlines).
     fn attach_drag_source(self: &Rc<Self>, row: &gtk::ListBoxRow, note_id: &str) {
         let source = gtk::DragSource::builder()
             .actions(gdk::DragAction::MOVE)
             .build();
         let id = note_id.to_owned();
-        source
-            .connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.to_value())));
+        let (this, dragged) = (Rc::downgrade(self), row.downgrade());
+        source.connect_prepare(move |_, _, _| {
+            let ids = match (this.upgrade(), dragged.upgrade()) {
+                (Some(this), Some(row)) if row.is_selected() => this.selected_note_ids(),
+                _ => vec![id.clone()],
+            };
+            Some(gdk::ContentProvider::for_value(&ids.join("\n").to_value()))
+        });
         let row_ref = row.downgrade();
         source.connect_drag_begin(move |source, _| {
             if let Some(row) = row_ref.upgrade() {
@@ -1272,34 +1537,190 @@ impl Window {
         row.add_controller(source);
     }
 
-    fn drop_note(self: &Rc<Self>, note_id: &str, target: &NoteFilter) {
-        let is_current = self.current.borrow().as_deref() == Some(note_id);
-        if is_current {
+    fn drop_notes(self: &Rc<Self>, ids: &[String], target: &NoteFilter) {
+        match target {
+            NoteFilter::Folder(folder) => self.move_notes(ids, folder.clone()),
+            NoteFilter::Trash => self.trash_notes(ids),
+            _ => {}
+        }
+    }
+
+    /// Ids of the selected rows of the note list.
+    fn selected_note_ids(&self) -> Vec<String> {
+        let items = self.list_items.borrow();
+        self.list
+            .selected_rows()
+            .iter()
+            .filter_map(|row| items.get(row.index() as usize).map(|n| n.id.clone()))
+            .collect()
+    }
+
+    /// Runs `f` for every note, saving the open one first; returns how many succeeded.
+    fn for_notes(
+        self: &Rc<Self>,
+        ids: &[String],
+        f: impl Fn(&mut opennotes_app::opennotes_store::Store, &str) -> Result<(), StoreError>,
+    ) -> usize {
+        if self
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| ids.contains(c))
+        {
             self.save_now();
         }
-        let result = {
-            let mut session = self.session.borrow_mut();
-            match target {
-                NoteFilter::Folder(folder) => session.store.move_note(note_id, folder.as_deref()),
-                NoteFilter::Trash => session.store.trash_note(note_id),
-                _ => return,
+        let mut done = 0;
+        for id in ids {
+            match f(&mut self.session.borrow_mut().store, id) {
+                Ok(()) => done += 1,
+                Err(e) => self.toast(&e.to_string()),
             }
-        };
-        if let Err(e) = result {
-            return self.toast(&e.to_string());
         }
-        let name = match target {
-            NoteFilter::Trash => "Recently Deleted".to_owned(),
-            NoteFilter::Folder(folder) => self.folder_label(folder.as_deref()),
-            _ => String::new(),
-        };
-        self.toast(&format!("Moved to {name}"));
-        if is_current && *target == NoteFilter::Trash {
+        done
+    }
+
+    /// After a bulk change: close the open note if it left the visible notes, refresh.
+    fn after_bulk_change(self: &Rc<Self>, ids: &[String], removed: bool) {
+        if removed
+            && self
+                .current
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| ids.contains(c))
+        {
             self.after_note_removed();
         } else {
             self.refresh_list();
             self.refresh_sidebar();
+            let current = self.current.borrow().clone();
+            if let Some(id) = current {
+                self.show_note(Some(id));
+            }
         }
+    }
+
+    fn notes_label(count: usize) -> String {
+        if count == 1 {
+            "1 note".to_owned()
+        } else {
+            format!("{count} notes")
+        }
+    }
+
+    fn move_notes(self: &Rc<Self>, ids: &[String], folder: Option<String>) {
+        let done = self.for_notes(ids, |store, id| store.move_note(id, folder.as_deref()));
+        let name = self.folder_label(folder.as_deref());
+        self.after_bulk_change(ids, false);
+        self.toast(&format!("Moved {} to {name}", Self::notes_label(done)));
+    }
+
+    fn trash_notes(self: &Rc<Self>, ids: &[String]) {
+        let done = self.for_notes(ids, |store, id| store.trash_note(id));
+        *self.last_trashed.borrow_mut() = ids.to_vec();
+        self.after_bulk_change(ids, true);
+        let toast = adw::Toast::builder()
+            .title(format!(
+                "Moved {} to Recently Deleted",
+                Self::notes_label(done)
+            ))
+            .button_label("_Undo")
+            .action_name("win.notes-undo-trash")
+            .build();
+        self.toasts.add_toast(toast);
+    }
+
+    fn set_notes_pinned(self: &Rc<Self>, ids: &[String], pinned: bool) {
+        self.for_notes(ids, |store, id| store.set_pinned(id, pinned));
+        self.after_bulk_change(ids, false);
+    }
+
+    fn restore_notes(self: &Rc<Self>, ids: &[String]) {
+        let done = self.for_notes(ids, |store, id| store.restore_note(id));
+        self.after_bulk_change(ids, true);
+        self.toast(&format!("Restored {}", Self::notes_label(done)));
+    }
+
+    fn delete_notes_forever(self: &Rc<Self>, ids: &[String]) {
+        let dialog = adw::AlertDialog::new(
+            Some(&format!(
+                "Delete {} Permanently?",
+                Self::notes_label(ids.len())
+            )),
+            Some("This can’t be undone."),
+        );
+        dialog.add_responses(&[("cancel", "_Cancel"), ("delete", "_Delete")]);
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        let (this, ids) = (Rc::downgrade(self), ids.to_vec());
+        dialog.connect_response(Some("delete"), move |_, _| {
+            if let Some(this) = this.upgrade() {
+                this.for_notes(&ids, |store, id| store.delete_note_permanently(id));
+                this.after_bulk_change(&ids, true);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Right click on a note row: acts on the selection if the row is part of it, otherwise
+    /// selects just this row.
+    fn note_context_menu(self: &Rc<Self>, row: &gtk::ListBoxRow, x: f64, y: f64) {
+        if !row.is_selected() {
+            self.list.unselect_all();
+            self.list.select_row(Some(row));
+        }
+        let ids = self.selected_note_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let in_trash = *self.filter.borrow() == NoteFilter::Trash;
+        let menu = gio::Menu::new();
+        if in_trash {
+            menu.append(Some("_Restore"), Some("win.notes-restore"));
+            menu.append(
+                Some("_Delete Permanently…"),
+                Some("win.notes-delete-forever"),
+            );
+        } else {
+            let all_pinned = {
+                let items = self.list_items.borrow();
+                ids.iter()
+                    .all(|id| items.iter().any(|n| &n.id == id && n.pinned))
+            };
+            menu.append(
+                Some(if all_pinned { "Un_pin" } else { "_Pin" }),
+                Some(if all_pinned {
+                    "win.notes-unpin"
+                } else {
+                    "win.notes-pin"
+                }),
+            );
+            let move_menu = gio::Menu::new();
+            let notes = gio::MenuItem::new(Some("Notes"), None);
+            notes.set_action_and_target_value(Some("win.notes-move"), Some(&"".to_variant()));
+            move_menu.append_item(&notes);
+            let folders = self.session.borrow().store.folders().unwrap_or_default();
+            for f in folders {
+                let item = gio::MenuItem::new(Some(&self.folder_label(Some(&f.folder.id))), None);
+                item.set_action_and_target_value(
+                    Some("win.notes-move"),
+                    Some(&f.folder.id.to_variant()),
+                );
+                move_menu.append_item(&item);
+            }
+            menu.append_submenu(Some("_Move To"), &move_menu);
+            let delete = gio::Menu::new();
+            delete.append(Some("_Delete"), Some("win.notes-delete"));
+            menu.append_section(None, &delete);
+        }
+        *self.context_notes.borrow_mut() = ids;
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(row);
+        popover.set_has_arrow(false);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
     }
 
     // endregion
@@ -1395,6 +1816,8 @@ impl Window {
 
     fn fill_list(self: &Rc<Self>, notes: Vec<NoteSummary>) {
         self.updating.set(true);
+        // Rebuilding (autosave, sync) must not lose a multiple selection.
+        let previously_selected = self.selected_note_ids();
         self.list.remove_all();
         let show_folder = !matches!(&*self.filter.borrow(), NoteFilter::Folder(None));
         for note in &notes {
@@ -1502,6 +1925,15 @@ impl Window {
             }
             let row = gtk::ListBoxRow::builder().child(&row_box).build();
             self.attach_drag_source(&row, &note.id);
+            let right_click = gtk::GestureClick::builder().button(3).build();
+            let (this, row_ref) = (Rc::downgrade(self), row.downgrade());
+            right_click.connect_pressed(move |gesture, _, x, y| {
+                if let (Some(this), Some(row)) = (this.upgrade(), row_ref.upgrade()) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    this.note_context_menu(&row, x, y);
+                }
+            });
+            row.add_controller(right_click);
             self.list.append(&row);
         }
         *self.list_items.borrow_mut() = notes;
@@ -1513,11 +1945,16 @@ impl Window {
             });
         self.list.invalidate_headers();
         let current = self.current.borrow().clone();
-        if let Some(index) =
-            current.and_then(|id| self.list_items.borrow().iter().position(|n| n.id == id))
-        {
-            self.list
-                .select_row(self.list.row_at_index(index as i32).as_ref());
+        let keep: Vec<String> = if previously_selected.len() > 1 {
+            previously_selected
+        } else {
+            current.into_iter().collect()
+        };
+        for (index, note) in self.list_items.borrow().iter().enumerate() {
+            if keep.contains(&note.id) {
+                self.list
+                    .select_row(self.list.row_at_index(index as i32).as_ref());
+            }
         }
         self.updating.set(false);
     }
@@ -1548,6 +1985,10 @@ impl Window {
     }
 
     fn show_note(self: &Rc<Self>, id: Option<String>) {
+        // Find in note belongs to one note: close it when another one opens.
+        if *self.current.borrow() != id && self.find.toggle.is_active() {
+            self.find.toggle.set_active(false);
+        }
         *self.current.borrow_mut() = id.clone();
         *self.loaded.borrow_mut() = None;
         let Some(id) = id else {
@@ -1588,6 +2029,10 @@ impl Window {
             Ok(document) => {
                 self.editor.set_document(&document);
                 *self.loaded.borrow_mut() = Some(document);
+                // Rebuilding the note drops the find highlights: search again.
+                if self.find.revealer.reveals_child() {
+                    self.refresh_find();
+                }
                 self.editor
                     .set_dates(summary.updated_at, summary.created_at);
                 self.editor.hide_dates();
@@ -1605,6 +2050,16 @@ impl Window {
 
     fn note_menu(&self) -> gio::Menu {
         let menu = gio::Menu::new();
+        let zoom = gio::Menu::new();
+        for (label, value) in [
+            ("_Normal Text", "100"),
+            ("_Large Text", "125"),
+            ("_Larger Text", "150"),
+        ] {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("win.zoom"), Some(&value.to_variant()));
+            zoom.append_item(&item);
+        }
         let pin = gio::Menu::new();
         pin.append(Some("_Pin Note"), Some("win.pin-note"));
         menu.append_section(None, &pin);
@@ -1630,11 +2085,72 @@ impl Window {
         share.append(Some("Share as Open Notes _File…"), Some("win.export-note"));
         share.append(Some("Export as _Markdown…"), Some("win.export-markdown"));
         menu.append_section(None, &share);
+        menu.append_section(Some("Text Size"), &zoom);
         let delete = gio::Menu::new();
         delete.append(Some("_Delete Note"), Some("win.delete-note"));
         menu.append_section(None, &delete);
         menu
     }
+
+    // region Find in note and zoom
+
+    fn set_find_open(self: &Rc<Self>, open: bool) {
+        self.find.revealer.set_reveal_child(open);
+        if open {
+            self.find.entry.grab_focus();
+            self.refresh_find();
+        } else {
+            self.editor.end_find();
+            self.find.count.set_label("");
+            self.editor.grab_focus();
+        }
+    }
+
+    /// Searches the open note again for the query (after typing in either field).
+    fn refresh_find(&self) {
+        let query = self.find.entry.text();
+        let (i, n) = self.editor.find(&query);
+        self.find.count.set_label(&find_label(&query, i, n));
+    }
+
+    fn step_zoom(self: &Rc<Self>, delta: i32) {
+        let levels = crate::editor::ZOOM_LEVELS;
+        let current = levels
+            .iter()
+            .position(|z| (*z - self.editor.zoom()).abs() < 0.01)
+            .unwrap_or(0) as i32;
+        let next = (current + delta).clamp(0, levels.len() as i32 - 1) as usize;
+        self.set_zoom(levels[next]);
+    }
+
+    /// Text size of all notes (saved): the page keeps its width, the text gets bigger.
+    fn set_zoom(self: &Rc<Self>, zoom: f64) {
+        if (zoom - self.editor.zoom()).abs() < 0.01 {
+            return;
+        }
+        self.save_now();
+        self.apply_zoom(zoom);
+        let mut settings = self.session.borrow().settings();
+        settings.zoom = zoom;
+        if let Err(e) = self.session.borrow().save_settings(&settings) {
+            self.toast(&e.to_string());
+        }
+        // Rebuild the open note so list markers and formulas get the new size.
+        let current = self.current.borrow().clone();
+        if let Some(id) = current {
+            let cursor = self.editor.cursor_offset();
+            self.show_note(Some(id));
+            self.editor.set_cursor_offset(cursor);
+        }
+    }
+
+    fn apply_zoom(&self, zoom: f64) {
+        self.editor.set_zoom(zoom);
+        self.zoom_action
+            .set_state(&((zoom * 100.0).round() as i32).to_string().to_variant());
+    }
+
+    // endregion
 
     fn schedule_save(self: &Rc<Self>) {
         self.dirty.set(true);
@@ -2334,6 +2850,7 @@ impl Window {
             .iter()
             .position(|n| n.title == title);
         if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
+            self.list.unselect_all();
             self.list.select_row(Some(&row));
             row.activate();
         }
@@ -2356,7 +2873,38 @@ impl Window {
             .find(|i| i.title == target)
             .map(|i| i.filter.clone());
         if let (Some(id), Some(filter)) = (id, filter) {
-            self.drop_note(&id, &filter);
+            self.drop_notes(&[id], &filter);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn test_find(&self, query: &str) {
+        self.find.toggle.set_active(true);
+        self.find.entry.set_text(query);
+    }
+
+    /// Selects the notes with these titles in the list (as Ctrl+click would).
+    #[doc(hidden)]
+    pub fn test_select_notes(&self, titles: &[&str]) {
+        self.list.unselect_all();
+        for (i, note) in self.list_items.borrow().iter().enumerate() {
+            if titles.contains(&note.title.as_str()) {
+                self.list
+                    .select_row(self.list.row_at_index(i as i32).as_ref());
+            }
+        }
+    }
+
+    /// Opens the right-click menu of the note with this title.
+    #[doc(hidden)]
+    pub fn test_context_menu(self: &Rc<Self>, title: &str) {
+        let index = self
+            .list_items
+            .borrow()
+            .iter()
+            .position(|n| n.title == title);
+        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
+            self.note_context_menu(&row, 40.0, 20.0);
         }
     }
 
@@ -2368,9 +2916,11 @@ impl Window {
 
     #[doc(hidden)]
     pub fn test_show_text_options(&self, show: bool) {
+        // The bar is: find row, formatting panel, buttons.
         if let Some(container) = self
             .format_bar
             .first_child()
+            .and_then(|find| find.next_sibling())
             .and_downcast::<gtk::Revealer>()
         {
             container.set_reveal_child(show);

@@ -1,0 +1,93 @@
+//! Screenshots of list indentation, find in note, zoom and multi-selection:
+//! `dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1400x900 -- target/debug/examples/ui_check <dir>`
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use opennotes_app::opennotes_core::{Block, BlockStyle, NoteDocument, RichText, TextBlock};
+use opennotes_app::{AppPaths, KeyStore, Startup};
+use opennotes_gtk::window::Window;
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct MemoryKeys(RefCell<Option<Vec<u8>>>);
+
+impl KeyStore for MemoryKeys {
+    fn load(&self) -> opennotes_app::Result<Option<Zeroizing<Vec<u8>>>> {
+        Ok(self.0.borrow().clone().map(Zeroizing::new))
+    }
+    fn save(&self, key: &[u8]) -> opennotes_app::Result<()> {
+        *self.0.borrow_mut() = Some(key.to_vec());
+        Ok(())
+    }
+}
+
+type Step = (&'static str, Box<dyn Fn(&Rc<Window>)>);
+
+fn line(style: BlockStyle, text: &str, indent: i32) -> Block {
+    let mut block = TextBlock::new(style, RichText::plain(text));
+    block.indent = indent;
+    Block::Text(block)
+}
+
+fn main() -> glib::ExitCode {
+    let out =
+        std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "ui-check".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    let base = std::env::temp_dir().join(format!("opennotes-ui-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let app = adw::Application::new(
+        Some("com.example.OpenNotes.UiCheck"),
+        gio::ApplicationFlags::NON_UNIQUE,
+    );
+    app.connect_activate(move |app| {
+        opennotes_gtk::install_resources();
+        let paths = AppPaths::in_dir(&base);
+        let Ok(Startup::Ready(mut session)) = opennotes_app::start(&paths, &MemoryKeys::default()) else { panic!() };
+        let long = "This list item is long enough to wrap onto a second and even a third line, so the \
+                    wrapped lines show whether they start below the text or at the page margin.";
+        session.store.create_note(None, &NoteDocument::new(vec![
+            line(BlockStyle::Title, "Lists", 0),
+            line(BlockStyle::Body, "A paragraph with lorem ipsum before the lists, lorem again.", 0),
+            line(BlockStyle::Bullet, long, 0),
+            line(BlockStyle::Bullet, long, 1),
+            line(BlockStyle::Numbered, long, 0),
+            line(BlockStyle::Checklist, long, 0),
+            line(BlockStyle::Dashed, "short lorem item", 0),
+        ])).unwrap();
+        for title in ["Second", "Third"] {
+            session.store.create_note(None, &NoteDocument::from_plain_text(&format!("{title}\nbody"))).unwrap();
+        }
+        let window = Window::new(app, session);
+        window.window.set_default_size(1400, 900);
+        window.window.present();
+        let steps: Vec<Step> = vec![
+            ("1-lists", Box::new(|w| w.test_open_note("Lists"))),
+            ("2-find", Box::new(|w| w.test_find("lorem"))),
+            ("3-zoom-150", Box::new(|w| { w.test_action("zoom-in"); w.test_action("zoom-in"); })),
+            ("4-multi-select", Box::new(|w| { w.test_action("zoom-reset"); w.test_select_notes(&["Second", "Third"]); })),
+            ("5-context-menu", Box::new(|w| w.test_context_menu("Third"))),
+            ("6-pinned-both", Box::new(|w| w.test_action("notes-pin"))),
+            ("7-deleted-both", Box::new(|w| { w.test_select_notes(&["Second", "Third"]); w.test_context_menu("Second"); w.test_action("notes-delete"); })),
+        ];
+        let index = Rc::new(Cell::new(0usize));
+        let (app, out) = (app.clone(), out.clone());
+        glib::timeout_add_local(std::time::Duration::from_millis(1200), move || {
+            let i = index.get();
+            if i > 0 {
+                window.test_snapshot(&out.join(format!("{}.png", steps[i - 1].0)));
+            }
+            if i == steps.len() {
+                window.window.close();
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
+            (steps[i].1)(&window);
+            index.set(i + 1);
+            glib::ControlFlow::Continue
+        });
+    });
+    app.run_with_args::<&str>(&[])
+}

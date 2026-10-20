@@ -200,6 +200,27 @@ pub(crate) fn store_password(paths: &AppPaths, key: &[u8], password: &str) -> Re
     write_password(paths, key, password, hint.as_deref())
 }
 
+/// Preferences of the desktop app (not secret, plain JSON in the data directory).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSettings {
+    /// Text size of notes: 1.0, 1.25 or 1.5.
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
+}
+
+fn default_zoom() -> f64 {
+    1.0
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        DesktopSettings {
+            zoom: default_zoom(),
+        }
+    }
+}
+
 /// Result of starting the app.
 pub enum Startup {
     Ready(Session),
@@ -283,6 +304,25 @@ impl Session {
     /// re-encrypted).
     pub fn set_password(&self, password: &str, hint: Option<&str>) -> Result<()> {
         write_password(&self.paths, &self.key, password, hint)
+    }
+
+    fn settings_file(&self) -> PathBuf {
+        self.paths.data_dir.join("settings.json")
+    }
+
+    /// The saved preferences (defaults if there are none or they cannot be read).
+    pub fn settings(&self) -> DesktopSettings {
+        std::fs::read_to_string(self.settings_file())
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &DesktopSettings) -> Result<()> {
+        let json =
+            serde_json::to_string_pretty(settings).map_err(|e| AppError::Io(e.to_string()))?;
+        std::fs::write(self.settings_file(), json)?;
+        Ok(())
     }
 
     /// Starts the sync worker (spec/SYNC.md). `on_event` is called on the worker thread.

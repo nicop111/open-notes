@@ -38,6 +38,11 @@ while the cursor is in the table); drawings are stored as PNG images like on And
 attachments open in the default app; clicking an image shows it full screen (Save As…, Esc
 closes); links open with a click (hand cursor on hover).
 
+Select several notes with Ctrl/Shift-click to pin, move (also by dragging them onto a folder)
+or delete them together (right click or the Delete key). Find in note with Ctrl+F or the search
+button in the bottom bar. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
+all notes).
+
 **Sync** (main menu → Sync…): log in to or create an account on an Open Notes server
 ([server/README.md](../server/README.md)); the password also becomes the encryption password.
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);

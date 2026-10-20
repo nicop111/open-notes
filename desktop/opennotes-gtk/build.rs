@@ -67,11 +67,20 @@ fn main() {
 
     // Colors needed outside CSS (text view tags).
     let hex = |scheme: &str, role: &str| palette[scheme][role].as_str().unwrap().to_owned();
-    let rust = format!(
-        "// Generated from design/palette.json. Do not edit.\npub const LIGHT_PRIMARY: &str = {:?};\npub const DARK_PRIMARY: &str = {:?};\n",
-        hex("light", "primary"),
-        hex("dark", "primary")
-    );
+    let mut rust = String::from("// Generated from design/palette.json. Do not edit.\n");
+    for (name, role) in [
+        ("PRIMARY", "primary"),
+        ("ON_PRIMARY", "onPrimary"),
+        ("PRIMARY_CONTAINER", "primaryContainer"),
+    ] {
+        for scheme in ["light", "dark"] {
+            rust += &format!(
+                "pub const {}_{name}: &str = {:?};\n",
+                scheme.to_uppercase(),
+                hex(scheme, role)
+            );
+        }
+    }
 
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("palette-light.css"), css("light")).unwrap();
