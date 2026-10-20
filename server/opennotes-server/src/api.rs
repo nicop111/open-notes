@@ -82,8 +82,14 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 async fn count_responses(State(state): AppStateRef, request: Request, next: Next) -> Response {
+    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     let response = next.run(request).await;
-    state.metrics.count_response(response.status().as_u16());
+    let status = response.status();
+    state.metrics.count_response(status.as_u16());
+    // Refused requests are worth a line in the log (paths contain ids, never content or tokens).
+    if status.is_client_error() && status != StatusCode::UNAUTHORIZED || status.is_server_error() {
+        tracing::warn!(%method, path, status = status.as_u16(), "request refused");
+    }
     response
 }
 
