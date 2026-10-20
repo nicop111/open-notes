@@ -141,7 +141,9 @@ These are the units of storage, backup and (later) sync.
   "createdAt": 0, "updatedAt": 0, "deletedAt": null, "revision": 1 }
 ```
 
-`parentId` makes folders nestable. The default **"Notes"** folder is implicit: notes with
+`parentId` makes folders nestable. `sortOrder` orders folders among their siblings (ascending,
+ties by name); reordering renumbers the siblings 1, 2, 3 …, each changed folder as a normal
+edit (new `updatedAt`, `revision` + 1). The default **"Notes"** folder is implicit: notes with
 `folderId: null` belong to it, so no device ever has to create it (avoids duplicates on sync).
 
 ### Note
