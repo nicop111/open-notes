@@ -3,9 +3,22 @@ package com.example.opennotes.ui.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -409,7 +422,27 @@ private fun NotesList(sections: List<NoteSection>, actions: NoteActions, content
         trash = actions.trash, move = actions.move, duplicate = actions.duplicate,
         folderLabel = actions.folderLabel, selected = actions.selected, toggleSelected = actions.toggleSelected,
     )
-    LazyColumn(state = listState, contentPadding = contentPadding) {
+    val swipes = remember { SwipeCoordinator() }
+    var listOrigin by remember { mutableStateOf(Offset.Zero) }
+    LazyColumn(
+        state = listState,
+        contentPadding = contentPadding,
+        modifier = Modifier
+            .onGloballyPositioned { listOrigin = it.positionInRoot() }
+            // Any touch outside the row with revealed buttons closes them (also scrolling).
+            .pointerInput(swipes) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val open = swipes.openBounds
+                    if (swipes.openId != null && (open == null || !open.contains(down.position + listOrigin))) {
+                        swipes.openId = null
+                        // This touch only closes the buttons: no note opens under the finger.
+                        // (Only the press is consumed, so scrolling still works.)
+                        down.consume()
+                    }
+                }
+            },
+    ) {
         for (section in sections) {
             if (section.title.isNotEmpty()) item(key = "header-${section.title}") { SectionHeader(section.title) }
             else item(key = "spacer-${section.hashCode()}") { Spacer(Modifier.padding(top = 8.dp)) }
@@ -420,7 +453,7 @@ private fun NotesList(sections: List<NoteSection>, actions: NoteActions, content
                     if (isTrash || listActions.selecting) {
                         NoteRow(note, shape, index > 0, listActions)
                     } else {
-                        SwipeableNoteRow(note, shape, index > 0, listActions)
+                        SwipeableNoteRow(note, shape, index > 0, listActions, swipes)
                     }
                 }
             }
@@ -439,28 +472,68 @@ private fun groupedShape(index: Int, size: Int): RoundedCornerShape {
     )
 }
 
+/** Which row has its "Move"/"Delete" buttons revealed (at most one) and where it is. */
+private class SwipeCoordinator {
+    var openId by mutableStateOf<String?>(null)
+    var openBounds: Rect? = null
+}
+
 /**
- * Swipe gestures on a note: to the right pins/unpins (the row springs back right away), to the
- * left reveals "Move" and "Delete".
+ * Swipe gestures on a note: to the right pins/unpins (the row always springs back), to the left
+ * reveals "Move" and "Delete". The row snaps to closed or fully open, never stays in between.
  */
 @Composable
-private fun SwipeableNoteRow(note: NoteSummary, shape: RoundedCornerShape, divider: Boolean, actions: NoteActions) {
+private fun SwipeableNoteRow(
+    note: NoteSummary,
+    shape: RoundedCornerShape,
+    divider: Boolean,
+    actions: NoteActions,
+    swipes: SwipeCoordinator,
+) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val offset = remember(note.id) { Animatable(0f) }
     val buttonWidth = 88.dp
     val revealPx = with(density) { (buttonWidth * 2).toPx() }
     val pinPx = with(density) { 96.dp.toPx() }
-    // Close the revealed buttons when the note changes (moved, pinned elsewhere, …).
-    LaunchedEffect(note) { if (offset.value != 0f) offset.animateTo(0f) }
-    Box(Modifier.padding(top = if (divider) 2.dp else 0.dp).height(IntrinsicSize.Min)) {
+    val flingPx = with(density) { 600.dp.toPx() }
+    // Updated synchronously while dragging; animations write the same value.
+    var offset by remember(note.id) { mutableFloatStateOf(0f) }
+    var animation by remember { mutableStateOf<Job?>(null) }
+    var bounds by remember { mutableStateOf<Rect?>(null) }
+    fun settle(target: Float) {
+        animation?.cancel()
+        animation = scope.launch {
+            animate(offset, target, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { value, _ ->
+                offset = value
+            }
+        }
+        if (target < 0f) {
+            swipes.openId = note.id
+            swipes.openBounds = bounds
+        } else if (swipes.openId == note.id) {
+            swipes.openId = null
+        }
+    }
+    // Another row opened, or a touch elsewhere: close.
+    LaunchedEffect(swipes.openId) {
+        if (swipes.openId != note.id && offset < 0f) settle(0f)
+    }
+    Box(
+        Modifier
+            .padding(top = if (divider) 2.dp else 0.dp)
+            .height(IntrinsicSize.Min)
+            .onGloballyPositioned {
+                bounds = it.boundsInRoot()
+                if (swipes.openId == note.id) swipes.openBounds = bounds
+            },
+    ) {
         // Behind the row: pin on the left, move and delete on the right.
         Row(
             Modifier
                 .matchParentSize()
                 .clip(shape),
         ) {
-            val pinning = offset.value > 0f
+            val pinning = offset > 0f
             Box(
                 Modifier
                     .weight(1f)
@@ -477,50 +550,57 @@ private fun SwipeableNoteRow(note: NoteSummary, shape: RoundedCornerShape, divid
                     )
                 }
             }
-            if (offset.value < 0f) {
+            if (offset < 0f) {
                 SwipeAction(
                     Icons.AutoMirrored.Outlined.DriveFileMove, "Move",
                     MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, buttonWidth,
                 ) {
-                    scope.launch { offset.animateTo(0f) }
+                    settle(0f)
                     actions.move(note)
                 }
                 SwipeAction(
                     Icons.Outlined.Delete, "Delete",
                     MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, buttonWidth,
                 ) {
-                    scope.launch { offset.snapTo(0f) }
+                    animation?.cancel()
+                    offset = 0f
+                    if (swipes.openId == note.id) swipes.openId = null
                     actions.trash(note)
                 }
             }
         }
         Box(
             Modifier
-                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .offset { IntOffset(offset.roundToInt(), 0) }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
-                        scope.launch { offset.snapTo((offset.value + delta).coerceIn(-revealPx * 1.15f, pinPx * 1.4f)) }
+                        offset = (offset + delta).coerceIn(-revealPx * 1.1f, pinPx * 1.4f)
                     },
-                    onDragStopped = {
+                    onDragStarted = { animation?.cancel() },
+                    onDragStopped = { velocity ->
                         when {
-                            offset.value >= pinPx -> {
+                            offset >= pinPx -> {
                                 actions.togglePin(note)
-                                offset.animateTo(0f)
+                                settle(0f)
                             }
-                            offset.value <= -revealPx / 2 -> offset.animateTo(-revealPx)
-                            else -> offset.animateTo(0f)
+                            offset > 0f -> settle(0f)
+                            // Snap: open past half way or with a fast flick to the left, else close.
+                            velocity < -flingPx -> settle(-revealPx)
+                            velocity > flingPx -> settle(0f)
+                            offset <= -revealPx / 2 -> settle(-revealPx)
+                            else -> settle(0f)
                         }
                     },
                 ),
         ) {
             NoteRow(
                 note, shape, divider = false,
-                actions = if (offset.value != 0f) {
+                actions = if (offset != 0f) {
                     // A tap on a row with revealed buttons closes them instead of opening the note.
                     NoteActions(
                         selectedId = actions.selectedId,
-                        open = { scope.launch { offset.animateTo(0f) } },
+                        open = { settle(0f) },
                         togglePin = actions.togglePin, trash = actions.trash, move = actions.move,
                         duplicate = actions.duplicate, folderLabel = actions.folderLabel,
                         selected = actions.selected, toggleSelected = actions.toggleSelected,
