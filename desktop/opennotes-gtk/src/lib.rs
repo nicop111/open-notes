@@ -1,5 +1,6 @@
 //! Open Notes for the GNOME desktop (GTK 4 + libadwaita).
 
+pub mod clipboard;
 pub mod dialogs;
 pub mod drawing;
 pub mod editor;
@@ -116,6 +117,17 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 .note-list row:hover { background-color: var(--palette-card-hover); }
 .note-list row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }
 .note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
+/* Clipboard snippets: cards like the notes; a click copies. */
+.clip-board flowboxchild { padding: 0; border-radius: 12px; }
+.clip-card {
+  padding: 12px 14px 8px;
+  border-radius: 12px;
+  min-height: 72px;
+  background-color: var(--card-bg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 1px 3px 1px rgb(0 0 0 / 0.07);
+}
+.clip-board flowboxchild:hover .clip-card { background-color: var(--palette-card-hover); }
+.clip-board flowboxchild:focus-visible .clip-card { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 .note-list row:drop(active) { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 /* Tables: cells separated by 1 px lines (the grid background showing through the gaps). */
 .note-table { margin: 6px 0; }
@@ -195,12 +207,16 @@ pub fn add_pointer_cursors(window: &impl IsA<gtk::Widget>) {
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
     let mark = |controller: &gtk::EventControllerMotion| {
-        let Some(event) = controller.current_event() else { return };
+        let Some(event) = controller.current_event() else {
+            return;
+        };
         let (Some(surface), Some((x, y))) = (event.surface(), event.position()) else {
             return;
         };
         // The window or one of its popovers: pick in the surface the pointer is on.
-        let Some(native) = gtk::Native::for_surface(&surface) else { return };
+        let Some(native) = gtk::Native::for_surface(&surface) else {
+            return;
+        };
         let (dx, dy) = native.surface_transform();
         let mut widget = native.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT);
         for _ in 0..4 {

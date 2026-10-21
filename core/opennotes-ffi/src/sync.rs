@@ -11,6 +11,7 @@ use opennotes_sync::storage as s;
 use opennotes_sync_client as client;
 use zeroize::Zeroizing;
 
+use crate::clips::{Clip, Settings};
 use crate::document::NoteDocument;
 use crate::records::{Attachment, Folder, Note, SmartFolder};
 use crate::{CoreError, core};
@@ -77,6 +78,8 @@ pub enum SyncRecord {
     Note { note: Note },
     Attachment { attachment: Attachment },
     SmartFolder { folder: SmartFolder },
+    Clip { clip: Clip },
+    Settings { settings: Settings },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -113,7 +116,9 @@ pub struct DirtyRecord {
 
 /// The client's storage, as specified by `opennotes_sync::storage::SyncStorage` (see there for
 /// the exact rules, e.g. `write_record` only writes if the local revision is still
-/// `expected_revision`). Record types: `folder`, `note`, `attachment`, `smartFolder`.
+/// `expected_revision`). Record types: `folder`, `note`, `attachment`, `smartFolder`, `clip`,
+/// `settings` (the settings record's id is always `settings`). Expired clips are purged by the
+/// client on its own; the engine never pushes or applies them.
 #[uniffi::export(with_foreign)]
 pub trait SyncStore: Send + Sync {
     fn account(&self) -> Result<Option<SyncAccount>, CoreError>;
@@ -175,6 +180,14 @@ fn to_json(record: SyncRecord) -> core::Result<(&'static str, String)> {
             record_type::SMART_FOLDER,
             serde_json::to_string(&r::SmartFolder::from(folder)),
         ),
+        SyncRecord::Clip { clip } => (
+            record_type::CLIP,
+            serde_json::to_string(&r::Clip::from(clip)),
+        ),
+        SyncRecord::Settings { settings } => (
+            record_type::SETTINGS,
+            serde_json::to_string(&r::Settings::from(settings)),
+        ),
     };
     Ok((kind, json?))
 }
@@ -192,6 +205,12 @@ fn from_json(record_type_name: &str, json: &str) -> core::Result<SyncRecord> {
         },
         record_type::SMART_FOLDER => SyncRecord::SmartFolder {
             folder: serde_json::from_str::<r::SmartFolder>(json)?.into(),
+        },
+        record_type::CLIP => SyncRecord::Clip {
+            clip: serde_json::from_str::<r::Clip>(json)?.into(),
+        },
+        record_type::SETTINGS => SyncRecord::Settings {
+            settings: serde_json::from_str::<r::Settings>(json)?.into(),
         },
         other => return Err(core::Error::Unsupported(format!("record type '{other}'"))),
     })
@@ -629,6 +648,8 @@ mod tests {
             SyncRecord::Note { note } => ("note".into(), note.id.clone()),
             SyncRecord::Attachment { attachment } => ("attachment".into(), attachment.id.clone()),
             SyncRecord::SmartFolder { folder } => ("smartFolder".into(), folder.id.clone()),
+            SyncRecord::Clip { clip } => ("clip".into(), clip.id.clone()),
+            SyncRecord::Settings { .. } => ("settings".into(), "settings".into()),
         }
     }
 

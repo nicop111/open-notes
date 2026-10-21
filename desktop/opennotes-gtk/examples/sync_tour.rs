@@ -94,7 +94,7 @@ fn main() -> glib::ExitCode {
         window.window.present();
 
         let url = server_url.clone();
-        let (phone1, phone2) = (phone.clone(), phone.clone());
+        let (phone1, phone2, phone3) = (phone.clone(), phone.clone(), phone.clone());
         let phone_device = phone
             .lock()
             .unwrap()
@@ -152,6 +152,16 @@ fn main() -> glib::ExitCode {
                 Box::new(|w| {
                     w.editor().move_to_end();
                     w.editor().type_text("\nthird line typed on the laptop");
+                }),
+            ),
+            ("s08b-clipboard-open", Box::new(|w| w.test_select_sidebar("Clipboard"))),
+            (
+                "s08c-clip-from-phone",
+                Box::new(move |_| {
+                    on_phone(&phone3, |p| {
+                        p.add_clip("https://example.org/sent-from-the-phone").unwrap();
+                        sync_once(p).unwrap();
+                    });
                 }),
             ),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),

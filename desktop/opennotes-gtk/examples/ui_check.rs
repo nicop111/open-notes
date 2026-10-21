@@ -83,6 +83,23 @@ fn main() -> glib::ExitCode {
             ("8-sorted-by-title", Box::new(|w| { w.test_action("notes-undo-trash"); w.test_action_with("sort", "title"); })),
             ("9-folders-reordered", Box::new(|w| { w.test_place_folder("Trips", "Work", "before"); w.test_place_folder("Home", "Work", "into"); })),
             ("10-folders-folded", Box::new(|w| { w.test_action_with("sort", "edited"); w.test_fold_sidebar(true); })),
+            ("11-folders-unfolded", Box::new(|w| w.test_fold_sidebar(false))),
+            ("12-clipboard", Box::new(|w| {
+                w.test_add_clip("https://example.org/a/very/long/link/that/goes/on/and/on?with=query&and=more");
+                w.test_add_clip("4711");
+                w.test_add_clip("Meeting room B, 3rd floor\nDoor code 2580");
+                w.test_select_sidebar("Clipboard");
+            })),
+            ("13-clipboard-folded", Box::new(|w| w.test_fold_sidebar(true))),
+            ("14-sort-per-folder", Box::new(|w| {
+                w.test_fold_sidebar(false);
+                w.test_select_sidebar("Trips");
+                w.test_action_with("sort", "title");
+                w.test_select_sidebar("All Notes");
+                assert_eq!(w.test_sort_state(), "edited", "All Notes keeps its own sort");
+                w.test_select_sidebar("Trips");
+                assert_eq!(w.test_sort_state(), "title", "Trips remembers its sort");
+            })),
         ];
         let index = Rc::new(Cell::new(0usize));
         let (app, out) = (app.clone(), out.clone());

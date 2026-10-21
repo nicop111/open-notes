@@ -5,6 +5,7 @@
 //! coarse – load, save, encrypt, export – never per keystroke.
 
 mod backup;
+mod clips;
 mod crypto;
 mod document;
 mod math;

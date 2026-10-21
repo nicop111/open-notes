@@ -1457,7 +1457,11 @@ impl Editor {
                 label.set_width_chars(1);
                 // Bullets start at the text's left edge; numbers are right-aligned so their
                 // dots line up (9. / 10.).
-                label.set_xalign(if style == BlockStyle::Numbered { 1.0 } else { 0.0 });
+                label.set_xalign(if style == BlockStyle::Numbered {
+                    1.0
+                } else {
+                    0.0
+                });
                 label.add_css_class("note-marker");
                 label.upcast()
             }

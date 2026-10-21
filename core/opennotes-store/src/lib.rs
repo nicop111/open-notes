@@ -101,6 +101,22 @@ pub enum NoteFilter {
     Trash,
 }
 
+impl NoteFilter {
+    /// The key of this list's view (sort and group) in the settings record
+    /// (`opennotes_core::records::list_key`); search has none.
+    pub fn list_key(&self) -> String {
+        use opennotes_core::records::list_key;
+        match self {
+            NoteFilter::All => list_key::ALL.into(),
+            NoteFilter::Folder(None) => list_key::NOTES.into(),
+            NoteFilter::Folder(Some(id)) | NoteFilter::FolderOnly(id) => list_key::folder(id),
+            NoteFilter::Tag(tag) => list_key::tag(tag),
+            NoteFilter::Smart(id) => list_key::smart_folder(id),
+            NoteFilter::Trash => list_key::TRASH.into(),
+        }
+    }
+}
+
 /// A note as shown in lists, without its content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteSummary {

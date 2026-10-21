@@ -8,14 +8,16 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use opennotes_app::{DesktopSettings, NoteSort, Session};
+use opennotes_app::opennotes_core::records::{ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, derived,
 };
 use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
 use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
+use opennotes_app::{DesktopSettings, Session};
 
+use crate::clipboard::ClipboardPage;
 use crate::editor::{Editor, EditorHost};
 
 const SAVE_DELAY_MS: u64 = 400;
@@ -35,6 +37,8 @@ type FolderAction = Box<dyn Fn(&Rc<Window>, String)>;
 struct SidebarItem {
     filter: NoteFilter,
     title: String,
+    /// The clipboard row (its `filter` is unused).
+    clipboard: bool,
 }
 
 pub struct Window {
@@ -48,11 +52,21 @@ pub struct Window {
     list: gtk::ListBox,
     list_stack: gtk::Stack,
     list_items: RefCell<Vec<NoteSummary>>,
-    /// Preferences from `settings.json`, kept in memory (list rows read them often).
+    /// Preferences of this installation (`settings.json`), kept in memory.
     prefs: RefCell<DesktopSettings>,
+    /// The synced settings record (views per list, clip lifetime …), kept in memory because
+    /// list rows read it often; reloaded when sync changes it.
+    settings: RefCell<Settings>,
     sort_action: gio::SimpleAction,
     group_action: gio::SimpleAction,
     subfolder_notes_action: gio::SimpleAction,
+    clip_lifetime_action: gio::SimpleAction,
+    /// Note lists | clipboard, right of the folders column.
+    content_stack: gtk::Stack,
+    clipboard: Rc<ClipboardPage>,
+    clipboard_shown: Cell<bool>,
+    /// When the next clip expires (it is then purged from the store).
+    next_clip_expiry: Cell<Option<i64>>,
     /// The row a Shift+click range starts from (the last plain or Ctrl click).
     select_anchor: RefCell<Option<String>>,
     list_title: adw::WindowTitle,
@@ -217,21 +231,17 @@ fn format_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn sort_name(sort: NoteSort) -> &'static str {
-    match sort {
-        NoteSort::DateEdited => "edited",
-        NoteSort::DateCreated => "created",
-        NoteSort::Title => "title",
-    }
+fn now_ms() -> i64 {
+    glib::real_time() / 1000
 }
 
 /// Pinned notes first, then by `sort` (newest first; titles A–Z, untitled last).
-fn sort_notes(notes: &mut [NoteSummary], sort: NoteSort) {
+fn sort_notes(notes: &mut [NoteSummary], sort: ListSort) {
     notes.sort_by(|a, b| {
         b.pinned.cmp(&a.pinned).then_with(|| match sort {
-            NoteSort::DateEdited => b.updated_at.cmp(&a.updated_at),
-            NoteSort::DateCreated => b.created_at.cmp(&a.created_at),
-            NoteSort::Title => {
+            ListSort::Edited => b.updated_at.cmp(&a.updated_at),
+            ListSort::Created => b.created_at.cmp(&a.created_at),
+            ListSort::Title => {
                 let key = |n: &NoteSummary| {
                     let t = n.title.trim().to_lowercase();
                     (t.is_empty(), t)
@@ -304,12 +314,17 @@ impl Window {
         this.apply_zoom(zoom);
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
+        this.start_clip_timer();
         this.start_sync();
         this
     }
 
     fn build(window: adw::ApplicationWindow, session: Session, editor: Rc<Editor>) -> Window {
         let prefs = session.settings();
+        let settings = session
+            .store
+            .settings()
+            .unwrap_or_else(|_| Settings::empty());
         // Folders column.
         let sidebar = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar", "folder-sidebar"])
@@ -327,7 +342,10 @@ impl Window {
         backup_section.append(Some("Import _Shared Note…"), Some("win.import-note"));
         primary_menu.append_section(None, &backup_section);
         let settings_section = gio::Menu::new();
-        settings_section.append(Some("Show Notes of _Subfolders"), Some("win.subfolder-notes"));
+        settings_section.append(
+            Some("Show Notes of _Subfolders"),
+            Some("win.subfolder-notes"),
+        );
         settings_section.append(Some("S_ync…"), Some("win.sync"));
         settings_section.append(Some("Encryption _Password…"), Some("win.set-password"));
         settings_section.append(Some("_About Open Notes"), Some("app.about"));
@@ -348,10 +366,11 @@ impl Window {
                 .vexpand(true)
                 .build(),
         ));
-        // Folds the folders column away (narrow windows do that by themselves).
+        // Folds the folders column away (narrow windows do that by themselves). It sits in the
+        // window's bottom left corner, where "Show Folders" appears once the column is away.
         let hide_sidebar = icon_button("sidebar-show-symbolic", "Hide Folders");
-        hide_sidebar.set_halign(gtk::Align::End);
-        hide_sidebar.set_margin_end(6);
+        hide_sidebar.set_halign(gtk::Align::Start);
+        hide_sidebar.set_margin_start(6);
         hide_sidebar.set_margin_top(6);
         hide_sidebar.set_margin_bottom(6);
         sidebar_view.add_bottom_bar(&hide_sidebar);
@@ -364,11 +383,6 @@ impl Window {
             .build();
         let list_title = adw::WindowTitle::new("All Notes", "");
         let list_header = adw::HeaderBar::builder().title_widget(&list_title).build();
-        let show_sidebar = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
-            .tooltip_text("Show Folders")
-            .build();
-        list_header.pack_start(&show_sidebar);
         let new_note = icon_button("document-new-symbolic", "New Note");
         new_note.set_action_name(Some("win.new-note"));
         list_header.pack_end(&new_note);
@@ -436,6 +450,12 @@ impl Window {
         list_view.add_top_bar(&list_header);
         list_view.add_top_bar(&search_bar);
         list_view.set_content(Some(&list_stack));
+        let show_sidebar = icon_button("sidebar-show-symbolic", "Show Folders");
+        show_sidebar.set_halign(gtk::Align::Start);
+        show_sidebar.set_margin_start(6);
+        show_sidebar.set_margin_top(6);
+        show_sidebar.set_margin_bottom(6);
+        list_view.add_bottom_bar(&show_sidebar);
         let list_page = adw::NavigationPage::builder()
             .title("Notes")
             .tag("notes")
@@ -531,17 +551,25 @@ impl Window {
             .max_sidebar_width(380.0)
             .sidebar_width_fraction(0.38)
             .build();
+        let clipboard = ClipboardPage::new();
+        let content_stack = gtk::Stack::new();
+        content_stack.add_named(&inner, Some("notes"));
+        content_stack.add_named(&clipboard.widget, Some("clipboard"));
         let outer = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_view)
-            .content(&inner)
+            .content(&content_stack)
             .min_sidebar_width(200.0)
             .max_sidebar_width(280.0)
             .build();
-        // "Show Folders" whenever the folders column is away: folded, or a narrow window.
+        // "Show Folders" (bottom bars of the notes column and the clipboard) whenever the
+        // folders column is away: folded, or a narrow window.
         let update_show_button = {
-            let show_sidebar = show_sidebar.clone();
+            let list_view = list_view.clone();
+            let clipboard_view = clipboard.widget.clone();
             move |outer: &adw::OverlaySplitView| {
-                show_sidebar.set_visible(outer.is_collapsed() || !outer.shows_sidebar());
+                let away = outer.is_collapsed() || !outer.shows_sidebar();
+                list_view.set_reveal_bottom_bars(away);
+                clipboard_view.set_reveal_bottom_bars(away);
             }
         };
         update_show_button(&outer);
@@ -552,11 +580,13 @@ impl Window {
             outer,
             move |_| outer.set_show_sidebar(false)
         ));
-        outer
-            .bind_property("show-sidebar", &show_sidebar, "active")
-            .bidirectional()
-            .sync_create()
-            .build();
+        for button in [&show_sidebar, &clipboard.show_folders] {
+            button.connect_clicked(glib::clone!(
+                #[weak]
+                outer,
+                move |_| outer.set_show_sidebar(true)
+            ));
+        }
 
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&outer));
@@ -583,18 +613,39 @@ impl Window {
             list,
             list_stack,
             list_items: RefCell::new(Vec::new()),
-            prefs: RefCell::new(prefs.clone()),
+            prefs: RefCell::new(prefs),
             sort_action: gio::SimpleAction::new_stateful(
                 "sort",
                 Some(glib::VariantTy::STRING),
-                &sort_name(prefs.sort).to_variant(),
+                &settings
+                    .view(&NoteFilter::All.list_key())
+                    .sort
+                    .as_str()
+                    .to_variant(),
             ),
-            group_action: gio::SimpleAction::new_stateful("group", None, &prefs.group.to_variant()),
+            group_action: gio::SimpleAction::new_stateful(
+                "group",
+                None,
+                &settings
+                    .view(&NoteFilter::All.list_key())
+                    .group
+                    .to_variant(),
+            ),
             subfolder_notes_action: gio::SimpleAction::new_stateful(
                 "subfolder-notes",
                 None,
-                &prefs.show_subfolder_notes.to_variant(),
+                &settings.show_subfolder_notes().to_variant(),
             ),
+            clip_lifetime_action: gio::SimpleAction::new_stateful(
+                "clip-lifetime",
+                Some(glib::VariantTy::STRING),
+                &settings.clip_lifetime_minutes().to_string().to_variant(),
+            ),
+            content_stack,
+            clipboard,
+            clipboard_shown: Cell::new(false),
+            next_clip_expiry: Cell::new(None),
+            settings: RefCell::new(settings),
             select_anchor: RefCell::new(None),
             list_title,
             search_bar,
@@ -962,7 +1013,11 @@ impl Window {
                 .flatten();
             if let Some(item) = item {
                 this.search_bar.set_search_mode(false);
-                this.select_filter(item.filter);
+                if item.clipboard {
+                    this.show_clipboard();
+                } else {
+                    this.select_filter(item.filter);
+                }
                 if this.outer.is_collapsed() {
                     this.outer.set_show_sidebar(false);
                 }
@@ -996,18 +1051,22 @@ impl Window {
                 if note.pinned && note.trashed_at.is_none() {
                     return Some("Pinned".into());
                 }
-                let prefs = this.prefs.borrow();
-                if !prefs.group {
+                let view = this.view();
+                if !view.group {
                     // Only set apart from pinned notes.
-                    let any_pinned = items.first().is_some_and(|n| n.pinned && n.trashed_at.is_none());
+                    let any_pinned = items
+                        .first()
+                        .is_some_and(|n| n.pinned && n.trashed_at.is_none());
                     return any_pinned.then(|| "Notes".into());
                 }
                 // Grouped by whatever the list is sorted by.
-                Some(match prefs.sort {
+                Some(match view.sort {
                     _ if note.trashed_at.is_some() => date_group(note.updated_at),
-                    NoteSort::DateEdited => date_group(note.updated_at),
-                    NoteSort::DateCreated => date_group(note.created_at),
-                    NoteSort::Title => opennotes_app::opennotes_core::text::title_group(&note.title),
+                    ListSort::Edited => date_group(note.updated_at),
+                    ListSort::Created => date_group(note.created_at),
+                    ListSort::Title => {
+                        opennotes_app::opennotes_core::text::title_group(&note.title)
+                    }
                 })
             };
             let current = group(row.index());
@@ -1213,7 +1272,9 @@ impl Window {
             let picked = this.window.pick(x, y, gtk::PickFlags::DEFAULT);
             // Leaving the note (a click in the folders or notes column): it gives up the focus,
             // so the text cursor goes away and Ctrl+F searches all notes again.
-            let in_note = picked.as_ref().is_some_and(|w| w.is_ancestor(&this.editor_page));
+            let in_note = picked
+                .as_ref()
+                .is_some_and(|w| w.is_ancestor(&this.editor_page));
             let focus_in_note = gtk::prelude::GtkWindowExt::focus(&this.window)
                 .is_some_and(|f| f.is_ancestor(&this.editor_page));
             if !in_note && focus_in_note {
@@ -1316,7 +1377,11 @@ impl Window {
             Box::new(|w| w.step_zoom(1)),
         );
         add("zoom-out", &["<Ctrl>minus"], Box::new(|w| w.step_zoom(-1)));
-        add("zoom-reset", &["<Ctrl>0"], Box::new(|w| w.set_zoom(crate::editor::DEFAULT_ZOOM)));
+        add(
+            "zoom-reset",
+            &["<Ctrl>0"],
+            Box::new(|w| w.set_zoom(crate::editor::DEFAULT_ZOOM)),
+        );
         let this = Rc::downgrade(self);
         self.zoom_action.connect_change_state(move |_, value| {
             let (Some(this), Some(level)) = (this.upgrade(), value.and_then(|v| v.get::<String>()))
@@ -1481,10 +1546,11 @@ impl Window {
     // region Sidebar
 
     fn refresh_sidebar(self: &Rc<Self>) {
-        let (counts, folders, smart, tags) = {
+        let (clip_count, counts, folders, smart, tags) = {
             let session = self.session.borrow();
             let store = &session.store;
             (
+                store.clips().map(|c| c.len() as u32).unwrap_or(0),
                 store.counts().unwrap_or_default(),
                 store.folders().unwrap_or_default(),
                 store.smart_folders().unwrap_or_default(),
@@ -1543,6 +1609,7 @@ impl Window {
             items.push(Some(SidebarItem {
                 filter,
                 title: title.to_owned(),
+                clipboard: false,
             }));
         };
         let add_header = |items: &mut Vec<Option<SidebarItem>>, title: &str| {
@@ -1561,6 +1628,19 @@ impl Window {
             items.push(None);
         };
 
+        add_row(
+            &mut items,
+            Some("edit-paste-symbolic"),
+            "Clipboard",
+            Some(clip_count),
+            0,
+            NoteFilter::All,
+            None,
+        );
+        if let Some(Some(item)) = items.last_mut() {
+            item.clipboard = true;
+        }
+        add_header(&mut items, "");
         add_row(
             &mut items,
             Some("folders-symbolic"),
@@ -1607,7 +1687,7 @@ impl Window {
                 &mut items,
                 Some("folder-symbolic"),
                 &f.folder.name,
-                Some(if self.prefs.borrow().show_subfolder_notes {
+                Some(if self.settings.borrow().show_subfolder_notes() {
                     f.note_count
                 } else {
                     f.direct_count
@@ -1657,10 +1737,11 @@ impl Window {
         );
 
         let selected = self.filter.borrow().clone();
-        if let Some(index) = items
-            .iter()
-            .position(|i| i.as_ref().is_some_and(|i| i.filter == selected))
-        {
+        let clipboard = self.clipboard_shown.get();
+        if let Some(index) = items.iter().position(|i| {
+            i.as_ref()
+                .is_some_and(|i| i.clipboard == clipboard && (clipboard || i.filter == selected))
+        }) {
             self.sidebar
                 .select_row(self.sidebar.row_at_index(index as i32).as_ref());
         }
@@ -1825,7 +1906,10 @@ impl Window {
                 .collect();
             let index = match anchor {
                 Some((target, drop)) => {
-                    let at = siblings.iter().position(|f| *f == target).unwrap_or(siblings.len());
+                    let at = siblings
+                        .iter()
+                        .position(|f| *f == target)
+                        .unwrap_or(siblings.len());
                     at + usize::from(drop == FolderDrop::After)
                 }
                 None => siblings.len(),
@@ -1898,7 +1982,12 @@ impl Window {
     /// anchor (Ctrl+Shift adds it), a plain click selects only this note and opens it.
     fn click_note_row(self: &Rc<Self>, row: &gtk::ListBoxRow, ctrl: bool, shift: bool) {
         let index = row.index();
-        let Some(id) = self.list_items.borrow().get(index as usize).map(|n| n.id.clone()) else {
+        let Some(id) = self
+            .list_items
+            .borrow()
+            .get(index as usize)
+            .map(|n| n.id.clone())
+        else {
             return;
         };
         row.grab_focus();
@@ -1949,7 +2038,8 @@ impl Window {
         let current = self.current.borrow().clone();
         let index = current.and_then(|c| self.list_items.borrow().iter().position(|n| n.id == c));
         if let Some(i) = index {
-            self.list.select_row(self.list.row_at_index(i as i32).as_ref());
+            self.list
+                .select_row(self.list.row_at_index(i as i32).as_ref());
         }
     }
 
@@ -2142,13 +2232,37 @@ impl Window {
             .borrow()
             .iter()
             .flatten()
-            .find(|i| i.filter == filter)
+            .find(|i| !i.clipboard && i.filter == filter)
             .map(|i| i.title.clone())
             .unwrap_or_else(|| "All Notes".into());
         self.list_title.set_title(&title);
         *self.filter.borrow_mut() = filter;
+        self.clipboard_shown.set(false);
+        self.content_stack.set_visible_child_name("notes");
+        self.sync_view_actions();
         self.refresh_list();
         self.show_note(None);
+    }
+
+    /// Sort and group of the current list.
+    fn view(&self) -> ListView {
+        self.settings
+            .borrow()
+            .view(&self.filter.borrow().list_key())
+    }
+
+    /// The menu shows the current list's view and the synced settings.
+    fn sync_view_actions(&self) {
+        let view = self.view();
+        let settings = self.settings.borrow();
+        self.sort_action.set_state(&view.sort.as_str().to_variant());
+        self.group_action.set_state(&view.group.to_variant());
+        self.subfolder_notes_action
+            .set_state(&settings.show_subfolder_notes().to_variant());
+        let lifetime = settings.clip_lifetime_minutes();
+        self.clip_lifetime_action
+            .set_state(&lifetime.to_string().to_variant());
+        self.clipboard.set_lifetime(lifetime);
     }
 
     fn refresh_list(self: &Rc<Self>) {
@@ -2157,7 +2271,7 @@ impl Window {
             return;
         }
         let filter = match self.filter.borrow().clone() {
-            NoteFilter::Folder(Some(id)) if !self.prefs.borrow().show_subfolder_notes => {
+            NoteFilter::Folder(Some(id)) if !self.settings.borrow().show_subfolder_notes() => {
                 NoteFilter::FolderOnly(id)
             }
             f => f,
@@ -2166,7 +2280,7 @@ impl Window {
         match notes {
             Ok(mut notes) => {
                 if filter != NoteFilter::Trash {
-                    sort_notes(&mut notes, self.prefs.borrow().sort);
+                    sort_notes(&mut notes, self.view().sort);
                 }
                 self.fill_list(notes)
             }
@@ -2520,45 +2634,172 @@ impl Window {
         }
     }
 
+    /// Changes the synced settings (only what `change` sets) and refreshes what they affect.
+    fn update_settings(self: &Rc<Self>, change: impl FnOnce(&mut Settings)) {
+        let result = self.session.borrow_mut().store.update_settings(change);
+        match result {
+            Ok(settings) => *self.settings.borrow_mut() = settings,
+            Err(e) => self.toast(&e.to_string()),
+        }
+        self.sync_view_actions();
+        self.sync_if_dirty();
+    }
+
+    /// Changes the view of the current list (saved per list).
+    fn update_view(self: &Rc<Self>, change: impl FnOnce(&mut ListView)) {
+        let key = self.filter.borrow().list_key();
+        let mut view = self.view();
+        change(&mut view);
+        self.update_settings(|s| {
+            s.views.insert(key, view);
+        });
+        self.refresh_list();
+    }
+
     fn install_list_actions(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
-        self.sort_action.connect_change_state(move |action, value| {
+        self.sort_action.connect_change_state(move |_, value| {
             let (Some(this), Some(name)) = (this.upgrade(), value.and_then(|v| v.str())) else {
                 return;
             };
-            let sort = match name {
-                "created" => NoteSort::DateCreated,
-                "title" => NoteSort::Title,
-                _ => NoteSort::DateEdited,
-            };
-            action.set_state(&sort_name(sort).to_variant());
-            this.update_prefs(|p| p.sort = sort);
-            this.refresh_list();
+            let sort = ListSort::parse(name);
+            this.update_view(|v| v.sort = sort);
         });
         let this = Rc::downgrade(self);
-        self.group_action.connect_change_state(move |action, value| {
+        self.group_action.connect_change_state(move |_, value| {
             let (Some(this), Some(group)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
             else {
                 return;
             };
-            action.set_state(&group.to_variant());
-            this.update_prefs(|p| p.group = group);
-            this.refresh_list();
+            this.update_view(|v| v.group = group);
         });
         let this = Rc::downgrade(self);
-        self.subfolder_notes_action.connect_change_state(move |action, value| {
-            let (Some(this), Some(show)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
-            else {
-                return;
-            };
-            action.set_state(&show.to_variant());
-            this.update_prefs(|p| p.show_subfolder_notes = show);
-            this.refresh_sidebar();
-            this.refresh_list();
-        });
+        self.subfolder_notes_action
+            .connect_change_state(move |_, value| {
+                let (Some(this), Some(show)) =
+                    (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+                else {
+                    return;
+                };
+                this.update_settings(|s| s.show_subfolder_notes = Some(show));
+                this.refresh_sidebar();
+                this.refresh_list();
+            });
+        let this = Rc::downgrade(self);
+        self.clip_lifetime_action
+            .connect_change_state(move |_, value| {
+                let (Some(this), Some(minutes)) = (
+                    this.upgrade(),
+                    value.and_then(|v| v.str()).and_then(|m| m.parse().ok()),
+                ) else {
+                    return;
+                };
+                this.update_settings(|s| s.clip_lifetime_minutes = Some(minutes));
+            });
         self.window.add_action(&self.sort_action);
         self.window.add_action(&self.group_action);
         self.window.add_action(&self.subfolder_notes_action);
+        self.window.add_action(&self.clip_lifetime_action);
+        self.connect_clipboard();
+    }
+
+    // endregion
+
+    // region Clipboard
+
+    fn connect_clipboard(self: &Rc<Self>) {
+        let mut callbacks = self.clipboard.callbacks.borrow_mut();
+        let this = Rc::downgrade(self);
+        callbacks.copy = Some(Box::new(move |text| {
+            if let Some(this) = this.upgrade() {
+                this.window.clipboard().set_text(text);
+                this.toast("Copied");
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.add = Some(Box::new(move |text| {
+            if let Some(this) = this.upgrade() {
+                let result = this.session.borrow_mut().store.add_clip(&text);
+                this.after_clip_change(result.map(|_| ()));
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.push = Some(Box::new(move |id| {
+            if let Some(this) = this.upgrade() {
+                let result = this.session.borrow_mut().store.push_clip(id);
+                this.after_clip_change(result);
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.delete = Some(Box::new(move |id| {
+            if let Some(this) = this.upgrade() {
+                let result = this.session.borrow_mut().store.delete_clip(id);
+                this.after_clip_change(result);
+            }
+        }));
+    }
+
+    fn after_clip_change(self: &Rc<Self>, result: Result<(), StoreError>) {
+        if let Err(e) = result {
+            self.toast(&e.to_string());
+        }
+        self.refresh_clipboard();
+        self.refresh_sidebar();
+        self.sync_if_dirty();
+    }
+
+    fn show_clipboard(self: &Rc<Self>) {
+        self.leave_current_note();
+        self.show_note(None);
+        self.clipboard_shown.set(true);
+        self.content_stack.set_visible_child_name("clipboard");
+        self.sync_view_actions();
+        self.refresh_clipboard();
+        self.refresh_sidebar();
+        self.clipboard.focus_entry();
+    }
+
+    /// Purges expired clips, shows the living ones and remembers when the next one expires.
+    fn refresh_clipboard(&self) {
+        let (clips, next) = {
+            let mut session = self.session.borrow_mut();
+            let _ = session.store.purge_expired_clips();
+            (
+                session.store.clips().unwrap_or_default(),
+                session.store.next_clip_expiry().ok().flatten(),
+            )
+        };
+        self.next_clip_expiry.set(next);
+        if self.clipboard_shown.get() {
+            self.clipboard.set_clips(clips, now_ms());
+        }
+    }
+
+    /// Every second: countdowns, and expired clips leave the store for good.
+    fn start_clip_timer(self: &Rc<Self>) {
+        self.refresh_clipboard();
+        let this = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(1, move || {
+            let Some(this) = this.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = now_ms();
+            if this.next_clip_expiry.get().is_some_and(|t| t <= now) {
+                this.refresh_clipboard();
+                this.refresh_sidebar();
+            } else if this.clipboard_shown.get() {
+                this.clipboard.tick(now);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// The synced settings changed on another device.
+    fn reload_settings(self: &Rc<Self>) {
+        if let Ok(settings) = self.session.borrow().store.settings() {
+            *self.settings.borrow_mut() = settings;
+        }
+        self.sync_view_actions();
     }
 
     // region Find in note and zoom
@@ -3351,7 +3592,11 @@ impl Window {
     /// A left click on the note with this title, with or without Ctrl/Shift.
     #[doc(hidden)]
     pub fn test_click_note(self: &Rc<Self>, title: &str, ctrl: bool, shift: bool) {
-        let index = self.list_items.borrow().iter().position(|n| n.title == title);
+        let index = self
+            .list_items
+            .borrow()
+            .iter()
+            .position(|n| n.title == title);
         if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
             self.click_note_row(&row, ctrl, shift);
         }
@@ -3401,6 +3646,23 @@ impl Window {
             &format!("win.{name}"),
             Some(&value.to_variant()),
         );
+    }
+
+    /// Pins `text` to the clipboard (as the entry does).
+    #[doc(hidden)]
+    pub fn test_add_clip(self: &Rc<Self>, text: &str) {
+        if let Some(add) = self.clipboard.callbacks.borrow().add.as_ref() {
+            add(text.to_owned());
+        }
+    }
+
+    /// The current list's sort as the menu shows it.
+    #[doc(hidden)]
+    pub fn test_sort_state(&self) -> String {
+        self.sort_action
+            .state()
+            .and_then(|v| v.str().map(str::to_owned))
+            .unwrap_or_default()
     }
 
     /// Folds the folders column (the button at its bottom).
@@ -3641,6 +3903,13 @@ impl Window {
                         }
                     }
                 }
+                let changed = |kind: &str| report.changed.iter().any(|(k, _)| k == kind);
+                if changed("settings") {
+                    self.reload_settings();
+                }
+                if changed("clip") {
+                    self.refresh_clipboard();
+                }
                 let current = self.current.borrow().clone();
                 if let Some(id) = current
                     && report.changed.iter().any(|(_, changed)| *changed == id)
@@ -3705,7 +3974,8 @@ impl Window {
             ),
             SyncStatus::LoggedOut => (
                 "sync-offline-symbolic",
-                "Not syncing: this device was logged out. Log in again in the menu → Sync.".to_owned(),
+                "Not syncing: this device was logged out. Log in again in the menu → Sync."
+                    .to_owned(),
             ),
             SyncStatus::Error(e) => ("sync-offline-symbolic", format!("Not syncing: {e}")),
         };
