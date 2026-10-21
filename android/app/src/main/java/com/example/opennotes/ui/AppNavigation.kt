@@ -46,7 +46,6 @@ import com.example.opennotes.ui.search.SearchScreen
 import com.example.opennotes.ui.settings.SettingsScreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -86,6 +85,9 @@ object SettingsRoute
 
 @Serializable
 object SyncRoute
+
+@Serializable
+object ClipboardRoute
 
 /** Width from which the note list and the open note are shown side by side (tablets, unfolded foldables). */
 private val TwoPaneMinWidth = 840.dp
@@ -134,8 +136,7 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
 
         fun newNote(folderId: String?) {
             scope.launch {
-                val settings = app.container.settings.settings.first()
-                val doc = if (settings.startWithTitle) NoteDocument.new()
+                val doc = if (app.container.syncedSettings.current().startWithTitle) NoteDocument.new()
                 else NoteDocument(blocks = listOf(TextBlock(style = BlockStyle.Body)))
                 openNote(app.container.notes.createNote(folderId, doc), isNew = true)
             }
@@ -151,7 +152,11 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                                 onSearch = { nav.navigate(SearchRoute) },
                                 onSettings = { nav.navigate(SettingsRoute) },
                                 onNewNote = { newNote(null) },
+                                onOpenClipboard = { nav.navigate(ClipboardRoute) },
                             )
+                        }
+                        composable<ClipboardRoute> {
+                            com.example.opennotes.ui.clipboard.ClipboardScreen(onBack = { nav.popBackStack() })
                         }
                         composable<NotesRoute> { entry ->
                             val route = entry.toRoute<NotesRoute>()

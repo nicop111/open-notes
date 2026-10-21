@@ -879,12 +879,25 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     val currentMatch: FindMatch?
         get() = findMatches.let { if (it.isEmpty()) null else it[findIndex.mod(it.size)] }
 
+    /** A match to scroll into view; the field showing it reacts (never takes the focus). */
+    data class FindReveal(val match: FindMatch, val token: Int)
+
+    var findReveal by mutableStateOf<FindReveal?>(null)
+        private set
+
+    /**
+     * Highlights the next/previous match and scrolls to it. The focus stays where it is, so a
+     * closed keyboard stays closed (and typing in the find field goes on).
+     */
     fun findStep(delta: Int) {
         val matches = findMatches
         if (matches.isEmpty()) return
         findIndex = (findIndex + delta).mod(matches.size)
-        val match = matches[findIndex]
-        requestFocus(match.field, TextRange(match.range.first, match.range.last + 1))
+        revealCurrentMatch()
+    }
+
+    fun revealCurrentMatch() {
+        findReveal = currentMatch?.let { FindReveal(it, ++focusToken) }
     }
 
     // endregion

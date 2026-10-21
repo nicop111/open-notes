@@ -75,6 +75,7 @@ class OpenNotesApp : Application() {
         AttachmentStore.clearTemporaryFiles(this)
         container = AppContainer(this, checkNotNull(encryption.dataKey), settings, encryption, appScope)
         container.sync.start()
+        container.clipboard.start()
         _startState.value = StartState.Ready
         appScope.launch { container.notes.purgeExpiredTrash() }
     }

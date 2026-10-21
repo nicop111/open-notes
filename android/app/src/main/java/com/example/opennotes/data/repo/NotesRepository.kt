@@ -30,6 +30,12 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import java.util.concurrent.TimeUnit
+import com.example.opennotes.ffi.listKeyAll
+import com.example.opennotes.ffi.listKeyFolder
+import com.example.opennotes.ffi.listKeyNotes
+import com.example.opennotes.ffi.listKeySmartFolder
+import com.example.opennotes.ffi.listKeyTag
+import com.example.opennotes.ffi.listKeyTrash
 
 data class SmartFolderWithCount(val folder: SmartFolder, val noteCount: Int)
 
@@ -41,6 +47,16 @@ sealed interface NoteFilter {
     data class WithTag(val tag: String) : NoteFilter
     data object Trash : NoteFilter
     data class Smart(val smartFolderId: String) : NoteFilter
+
+    /** Key of this list's sort and group in the synced settings (spec/FORMAT.md "Settings"). */
+    val listKey: String
+        get() = when (this) {
+            All -> listKeyAll()
+            Trash -> listKeyTrash()
+            is InFolder -> folderId?.let { listKeyFolder(it) } ?: listKeyNotes()
+            is WithTag -> listKeyTag(tag)
+            is Smart -> listKeySmartFolder(smartFolderId)
+        }
 }
 
 /**

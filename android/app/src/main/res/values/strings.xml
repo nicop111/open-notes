@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Open Notes</string>
     <string name="share_label">New note</string>
+    <string name="clip_share_label">Open Notes clipboard</string>
     <string name="import_note_label">Open in Open Notes</string>
     <string name="shortcut_new_note_short">New note</string>
     <string name="shortcut_new_note_long">Create a new note</string>

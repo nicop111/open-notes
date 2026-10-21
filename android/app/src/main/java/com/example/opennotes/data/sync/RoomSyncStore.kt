@@ -11,7 +11,9 @@ import com.example.opennotes.data.db.SyncRecordStateEntity
 import com.example.opennotes.data.db.SyncUnreadableEntity
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.repo.NotesRepository
+import com.example.opennotes.data.repo.SETTINGS_ID
 import com.example.opennotes.data.repo.toEntity
+import com.example.opennotes.data.repo.toFfi
 import com.example.opennotes.data.repo.toModel
 import com.example.opennotes.ffi.DirtyRecord
 import com.example.opennotes.ffi.LocalSyncRecord
@@ -59,12 +61,16 @@ class RoomSyncStore(
         dao.unsyncSmartFolders()
         dao.unsyncAttachments()
         dao.unsyncNotes()
+        dao.unsyncClips()
+        dao.unsyncSettings()
     }
 
     override fun dirtyRecords(limit: UInt): List<DirtyRecord> {
         val out = mutableListOf<DirtyRecord>()
         val queries = listOf<Pair<String, (Int) -> List<String>>>(
             FOLDER to dao::dirtyFolders,
+            SETTINGS to dao::dirtySettings,
+            CLIP to dao::dirtyClips,
             SMART_FOLDER to dao::dirtySmartFolders,
             ATTACHMENT to dao::dirtyAttachments,
             NOTE to dao::dirtyNotes,
@@ -92,6 +98,10 @@ class RoomSyncStore(
         NOTE -> dao.note(id)?.let {
             LocalSyncRecord(SyncRecord.Note(it.toModel().toFfi()), it.revision, it.syncedRevision)
         }
+        CLIP -> dao.clip(id)?.let { LocalSyncRecord(SyncRecord.Clip(it.toFfi()), it.revision, it.syncedRevision) }
+        SETTINGS -> dao.settings(id)?.let {
+            LocalSyncRecord(SyncRecord.Settings(it.toFfi()), it.revision, it.syncedRevision)
+        }
         else -> null
     }
 
@@ -100,6 +110,8 @@ class RoomSyncStore(
         SMART_FOLDER -> dao.smartFolder(id)?.let { it.revision to it.syncedRevision }
         ATTACHMENT -> dao.attachment(id)?.let { it.revision to it.syncedRevision }
         NOTE -> dao.note(id)?.let { it.revision to it.syncedRevision }
+        CLIP -> dao.clip(id)?.let { it.revision to it.syncedRevision }
+        SETTINGS -> dao.settings(id)?.let { it.revision to it.syncedRevision }
         else -> null
     }
 
@@ -109,6 +121,8 @@ class RoomSyncStore(
             is SyncRecord.SmartFolder -> SMART_FOLDER to record.folder.id
             is SyncRecord.Attachment -> ATTACHMENT to record.attachment.id
             is SyncRecord.Note -> NOTE to record.note.id
+            is SyncRecord.Clip -> CLIP to record.clip.id
+            is SyncRecord.Settings -> SETTINGS to SETTINGS_ID
         }
         var deleteBytes = false
         val written = db.runInTransaction<Boolean> {
@@ -129,6 +143,9 @@ class RoomSyncStore(
                     deleteBytes = attachment.deletedAt != null
                 }
                 is SyncRecord.Note -> writeNote(record.note.toModel(), revision, synced)
+                is SyncRecord.Clip -> dao.upsertClip(record.clip.copy(revision = revision).toEntity(synced))
+                is SyncRecord.Settings ->
+                    dao.upsertSettings(record.settings.copy(revision = revision).toEntity(synced))
             }
             true
         }
@@ -161,6 +178,8 @@ class RoomSyncStore(
         SMART_FOLDER -> dao.markSmartFolderSynced(id, revision)
         ATTACHMENT -> dao.markAttachmentSynced(id, revision)
         NOTE -> dao.markNoteSynced(id, revision)
+        CLIP -> dao.markClipSynced(id, revision)
+        SETTINGS -> dao.markSettingsSynced(id, revision)
         else -> Unit
     }
 
@@ -190,5 +209,7 @@ class RoomSyncStore(
         const val SMART_FOLDER = "smartFolder"
         const val ATTACHMENT = "attachment"
         const val NOTE = "note"
+        const val CLIP = "clip"
+        const val SETTINGS = "settings"
     }
 }

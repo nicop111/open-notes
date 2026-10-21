@@ -18,11 +18,13 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SyncAccountEntity::class,
         SyncRecordStateEntity::class,
         SyncUnreadableEntity::class,
+        ClipEntity::class,
+        SettingsEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5),
-        AutoMigration(from = 5, to = 6),
+        AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,6 +34,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun attachmentDao(): AttachmentDao
     abstract fun smartFolderDao(): SmartFolderDao
     abstract fun syncDao(): SyncDao
+    abstract fun clipDao(): ClipDao
 
     companion object {
         const val NAME = "open-notes.db"

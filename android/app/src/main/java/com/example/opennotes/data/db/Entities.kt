@@ -133,6 +133,33 @@ data class FolderWithCount(
 
 data class TagWithCount(val tag: String, val noteCount: Int)
 
+// region Clipboard and synced settings (spec/FORMAT.md "Clip" / "Settings", decision 0010)
+
+/** A clipboard snippet; removed completely (no tombstone) once [expiresAt] has passed. */
+@Entity(tableName = "clips", indices = [Index("expiresAt")])
+data class ClipEntity(
+    @PrimaryKey val id: String,
+    val text: String,
+    val createdAt: Long,
+    /** Creation or the last "push to top"; newest first. */
+    val updatedAt: Long,
+    val expiresAt: Long,
+    val deletedAt: Long?,
+    val revision: Long,
+    val syncedRevision: Long = 0,
+)
+
+/** The one synced settings record (id `settings`) as its FORMAT.md JSON. */
+@Entity(tableName = "settings")
+data class SettingsEntity(
+    @PrimaryKey val id: String,
+    val content: String,
+    val revision: Long,
+    val syncedRevision: Long = 0,
+)
+
+// endregion
+
 // region Sync (spec/SYNC.md, decision 0009) – the same tables as opennotes-store's sync.rs.
 
 /** The server account this device syncs with (one row). Inside the encrypted database. */

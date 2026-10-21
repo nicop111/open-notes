@@ -1,4 +1,9 @@
 <resources>
     <style name="Theme.OpenNotes" parent="Theme.Material3.DayNight.NoActionBar">
     </style>
+
+    <!-- Share target that only pins the text and closes (ClipShareActivity). -->
+    <style name="Theme.OpenNotes.Invisible" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

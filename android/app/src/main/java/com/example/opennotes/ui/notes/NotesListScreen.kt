@@ -118,7 +118,7 @@ import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.data.db.NoteSummary
 import com.example.opennotes.data.repo.NoteFilter
 import com.example.opennotes.data.repo.NotesRepository
-import com.example.opennotes.data.settings.NoteSort
+import com.example.opennotes.ffi.ListSort
 import com.example.opennotes.data.settings.NotesLayout
 import com.example.opennotes.ui.common.AttachmentImage
 import com.example.opennotes.ui.common.ConfirmDialog
@@ -253,8 +253,8 @@ fun NotesListScreen(
                             IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Sort and group") }
                             SortMenu(
                                 expanded = menuOpen,
-                                sort = state.settings.sort,
-                                group = state.settings.group,
+                                sort = state.view.sort,
+                                group = state.view.group,
                                 onSort = { vm.setSort(it); menuOpen = false },
                                 onGroup = { vm.setGroup(it); menuOpen = false },
                                 onDismiss = { menuOpen = false },
@@ -383,15 +383,15 @@ private fun SelectionTopBar(
 @Composable
 private fun SortMenu(
     expanded: Boolean,
-    sort: NoteSort,
+    sort: ListSort,
     group: Boolean,
-    onSort: (NoteSort) -> Unit,
+    onSort: (ListSort) -> Unit,
     onGroup: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         Text("Sort by", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        listOf(NoteSort.DateEdited to "Date edited", NoteSort.DateCreated to "Date created", NoteSort.Title to "Title").forEach { (s, label) ->
+        listOf(ListSort.EDITED to "Date edited", ListSort.CREATED to "Date created", ListSort.TITLE to "Title").forEach { (s, label) ->
             DropdownMenuItem(
                 text = { Text(label, fontWeight = if (s == sort) FontWeight.Bold else null) },
                 onClick = { onSort(s) },

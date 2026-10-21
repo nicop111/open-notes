@@ -9,7 +9,9 @@ private const val DIRTY_COUNT =
     "SELECT (SELECT COUNT(*) FROM folders WHERE revision > syncedRevision) + " +
         "(SELECT COUNT(*) FROM smart_folders WHERE revision > syncedRevision) + " +
         "(SELECT COUNT(*) FROM attachments WHERE revision > syncedRevision) + " +
-        "(SELECT COUNT(*) FROM notes WHERE revision > syncedRevision)"
+        "(SELECT COUNT(*) FROM notes WHERE revision > syncedRevision) + " +
+        "(SELECT COUNT(*) FROM clips WHERE revision > syncedRevision) + " +
+        "(SELECT COUNT(*) FROM settings WHERE revision > syncedRevision)"
 
 /**
  * Blocking queries for the sync engine, which calls [com.example.opennotes.data.sync.RoomSyncStore]
@@ -50,6 +52,12 @@ interface SyncDao {
     @Query("UPDATE notes SET syncedRevision = 0")
     fun unsyncNotes()
 
+    @Query("UPDATE clips SET syncedRevision = 0")
+    fun unsyncClips()
+
+    @Query("UPDATE settings SET syncedRevision = 0")
+    fun unsyncSettings()
+
     @Query("SELECT id FROM folders WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
     fun dirtyFolders(limit: Int): List<String>
 
@@ -61,6 +69,12 @@ interface SyncDao {
 
     @Query("SELECT id FROM notes WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
     fun dirtyNotes(limit: Int): List<String>
+
+    @Query("SELECT id FROM clips WHERE revision > syncedRevision ORDER BY rowid LIMIT :limit")
+    fun dirtyClips(limit: Int): List<String>
+
+    @Query("SELECT id FROM settings WHERE revision > syncedRevision LIMIT :limit")
+    fun dirtySettings(limit: Int): List<String>
 
     @Query(DIRTY_COUNT)
     fun dirtyCount(): Int
@@ -80,6 +94,24 @@ interface SyncDao {
 
     @Query("UPDATE notes SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
     fun markNoteSynced(id: String, revision: Long)
+
+    @Query("UPDATE clips SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markClipSynced(id: String, revision: Long)
+
+    @Query("UPDATE settings SET syncedRevision = MAX(syncedRevision, :revision) WHERE id = :id")
+    fun markSettingsSynced(id: String, revision: Long)
+
+    @Query("SELECT * FROM clips WHERE id = :id")
+    fun clip(id: String): ClipEntity?
+
+    @Query("SELECT * FROM settings WHERE id = :id")
+    fun settings(id: String): SettingsEntity?
+
+    @Upsert
+    fun upsertClip(clip: ClipEntity)
+
+    @Upsert
+    fun upsertSettings(settings: SettingsEntity)
 
     @Query("SELECT * FROM folders WHERE id = :id")
     fun folder(id: String): FolderEntity?

@@ -7,7 +7,9 @@ import com.example.opennotes.data.crypto.EncryptionManager
 import com.example.opennotes.data.db.AppDatabase
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.repo.NotesRepository
+import com.example.opennotes.data.clipboard.ClipboardRepository
 import com.example.opennotes.data.settings.SettingsRepository
+import com.example.opennotes.data.settings.SyncedSettingsRepository
 import com.example.opennotes.data.sync.RoomSyncStore
 import com.example.opennotes.data.sync.SyncManager
 import kotlinx.coroutines.CoroutineScope
@@ -26,4 +28,7 @@ class AppContainer(
     val backup = BackupManager(context, database, notes, attachments, encryption)
     val sharing = NoteSharing(context, database, notes, attachments)
     val sync = SyncManager(context, database, RoomSyncStore(database, attachments), encryption, scope)
+    /** Settings synced between devices; [settings] keeps the device's own ones. */
+    val syncedSettings = SyncedSettingsRepository(database)
+    val clipboard = ClipboardRepository(context, database, syncedSettings, scope)
 }

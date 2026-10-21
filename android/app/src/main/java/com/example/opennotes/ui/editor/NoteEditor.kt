@@ -73,6 +73,8 @@ import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -217,6 +219,32 @@ private object NoTextToolbar : TextToolbar {
     ) {}
 }
 
+/**
+ * Scrolls a find match of [field] into view (see [EditorState.findStep]). [sentinel] is the number
+ * of invisible characters before the text in the field's layout.
+ */
+@Composable
+private fun RevealEffect(
+    state: EditorState,
+    field: RichFieldState,
+    requester: BringIntoViewRequester,
+    sentinel: Int,
+    layout: () -> TextLayoutResult?,
+) {
+    val reveal = state.findReveal
+    val margin = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(reveal) {
+        if (reveal == null || reveal.match.field !== field) return@LaunchedEffect
+        val text = layout()
+        val rect = text?.let {
+            val offset = (reveal.match.range.first + sentinel).coerceIn(0, it.layoutInput.text.length)
+            val line = it.getLineForOffset(offset)
+            Rect(0f, it.getLineTop(line) - margin, it.size.width.toFloat(), it.getLineBottom(line) + margin)
+        }
+        runCatching { requester.bringIntoView(rect) }
+    }
+}
+
 @Composable
 private fun FocusEffect(state: EditorState, field: RichFieldState) {
     val request = state.focusRequest
@@ -240,6 +268,7 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
         color = if (checkedDim) colors.onSurfaceVariant else colors.onSurface,
     )
     FocusEffect(state, field)
+    val reveal = remember { BringIntoViewRequester() }
 
     val topPadding = when (block.style) {
         BlockStyle.Title -> 4.dp
@@ -250,6 +279,7 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
     val selecting = state.selectionMode
     val formulas = rememberFormulaSlots(field.rich, baseStyle)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    RevealEffect(state, field, reveal, sentinel = 1) { layout }
     state.offsetMappings[block.id] = formulaMapping(formulas, 1)
     // Whole-paragraph highlight only when paragraphs were tapped; dragged ranges highlight characters.
     val selected = selecting && block.id in state.selectedIds && state.textRange == null
@@ -341,6 +371,7 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier
                     .weight(1f)
+                    .bringIntoViewRequester(reveal)
                     .focusRequester(field.focusRequester)
                     .onFocusChanged { state.onFocusChanged(field, it.isFocused) }
                     .onGloballyPositioned { state.fieldOrigins[block.id] = it.positionInRoot() }
@@ -470,12 +501,14 @@ private fun TableCell(
 ) {
     val colors = MaterialTheme.colorScheme
     FocusEffect(state, cell)
+    val reveal = remember { BringIntoViewRequester() }
     val style = MaterialTheme.typography.bodyLarge.copy(
         color = colors.onSurface,
         fontWeight = if (header) FontWeight.SemiBold else null,
     )
     val formulas = rememberFormulaSlots(cell.rich, style)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    RevealEffect(state, cell, reveal, sentinel = 0) { layout }
     BasicTextField(
         value = TextFieldValue(cell.rich.text, cell.selection, cell.safeComposition),
         onValueChange = { state.onCellValueChange(table, cell, it) },
@@ -494,6 +527,7 @@ private fun TableCell(
             .fillMaxHeight()
             .background(if (header) colors.surfaceContainerHigh else colors.surface)
             .padding(horizontal = 10.dp, vertical = 8.dp)
+            .bringIntoViewRequester(reveal)
             .focusRequester(cell.focusRequester)
             .onFocusChanged { state.onFocusChanged(cell, it.isFocused) }
             .formulas(formulas, offset = 0, layout = { layout }, onTap = { slot -> state.editFormula(cell, slot.start, slot.end) }),

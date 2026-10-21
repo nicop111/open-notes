@@ -74,7 +74,7 @@ class NoteEditorViewModel(
         viewModelScope.launch {
             val entity = repo.getNote(noteId) ?: return@launch
             note = entity
-            launch { app.container.settings.settings.collect { sortChecked = it.sortCheckedItems } }
+            launch { app.container.syncedSettings.settings.collect { sortChecked = it.sortCheckedItems } }
             launch {
                 repo.observeNote(noteId).collect {
                     if (it == null) return@collect

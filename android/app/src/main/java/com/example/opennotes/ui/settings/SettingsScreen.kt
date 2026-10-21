@@ -51,6 +51,9 @@ import com.example.opennotes.BuildConfig
 import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.data.settings.SyncedSettings
+import com.example.opennotes.ui.clipboard.ClipLifetimeDialog
+import com.example.opennotes.ui.clipboard.lifetimeLabel
 import com.example.opennotes.data.settings.ThemeMode
 import com.example.opennotes.ui.common.PasswordDialog
 import com.example.opennotes.ui.common.SetPasswordDialog
@@ -66,6 +69,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.settings
     val settings by repo.settings.collectAsStateWithLifecycle(Settings())
+    val syncedRepo = app.container.syncedSettings
+    val synced by syncedRepo.settings.collectAsStateWithLifecycle(SyncedSettings())
+    var lifetimeDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
@@ -150,19 +156,18 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 }
             }
 
+            // Synced to the user's other devices (the settings record); sorting and grouping are
+            // chosen per list in its menu.
             SectionHeader("Notes")
             GroupedCard {
-                SwitchRow("New notes start with a title", "The first line of a new note uses the Title style", settings.startWithTitle) {
-                    scope.launch { repo.setStartWithTitle(it) }
+                SwitchRow("New notes start with a title", "The first line of a new note uses the Title style", synced.startWithTitle) {
+                    scope.launch { syncedRepo.setStartWithTitle(it) }
                 }
-                SwitchRow("Sort checked items", "Move checked items to the bottom of a checklist", settings.sortCheckedItems) {
-                    scope.launch { repo.setSortCheckedItems(it) }
+                SwitchRow("Sort checked items", "Move checked items to the bottom of a checklist", synced.sortCheckedItems) {
+                    scope.launch { syncedRepo.setSortCheckedItems(it) }
                 }
-                SwitchRow("Group notes", "By date, or by first letter when sorted by title", settings.group) {
-                    scope.launch { repo.setGroup(it) }
-                }
-                SwitchRow("Show notes of subfolders", "A folder also lists the notes of its subfolders", settings.showSubfolderNotes) {
-                    scope.launch { repo.setShowSubfolderNotes(it) }
+                SwitchRow("Show notes of subfolders", "A folder also lists the notes of its subfolders", synced.showSubfolderNotes) {
+                    scope.launch { syncedRepo.setShowSubfolderNotes(it) }
                 }
                 SwitchRow(
                     "Save new photos to gallery",
@@ -171,6 +176,24 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 ) {
                     scope.launch { repo.setSaveCapturesToGallery(it) }
                 }
+            }
+
+            SectionHeader("Clipboard")
+            GroupedCard {
+                ActionRow(
+                    "Keep snippets for",
+                    "${lifetimeLabel(synced.clipLifetimeMinutes)} – then they are deleted on all devices and the server",
+                ) { lifetimeDialog = true }
+            }
+            if (lifetimeDialog) {
+                ClipLifetimeDialog(
+                    current = synced.clipLifetimeMinutes,
+                    onPick = { minutes ->
+                        lifetimeDialog = false
+                        scope.launch { syncedRepo.setClipLifetime(minutes) }
+                    },
+                    onDismiss = { lifetimeDialog = false },
+                )
             }
 
             SectionHeader("Sync")

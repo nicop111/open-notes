@@ -6,9 +6,10 @@ import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.model.titleGroup
 import com.example.opennotes.data.db.NoteSummary
 import com.example.opennotes.data.repo.NoteFilter
-import com.example.opennotes.data.settings.NoteSort
 import com.example.opennotes.data.settings.NotesLayout
 import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.ffi.ListSort
+import com.example.opennotes.ffi.ListView
 import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.dateSection
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +30,8 @@ data class NotesListUiState(
     val sections: List<NoteSection> = emptyList(),
     val count: Int = 0,
     val settings: Settings = Settings(),
+    /** Sort and group of this list (synced, per list). */
+    val view: ListView = ListView(ListSort.EDITED, true),
     val loaded: Boolean = false,
     /** Folder names and parents, to label notes with the folder path they live in. */
     val folderNames: Map<String, String> = emptyMap(),
@@ -38,6 +41,7 @@ data class NotesListUiState(
 class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) : ViewModel() {
     private val repo = app.container.notes
     private val settingsRepo = app.container.settings
+    private val synced = app.container.syncedSettings
 
     private val title = flow {
         emit(
@@ -53,41 +57,43 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val state: StateFlow<NotesListUiState> = combine(
-        settingsRepo.settings.map { it.showSubfolderNotes }.distinctUntilChanged()
+        synced.settings.map { it.showSubfolderNotes }.distinctUntilChanged()
             .flatMapLatest { repo.observeNotes(filter, includeSubfolders = it) },
         settingsRepo.settings,
+        synced.settings.map { it.view(filter.listKey) }.distinctUntilChanged(),
         title,
         repo.observeFolders(),
-    ) { notes, settings, title, folders ->
+    ) { notes, settings, view, title, folders ->
         NotesListUiState(
             title = title,
-            sections = sections(notes, settings),
+            sections = sections(notes, view),
             count = notes.size,
             settings = settings,
+            view = view,
             loaded = true,
             folderNames = folders.associate { it.id to it.name },
             folderParents = folders.associate { it.id to it.parentId },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NotesListUiState())
 
-    private fun sections(notes: List<NoteSummary>, settings: Settings): List<NoteSection> {
-        val sorted = when (settings.sort) {
-            NoteSort.DateEdited -> notes.sortedByDescending { it.updatedAt }
-            NoteSort.DateCreated -> notes.sortedByDescending { it.createdAt }
-            NoteSort.Title -> notes.sortedBy { it.title.ifBlank { "￿" }.lowercase() }
+    private fun sections(notes: List<NoteSummary>, view: ListView): List<NoteSection> {
+        val sorted = when (view.sort) {
+            ListSort.EDITED -> notes.sortedByDescending { it.updatedAt }
+            ListSort.CREATED -> notes.sortedByDescending { it.createdAt }
+            ListSort.TITLE -> notes.sortedBy { it.title.ifBlank { "￿" }.lowercase() }
         }
         if (filter == NoteFilter.Trash) return listOf(NoteSection("", sorted.sortedByDescending { it.trashedAt }))
         val pinned = sorted.filter { it.pinned }
         val others = sorted.filterNot { it.pinned }
         val result = mutableListOf<NoteSection>()
         if (pinned.isNotEmpty()) result += NoteSection("Pinned", pinned)
-        if (settings.group) {
+        if (view.group) {
             // Grouped by whatever the list is sorted by.
             others.groupBy {
-                when (settings.sort) {
-                    NoteSort.DateEdited -> dateSection(it.updatedAt)
-                    NoteSort.DateCreated -> dateSection(it.createdAt)
-                    NoteSort.Title -> titleGroup(it.title)
+                when (view.sort) {
+                    ListSort.EDITED -> dateSection(it.updatedAt)
+                    ListSort.CREATED -> dateSection(it.createdAt)
+                    ListSort.TITLE -> titleGroup(it.title)
                 }
             }.forEach { (title, group) -> result += NoteSection(title, group) }
         } else if (others.isNotEmpty()) {
@@ -96,8 +102,9 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
         return result
     }
 
-    fun setSort(sort: NoteSort) = viewModelScope.launch { settingsRepo.setSort(sort) }
-    fun setGroup(value: Boolean) = viewModelScope.launch { settingsRepo.setGroup(value) }
+    /** Sort and group are saved for this list only. */
+    fun setSort(sort: ListSort) = viewModelScope.launch { synced.setView(filter.listKey, sort = sort) }
+    fun setGroup(value: Boolean) = viewModelScope.launch { synced.setView(filter.listKey, group = value) }
     fun setLayout(layout: NotesLayout) = viewModelScope.launch { settingsRepo.setLayout(layout) }
 
     fun togglePin(note: NoteSummary) = viewModelScope.launch { repo.setPinned(note.id, !note.pinned) }

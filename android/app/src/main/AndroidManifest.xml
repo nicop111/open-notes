@@ -66,6 +66,21 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Share text straight to the clipboard pinboard (decision 0010). -->
+        <activity
+            android:name=".ClipShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:label="@string/clip_share_label"
+            android:theme="@style/Theme.OpenNotes.Invisible">
+            <intent-filter android:label="@string/clip_share_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

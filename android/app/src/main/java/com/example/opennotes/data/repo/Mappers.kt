@@ -9,6 +9,12 @@ import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.SmartFilter
 import com.example.opennotes.core.model.SmartFolder
 import com.example.opennotes.data.db.AttachmentEntity
+import com.example.opennotes.data.db.ClipEntity
+import com.example.opennotes.data.db.SettingsEntity
+import com.example.opennotes.ffi.Clip
+import com.example.opennotes.ffi.Settings
+import com.example.opennotes.ffi.decodeSettings
+import com.example.opennotes.ffi.encodeSettings
 import com.example.opennotes.data.db.FolderEntity
 import com.example.opennotes.data.db.NoteEntity
 import com.example.opennotes.data.db.SmartFolderEntity
@@ -47,3 +53,16 @@ fun SmartFolderEntity.toModel() = SmartFolder(
 fun SmartFolder.toEntity() = SmartFolderEntity(
     id, name, filter.toJson(), createdAt, updatedAt, deletedAt, revision,
 )
+
+fun ClipEntity.toFfi() = Clip(id, text, createdAt, updatedAt, expiresAt, deletedAt, revision)
+
+fun Clip.toEntity(syncedRevision: Long = 0) =
+    ClipEntity(id, text, createdAt, updatedAt, expiresAt, deletedAt, revision, syncedRevision)
+
+/** The stored JSON with the row's revision (the row is authoritative). */
+fun SettingsEntity.toFfi(): Settings = decodeSettings(content).copy(revision = revision)
+
+fun Settings.toEntity(syncedRevision: Long = 0) =
+    SettingsEntity(SETTINGS_ID, encodeSettings(this), revision, syncedRevision)
+
+const val SETTINGS_ID = "settings"

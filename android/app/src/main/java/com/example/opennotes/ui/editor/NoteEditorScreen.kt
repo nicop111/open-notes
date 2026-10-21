@@ -502,6 +502,7 @@ private fun FindBar(state: EditorState) {
                 onValueChange = {
                     state.findQuery = it
                     state.findIndex = 0
+                    state.revealCurrentMatch()
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),

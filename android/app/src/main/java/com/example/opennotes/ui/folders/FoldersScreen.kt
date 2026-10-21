@@ -81,6 +81,9 @@ import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.FolderPickerSheet
 import com.example.opennotes.ui.common.TextInputDialog
 import com.example.opennotes.data.settings.Settings
+import com.example.opennotes.data.settings.SyncedSettings
+import kotlinx.coroutines.flow.map
+import androidx.compose.material.icons.outlined.ContentPaste
 import com.example.opennotes.ui.common.visibleFolderTree
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -103,6 +106,7 @@ fun FoldersScreen(
     onSearch: () -> Unit,
     onSettings: () -> Unit,
     onNewNote: () -> Unit,
+    onOpenClipboard: () -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.container.notes
@@ -115,6 +119,10 @@ fun FoldersScreen(
     val smartFolders by repo.observeSmartFolders().collectAsStateWithLifecycle(emptyList())
     val settingsRepo = app.container.settings
     val settings by settingsRepo.settings.collectAsStateWithLifecycle(Settings())
+    val synced by app.container.syncedSettings.settings.collectAsStateWithLifecycle(SyncedSettings())
+    val clipCount by app.container.clipboard.clips
+        .map { clips -> clips.count { it.expiresAt > System.currentTimeMillis() } }
+        .collectAsStateWithLifecycle(0)
     var newMenu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
     var reordering by remember { mutableStateOf(false) }
@@ -173,7 +181,7 @@ fun FoldersScreen(
                 item {
                     GroupedCard {
                         val shown = reorder.order ?: folders
-                        visibleFolderTree(shown, settings.expandedFolderIds, settings.showSubfolderNotes).forEachIndexed { i, node ->
+                        visibleFolderTree(shown, settings.expandedFolderIds, synced.showSubfolderNotes).forEachIndexed { i, node ->
                             // Keyed, so the dragged row keeps its running gesture when it moves.
                             key(node.folder.id) {
                                 if (i > 0) RowDivider()
@@ -189,6 +197,11 @@ fun FoldersScreen(
             item {
                 SearchPill(onSearch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
+            item {
+                GroupedCard {
+                    FolderRow(Icons.Outlined.ContentPaste, "Clipboard", clipCount, onClick = onOpenClipboard)
+                }
+            }
             item { SectionHeader("On this device") }
             item {
                 GroupedCard {
@@ -197,7 +210,7 @@ fun FoldersScreen(
                     FolderRow(Icons.AutoMirrored.Outlined.Notes, DEFAULT_FOLDER_NAME, defaultCount, onClick = {
                         onOpenFilter(NoteFilter.InFolder(null))
                     })
-                    for (node in visibleFolderTree(folders, settings.expandedFolderIds, settings.showSubfolderNotes)) {
+                    for (node in visibleFolderTree(folders, settings.expandedFolderIds, synced.showSubfolderNotes)) {
                         val folder = node.folder
                         RowDivider()
                         FolderRowWithMenu(
