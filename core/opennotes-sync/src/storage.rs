@@ -64,7 +64,8 @@ pub trait SyncStorage {
     /// states and unreadable envelopes are deleted. The account stays.
     fn reset_sync_state(&mut self) -> Result<()>;
 
-    /// Dirty records: folders first, then smart folders, attachments, notes.
+    /// Dirty records: small ones first (folders, settings, clips), then smart folders,
+    /// attachments, notes. The engine skips clips that have expired.
     fn dirty_records(&self, limit: u32) -> Result<Vec<DirtyRecord>>;
     fn dirty_count(&self) -> Result<u32>;
     fn record(&self, record_type: &str, id: &str) -> Result<Option<LocalRecord>>;

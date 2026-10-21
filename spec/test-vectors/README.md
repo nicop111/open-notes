@@ -6,7 +6,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | Folder | Spec | Checked by (Android) |
 | --- | --- | --- |
 | `document/` | [FORMAT.md](../FORMAT.md) – note documents, derived values, Markdown export |
-| `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder and manifest JSON |
+| `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder, clip, settings and manifest JSON |
 | `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
 | `sync/` | [SYNC.md](../SYNC.md), [CRYPTO.md](../CRYPTO.md#account-keys-for-sync) – account key derivation, envelopes and blobs, three-way merge |
 
@@ -47,7 +47,7 @@ reference implementation with `UPDATE_VECTORS=1 cargo test --test vectors` (repo
 ## `records/*.json`
 
 ```json
-{ "description": "…", "type": "folder|note|attachment|smartFolder|manifest", "cases": [ { "input": {…}, "expected": { "encoded": {…} } } ] }
+{ "description": "…", "type": "folder|note|attachment|smartFolder|clip|settings|manifest", "cases": [ { "input": {…}, "expected": { "encoded": {…} } } ] }
 ```
 
 Decode `input` as the given record type and re-encode it; the result must equal `encoded` (as

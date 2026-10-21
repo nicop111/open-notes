@@ -534,3 +534,45 @@ fn large_uploads_are_split_and_oversized_notes_reported() {
     assert_eq!(texts(&b.store, &ids[19])[0], "Big 19");
     assert!(b.store.note(&huge).is_err());
 }
+
+#[test]
+fn clips_and_settings_sync_and_clips_expire() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    // b changed a setting before ever syncing: it must not reset a's other settings.
+    a.store
+        .update_settings(|s| s.clip_lifetime_minutes = Some(10))
+        .unwrap();
+    sync_once(&mut a.store).unwrap();
+    b.store
+        .update_settings(|s| s.show_subfolder_notes = Some(false))
+        .unwrap();
+    let clip = a.store.add_clip("https://example.org/x").unwrap();
+    assert_eq!(clip.expires_at - clip.created_at, 10 * 60_000);
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    for store in [&a.store, &b.store] {
+        let settings = store.settings().unwrap();
+        assert_eq!(settings.clip_lifetime_minutes(), 10);
+        assert!(!settings.show_subfolder_notes());
+    }
+    let on_b = b.store.clips().unwrap();
+    assert_eq!(on_b.len(), 1);
+    assert_eq!(on_b[0].text, "https://example.org/x");
+
+    // Deleting on b removes it on a.
+    b.store.delete_clip(&clip.id).unwrap();
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    assert!(a.store.clips().unwrap().is_empty());
+
+    // An expired clip is neither pushed nor pulled.
+    let mut old = opennotes_core::records::Clip::new("old".into(), 0, 1);
+    old.id = "expired-clip".into();
+    let json = serde_json::to_string(&old).unwrap();
+    assert!(a.store.write_record("clip", &json, None, false).unwrap());
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(report.pushed, 0);
+    assert_eq!(a.store.purge_expired_clips().unwrap(), 1);
+}

@@ -496,6 +496,7 @@ fn validate(envelope: opennotes_sync::protocol::Envelope) -> Result<IncomingEnve
         revision: envelope.revision,
         base_revision,
         deleted: envelope.deleted,
+        expires_at: envelope.expires_at,
         ciphertext,
     })
 }
@@ -557,7 +558,10 @@ async fn pull(
         .unwrap_or(MAX_PULL_LIMIT)
         .clamp(1, MAX_PULL_LIMIT);
     let after = query.after.max(0);
-    let response = storage(&state, move |s| s.pull(&authed.account.id, after, limit)).await?;
+    let response = storage(&state, move |s| {
+        s.pull(&authed.account.id, after, limit, now_ms())
+    })
+    .await?;
     Ok(Json(response))
 }
 

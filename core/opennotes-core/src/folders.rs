@@ -57,7 +57,11 @@ pub fn folder_path(
 /// sibling whose order changed. `siblings` are `(id, sortOrder)` in their current display order
 /// (including `moved_id`); they are renumbered 1, 2, 3 … so equal or sparse values from older
 /// clients are cleaned up on the way. `to` is clamped to the sibling list.
-pub fn reorder_siblings(siblings: &[(String, i32)], moved_id: &str, to: usize) -> Vec<(String, i32)> {
+pub fn reorder_siblings(
+    siblings: &[(String, i32)],
+    moved_id: &str,
+    to: usize,
+) -> Vec<(String, i32)> {
     let Some(from) = siblings.iter().position(|(id, _)| id == moved_id) else {
         return Vec::new();
     };
@@ -109,8 +113,14 @@ mod tests {
         let s = |v: &[(&str, i32)]| -> Vec<(String, i32)> {
             v.iter().map(|(id, o)| (id.to_string(), *o)).collect()
         };
-        assert_eq!(reorder_siblings(&siblings, "d", 1), s(&[("d", 2), ("b", 3), ("c", 4)]));
-        assert_eq!(reorder_siblings(&siblings, "a", 9), s(&[("b", 1), ("c", 2), ("d", 3), ("a", 4)]));
+        assert_eq!(
+            reorder_siblings(&siblings, "d", 1),
+            s(&[("d", 2), ("b", 3), ("c", 4)])
+        );
+        assert_eq!(
+            reorder_siblings(&siblings, "a", 9),
+            s(&[("b", 1), ("c", 2), ("d", 3), ("a", 4)])
+        );
         assert_eq!(reorder_siblings(&siblings, "b", 1), vec![]);
         assert_eq!(reorder_siblings(&siblings, "x", 0), vec![]);
         // Equal values (e.g. from an older client) get distinct ones.

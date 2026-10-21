@@ -1,0 +1,74 @@
+{
+  "description": "Settings record (FORMAT.md, \"Settings\"): every preference optional and omitted when unset, empty views omitted, unknown sort values read as edited, group defaults to true.",
+  "type": "settings",
+  "cases": [
+    {
+      "input": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 3
+      },
+      "expected": {
+        "encoded": {
+          "id": "settings",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "revision": 3
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 4,
+        "clipLifetimeMinutes": 30,
+        "showSubfolderNotes": false,
+        "startWithTitle": true,
+        "sortCheckedItems": false,
+        "views": {
+          "folder:f1": {
+            "sort": "title",
+            "group": false
+          },
+          "all": {
+            "sort": "created"
+          },
+          "tag:work": {
+            "sort": "color",
+            "group": true
+          }
+        },
+        "theme": "dark"
+      },
+      "expected": {
+        "encoded": {
+          "id": "settings",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "clipLifetimeMinutes": 30,
+          "showSubfolderNotes": false,
+          "startWithTitle": true,
+          "sortCheckedItems": false,
+          "views": {
+            "all": {
+              "sort": "created",
+              "group": true
+            },
+            "folder:f1": {
+              "sort": "title",
+              "group": false
+            },
+            "tag:work": {
+              "sort": "edited",
+              "group": true
+            }
+          },
+          "revision": 4
+        }
+      }
+    }
+  ]
+}

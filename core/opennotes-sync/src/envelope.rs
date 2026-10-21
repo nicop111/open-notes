@@ -35,6 +35,8 @@ pub struct SnapshotInput<'a> {
     /// The server revision this change is based on (0 = new record).
     pub base_revision: i64,
     pub deleted: bool,
+    /// Copied to the envelope so the server can delete the record then (clips).
+    pub expires_at: Option<i64>,
     /// The record as FORMAT.md JSON.
     pub record_json: &'a str,
 }
@@ -79,6 +81,7 @@ fn seal_snapshot_with(
         base_revision: Some(input.base_revision),
         server_seq: None,
         deleted: input.deleted,
+        expires_at: input.expires_at,
         ciphertext: BASE64.encode(sealed),
     })
 }
@@ -135,6 +138,7 @@ mod tests {
                 id: "f1",
                 base_revision: 4,
                 deleted: false,
+                expires_at: None,
                 record_json: r#"{"id":"f1","name":"Work"}"#,
             },
         )

@@ -4,7 +4,7 @@
 //! cannot read. A record is dirty while its local `revision` is greater than its
 //! `synced_revision`.
 
-use opennotes_core::records::{Attachment, Folder, Note, SmartFolder};
+use opennotes_core::records::{Attachment, Clip, Folder, Note, Settings, SmartFolder};
 use opennotes_sync::names::record_type;
 use opennotes_sync::storage::{DirtyRecord, LocalRecord, RecordState, SyncAccount, SyncStorage};
 use rusqlite::{OptionalExtension, params};
@@ -41,8 +41,11 @@ CREATE TABLE sync_unreadable (
 );
 ";
 
-const TABLES: [(&str, &str); 4] = [
+/// Record tables in push order: small, quick records first.
+const TABLES: [(&str, &str); 6] = [
     (record_type::FOLDER, "folders"),
+    (record_type::SETTINGS, "settings"),
+    (record_type::CLIP, "clips"),
     (record_type::SMART_FOLDER, "smart_folders"),
     (record_type::ATTACHMENT, "attachments"),
     (record_type::NOTE, "notes"),
@@ -116,6 +119,8 @@ impl Store {
             record_type::FOLDER => serde_json::to_string(&self.folder(id)?),
             record_type::NOTE => serde_json::to_string(&self.note(id)?),
             record_type::ATTACHMENT => serde_json::to_string(&self.attachment(id)?),
+            record_type::CLIP => serde_json::to_string(&self.clip(id)?),
+            record_type::SETTINGS => serde_json::to_string(&self.settings()?),
             _ => serde_json::to_string(&self.smart_folder(id)?),
         };
         json.map_err(invalid)
@@ -162,6 +167,20 @@ impl Store {
                     let _ = std::fs::remove_file(self.attachment_path(&a.id)?);
                 }
                 a.id
+            }
+            record_type::CLIP => {
+                let mut c: Clip = serde_json::from_value(value.clone()).map_err(invalid)?;
+                c.revision = revision;
+                self.put_clip(&c)?;
+                c.id
+            }
+            record_type::SETTINGS => {
+                let mut settings: Settings =
+                    serde_json::from_value(value.clone()).map_err(invalid)?;
+                settings.id = opennotes_core::records::SETTINGS_ID.into();
+                settings.revision = revision;
+                self.put_settings(&settings)?;
+                settings.id
             }
             record_type::NOTE => {
                 let note: Note = serde_json::from_value(value.clone()).map_err(invalid)?;
@@ -231,7 +250,8 @@ impl SyncStorage for Store {
             .execute_batch(
                 "BEGIN IMMEDIATE; DELETE FROM sync_records; DELETE FROM sync_unreadable; \
                  UPDATE folders SET synced_revision = 0; UPDATE notes SET synced_revision = 0; \
-                 UPDATE attachments SET synced_revision = 0; UPDATE smart_folders SET synced_revision = 0; COMMIT;",
+                 UPDATE attachments SET synced_revision = 0; UPDATE smart_folders SET synced_revision = 0; \
+                 UPDATE clips SET synced_revision = 0; UPDATE settings SET synced_revision = 0; COMMIT;",
             )
             .map_err(db)
     }

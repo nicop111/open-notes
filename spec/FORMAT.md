@@ -12,11 +12,11 @@ types** when re-saving a note, so that older clients do not destroy content writ
 
 | Rule | Detail |
 | --- | --- |
-| Ids | Random UUID strings, created on the device. Never reused. |
+| Ids | Random UUID strings, created on the device. Never reused. (Exception: the [settings](#settings) record's fixed id `settings`.) |
 | Timestamps | Unix epoch **milliseconds**, UTC. |
 | Text offsets | **UTF-16 code units** (native indexing of Kotlin/JVM, JavaScript and Swift `NSString`). An offset inside a surrogate pair is invalid; readers treat it as the start of that character. |
 | Whitespace | Where rules say "blank" or "trimmed": Unicode space separators (Zs, Zl, Zp, including no-break spaces), `\t \n \v \f \r` and U+001C–U+001F. Not U+0085 or U+200B. |
-| Deletion | Records are never removed while they may exist elsewhere. `deletedAt` marks a tombstone; tombstones carry no content. |
+| Deletion | Records are never removed while they may exist elsewhere. `deletedAt` marks a tombstone; tombstones carry no content. (Exception: [clips](#clip) are removed completely once they expire.) |
 | Revisions | `revision` is incremented on each local change of a record. |
 
 ## Note document
@@ -180,6 +180,62 @@ A smart folder is a saved query evaluated on each device; it does not own notes.
 that are set must match. `edited`/`created` are one of `today`, `7d`, `30d`, `365d` relative to
 now; unknown values written by newer clients are treated as "not set". In `folderIds`, `""`
 stands for the default "Notes" folder.
+
+### Clip
+
+A text snippet on the clipboard pinboard: something to move between devices quickly (links,
+codes, addresses). It lives for a limited time and is then removed everywhere for good.
+
+```json
+{ "id": "…", "text": "https://example.org", "createdAt": 0, "updatedAt": 0,
+  "expiresAt": 3600000, "deletedAt": null, "revision": 1 }
+```
+
+- `text` is immutable (plain text, may contain line breaks; clients refuse more than 1 MiB of
+  UTF-8). Clients show clips newest `updatedAt` first (ties by `id`).
+- **Lifetime**: a new clip gets `expiresAt = createdAt + lifetime`, with the lifetime from the
+  settings (`clipLifetimeMinutes`, 1 to 1440, default 60). **Push to top** sets
+  `updatedAt = now` and `expiresAt = now + lifetime` (a normal edit, `revision` + 1).
+- **Expiry**: once `expiresAt` has passed, a client deletes the clip completely – the record, its
+  tombstone and anything sync kept about it – without writing a tombstone. Expired clips are never
+  shown, synced or applied. The sync server deletes them too (SYNC.md, "Expiring records").
+- **Deletion** before expiry: a tombstone (`deletedAt` set, `text` empty) that keeps `expiresAt`,
+  so it disappears at the same time.
+- Clips are not part of backup archives.
+
+### Settings
+
+Preferences that follow the user to every device. There is exactly one settings record per
+user, with the fixed id `settings`.
+
+```json
+{ "id": "settings", "createdAt": 0, "updatedAt": 0, "revision": 3,
+  "clipLifetimeMinutes": 30, "showSubfolderNotes": false, "startWithTitle": true,
+  "sortCheckedItems": false,
+  "views": { "folder:4f1…": { "sort": "title", "group": true }, "all": { "sort": "created", "group": false } } }
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `clipLifetimeMinutes` | Lifetime of new and pushed clips; values outside 1–1440 are clamped. | 60 |
+| `showSubfolderNotes` | A folder also lists (and counts) the notes of its subfolders. | `true` |
+| `startWithTitle` | New notes start with a title line. | `true` |
+| `sortCheckedItems` | Checked checklist items move to the end of their list. | `false` |
+| `views` | Sort and grouping per note list (see below). | `{}` |
+
+- **Every field is optional**; a missing field means the default. A device creates the record
+  only when the user changes a setting and writes only the fields that were changed, so a device
+  joining an account never resets the others to its defaults.
+- **`views`** maps a list key to `{ "sort", "group" }`. Keys: `folder:<folderId>`, `notes` (the
+  default folder), `all` (All Notes), `smart:<smartFolderId>`, `tag:<tag>` (lower-cased, without
+  `#`), `trash`. `sort` is `edited` (date edited, the default), `created` (date created) or
+  `title`; unknown values are read as `edited`. `group` (default `true`) groups the list by the
+  sort field: date sections (labels are up to each client) or the first letter of the title (upper-cased; `#` for anything that is not a
+  letter). Pinned notes always come first. Lists without an entry use the defaults; entries of
+  deleted folders may be left behind and are ignored.
+- The record is never deleted.
+- Unknown fields of newer clients are dropped like on every record; device-specific preferences
+  (theme, text size, …) are not part of it.
 
 ## Backup archive
 

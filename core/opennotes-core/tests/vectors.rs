@@ -104,7 +104,9 @@ fn crypto_vectors() {
 
 #[test]
 fn record_vectors() {
-    use opennotes_core::records::{Attachment, BackupManifest, Folder, Note, SmartFolder};
+    use opennotes_core::records::{
+        Attachment, BackupManifest, Clip, Folder, Note, Settings, SmartFolder,
+    };
     fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>(input: &Value) -> Value {
         let record: T = codec::decode(&input.to_string()).unwrap();
         serde_json::from_str(&codec::encode(&record).unwrap()).unwrap()
@@ -123,6 +125,8 @@ fn record_vectors() {
                 "note" => round_trip::<Note>(input),
                 "attachment" => round_trip::<Attachment>(input),
                 "smartFolder" => round_trip::<SmartFolder>(input),
+                "clip" => round_trip::<Clip>(input),
+                "settings" => round_trip::<Settings>(input),
                 "manifest" => round_trip::<BackupManifest>(input),
                 other => panic!("unknown record type {other}"),
             };

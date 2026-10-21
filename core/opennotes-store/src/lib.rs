@@ -30,11 +30,12 @@ use zeroize::Zeroizing;
 pub use opennotes_core;
 pub use opennotes_sync::storage::{SyncAccount, SyncStorage};
 
+mod clips;
 mod sync;
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// 1: records, tags, FTS; 2: sync tables (`sync.rs`).
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Notes stay in Recently Deleted for this many days.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
@@ -299,20 +300,21 @@ impl Store {
             "PRAGMA foreign_keys = OFF; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
         )
         .map_err(|_| StoreError::WrongKey)?;
-        if version == 0 {
-            conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
-                sync::SCHEMA_V2
-            ))?;
-        } else if version == 1 {
-            conn.execute_batch(&format!(
-                "BEGIN; {} PRAGMA user_version = 2; COMMIT;",
-                sync::SCHEMA_V2
-            ))?;
-        } else if version > SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             return Err(StoreError::Core(opennotes_core::Error::Unsupported(
                 "the database was created by a newer version of Open Notes".into(),
             )));
+        }
+        let upgrade = match version {
+            0 => format!("{SCHEMA} {} {}", sync::SCHEMA_V2, clips::SCHEMA_V3),
+            1 => format!("{} {}", sync::SCHEMA_V2, clips::SCHEMA_V3),
+            2 => clips::SCHEMA_V3.to_owned(),
+            _ => String::new(),
+        };
+        if !upgrade.is_empty() {
+            conn.execute_batch(&format!(
+                "BEGIN; {upgrade} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
         }
         std::fs::create_dir_all(&attachments_dir)?;
         Ok(Store {

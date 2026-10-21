@@ -70,6 +70,8 @@ pub struct IncomingEnvelope {
     pub revision: i64,
     pub base_revision: i64,
     pub deleted: bool,
+    /// Unix ms after which the record is deleted for good (clips).
+    pub expires_at: Option<i64>,
     pub ciphertext: Vec<u8>,
 }
 
@@ -129,7 +131,16 @@ pub trait Storage: Send + Sync + 'static {
         envelopes: Vec<Result<IncomingEnvelope, PushResult>>,
         now: i64,
     ) -> StorageResult<(Vec<PushResult>, i64)>;
-    fn pull(&self, account_id: &str, after: i64, limit: u32) -> StorageResult<PullResponse>;
+    /// Records written after `after`, without those expired at `now`.
+    fn pull(
+        &self,
+        account_id: &str,
+        after: i64,
+        limit: u32,
+        now: i64,
+    ) -> StorageResult<PullResponse>;
+    /// Deletes every record whose `expires_at` has passed (all accounts); returns how many.
+    fn sweep_expired(&self, now: i64) -> StorageResult<usize>;
     fn account_seq(&self, account_id: &str) -> StorageResult<i64>;
 
     fn add_blob(&self, account_id: &str, id: &str, size: i64, now: i64) -> StorageResult<()>;
@@ -141,6 +152,7 @@ pub trait Storage: Send + Sync + 'static {
 }
 
 /// Converts a stored row into the wire format.
+#[allow(clippy::too_many_arguments)]
 pub fn envelope_from_row(
     record_type: String,
     id: String,
@@ -148,6 +160,7 @@ pub fn envelope_from_row(
     revision: i64,
     server_seq: i64,
     deleted: bool,
+    expires_at: Option<i64>,
     ciphertext: &[u8],
 ) -> Envelope {
     use base64::Engine;
@@ -159,6 +172,7 @@ pub fn envelope_from_row(
         base_revision: None,
         server_seq: Some(server_seq),
         deleted,
+        expires_at,
         ciphertext: base64::engine::general_purpose::STANDARD.encode(ciphertext),
     }
 }

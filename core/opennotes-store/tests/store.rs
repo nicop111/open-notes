@@ -317,7 +317,11 @@ fn folders_can_be_reordered() {
         s.create_folder(name, None).unwrap();
     }
     let names = |s: &Store| -> Vec<String> {
-        s.folders().unwrap().into_iter().map(|f| f.folder.name).collect()
+        s.folders()
+            .unwrap()
+            .into_iter()
+            .map(|f| f.folder.name)
+            .collect()
     };
     let c = s.folders().unwrap()[2].folder.clone();
     s.reorder_folder(&c.id, 0).unwrap();
@@ -326,4 +330,83 @@ fn folders_can_be_reordered() {
     assert_eq!((moved.sort_order, moved.revision), (1, 2));
     s.reorder_folder(&c.id, 9).unwrap();
     assert_eq!(names(&s), vec!["A", "B", "C"]);
+}
+
+#[test]
+fn clips_expire_and_are_purged() {
+    use opennotes_store::SyncStorage;
+    let (mut store, clock, dir) = store("clips");
+    let first = store.add_clip("https://example.org").unwrap();
+    assert_eq!(first.expires_at - first.created_at, 60 * 60_000);
+    assert!(store.add_clip("  \n").is_err());
+    store
+        .update_settings(|s| s.clip_lifetime_minutes = Some(5))
+        .unwrap();
+    clock.fetch_add(1000, Ordering::SeqCst);
+    let second = store.add_clip("1234").unwrap();
+    assert_eq!(second.expires_at - second.created_at, 5 * 60_000);
+    let texts =
+        |s: &Store| -> Vec<String> { s.clips().unwrap().into_iter().map(|c| c.text).collect() };
+    assert_eq!(texts(&store), ["1234", "https://example.org"]);
+
+    // Push to top restarts the lifetime with the current setting.
+    clock.fetch_add(1000, Ordering::SeqCst);
+    store.push_clip(&first.id).unwrap();
+    assert_eq!(texts(&store), ["https://example.org", "1234"]);
+    let pushed = store.clip(&first.id).unwrap();
+    assert_eq!(pushed.expires_at, clock.load(Ordering::SeqCst) + 5 * 60_000);
+
+    // Deleting removes the text at once; the tombstone is dirty for sync.
+    store.delete_clip(&second.id).unwrap();
+    assert_eq!(texts(&store), ["https://example.org"]);
+    assert_eq!(store.clip(&second.id).unwrap().text, "");
+    assert!(
+        store
+            .dirty_records(10)
+            .unwrap()
+            .iter()
+            .any(|d| d.id == second.id)
+    );
+
+    // After the expiry everything is gone, sync state included.
+    store
+        .set_record_state("clip", &first.id, &Default::default())
+        .unwrap();
+    assert_eq!(store.next_clip_expiry().unwrap(), Some(second.expires_at));
+    clock.fetch_add(6 * 60_000, Ordering::SeqCst);
+    assert!(store.clips().unwrap().is_empty());
+    assert_eq!(store.purge_expired_clips().unwrap(), 2);
+    assert!(store.record_state("clip", &first.id).unwrap().is_none());
+    assert!(store.record("clip", &first.id).unwrap().is_none());
+    assert_eq!(store.next_clip_expiry().unwrap(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_store_only_what_was_changed() {
+    use opennotes_core::records::{ListSort, ListView, list_key};
+    let (mut store, _clock, dir) = store("settings");
+    let settings = store.settings().unwrap();
+    assert_eq!(settings.revision, 0);
+    assert!(settings.show_subfolder_notes());
+    assert_eq!(settings.view(list_key::ALL), ListView::default());
+    let changed = store
+        .update_settings(|s| {
+            s.views.insert(
+                list_key::folder("f"),
+                ListView {
+                    sort: ListSort::Title,
+                    group: false,
+                },
+            );
+        })
+        .unwrap();
+    assert_eq!(changed.revision, 1);
+    // No change, no new revision.
+    store.update_settings(|_| {}).unwrap();
+    let stored = store.settings().unwrap();
+    assert_eq!(stored.revision, 1);
+    assert_eq!(stored.view("folder:f").sort, ListSort::Title);
+    assert_eq!(stored.clip_lifetime_minutes, None);
+    let _ = std::fs::remove_dir_all(dir);
 }

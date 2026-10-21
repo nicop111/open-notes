@@ -1771,6 +1771,184 @@
         "deletedAt": 4,
         "revision": 3
       }
+    },
+    {
+      "name": "clip: push to top on both devices keeps the later expiry",
+      "type": "clip",
+      "base": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 100,
+        "expiresAt": 3600100,
+        "revision": 1
+      },
+      "local": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 500,
+        "expiresAt": 3600500,
+        "revision": 2
+      },
+      "remote": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 900,
+        "expiresAt": 3600900,
+        "revision": 1
+      },
+      "expected": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 900,
+        "expiresAt": 3600900,
+        "revision": 2
+      }
+    },
+    {
+      "name": "clip: a deletion wins against a push to top",
+      "type": "clip",
+      "base": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 100,
+        "expiresAt": 3600100,
+        "revision": 1
+      },
+      "local": {
+        "id": "c",
+        "text": "x",
+        "createdAt": 100,
+        "updatedAt": 500,
+        "expiresAt": 3600500,
+        "revision": 2
+      },
+      "remote": {
+        "id": "c",
+        "text": "",
+        "createdAt": 100,
+        "updatedAt": 300,
+        "expiresAt": 3600100,
+        "deletedAt": 300,
+        "revision": 1
+      },
+      "expected": {
+        "id": "c",
+        "text": "",
+        "createdAt": 100,
+        "updatedAt": 500,
+        "expiresAt": 3600100,
+        "deletedAt": 300,
+        "revision": 2
+      }
+    },
+    {
+      "name": "settings: views merge per list, unset fields take the other side",
+      "type": "settings",
+      "base": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 10,
+        "views": {
+          "all": {
+            "sort": "edited",
+            "group": true
+          }
+        },
+        "revision": 1
+      },
+      "local": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 20,
+        "clipLifetimeMinutes": 5,
+        "views": {
+          "all": {
+            "sort": "title",
+            "group": true
+          }
+        },
+        "revision": 2
+      },
+      "remote": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 15,
+        "showSubfolderNotes": false,
+        "views": {
+          "all": {
+            "sort": "edited",
+            "group": true
+          },
+          "notes": {
+            "sort": "created",
+            "group": false
+          }
+        },
+        "revision": 1
+      },
+      "expected": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 20,
+        "clipLifetimeMinutes": 5,
+        "views": {
+          "all": {
+            "sort": "title",
+            "group": true
+          },
+          "notes": {
+            "sort": "created",
+            "group": false
+          }
+        },
+        "revision": 2,
+        "showSubfolderNotes": false
+      }
+    },
+    {
+      "name": "settings: without a base (device joining) only fields set locally win",
+      "type": "settings",
+      "base": null,
+      "local": {
+        "id": "settings",
+        "createdAt": 50,
+        "updatedAt": 50,
+        "showSubfolderNotes": false,
+        "revision": 1
+      },
+      "remote": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 40,
+        "clipLifetimeMinutes": 15,
+        "showSubfolderNotes": true,
+        "views": {
+          "folder:f": {
+            "sort": "title",
+            "group": true
+          }
+        },
+        "revision": 1
+      },
+      "expected": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 50,
+        "showSubfolderNotes": false,
+        "revision": 1,
+        "clipLifetimeMinutes": 15,
+        "views": {
+          "folder:f": {
+            "sort": "title",
+            "group": true
+          }
+        }
+      }
     }
   ]
 }

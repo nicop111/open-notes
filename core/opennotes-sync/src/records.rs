@@ -1,6 +1,6 @@
 //! Record JSON as exchanged by sync (FORMAT.md, "Records").
 
-use opennotes_core::records::{Attachment, Folder, Note, SmartFolder};
+use opennotes_core::records::{Attachment, Clip, Folder, Note, Settings, SmartFolder};
 use serde_json::Value;
 
 use crate::names::record_type;
@@ -20,6 +20,8 @@ pub fn normalize(record_type_name: &str, id: &str, value: &Value) -> Result<Valu
         record_type::NOTE => roundtrip::<Note>(value)?,
         record_type::ATTACHMENT => roundtrip::<Attachment>(value)?,
         record_type::SMART_FOLDER => roundtrip::<SmartFolder>(value)?,
+        record_type::CLIP => roundtrip::<Clip>(value)?,
+        record_type::SETTINGS => roundtrip::<Settings>(value)?,
         other => return Err(Error::Unsupported(format!("record type '{other}'"))),
     };
     if normalized.get("id").and_then(Value::as_str) != Some(id) {
@@ -37,6 +39,11 @@ pub fn without_revision(value: &Value) -> Value {
         map.remove("revision");
     }
     value
+}
+
+/// The record's `expiresAt` (clips), copied to the envelope for the server.
+pub fn expires_at(value: &Value) -> Option<i64> {
+    value.get("expiresAt").and_then(Value::as_i64)
 }
 
 /// Whether the record JSON is a tombstone (`deletedAt` set).

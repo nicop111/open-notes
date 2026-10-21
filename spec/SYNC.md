@@ -56,18 +56,19 @@ Everything the server stores for a record is an envelope:
 
 ```json
 { "type": "note", "id": "…", "kind": "snapshot", "revision": 5, "baseRevision": 4,
-  "serverSeq": 1234, "deleted": false, "ciphertext": "Base64" }
+  "serverSeq": 1234, "deleted": false, "expiresAt": null, "ciphertext": "Base64" }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `type` | Record type: `folder`, `note`, `attachment`, `smartFolder`. Clients keep envelopes of unknown types (don't apply, don't drop) and apply them after an update. 1–32 ASCII letters. |
+| `type` | Record type: `folder`, `note`, `attachment`, `smartFolder`, `clip`, `settings`. Clients keep envelopes of unknown types (don't apply, don't drop) and apply them after an update. 1–32 ASCII letters. |
 | `id` | The record id (FORMAT.md). 1–128 characters from `A–Z a–z 0–9 - _ .`. |
 | `kind` | `snapshot` = the whole record. v1 knows only `snapshot`; `delta` is reserved ([future](#future-block-deltas)). |
 | `revision` | Server revision of this version: 1 for the first write, then +1 per accepted write. Unrelated to the record's local `revision` field. |
 | `baseRevision` | Only in push requests: the server revision the client changed (0 for a new record). |
 | `serverSeq` | Per-account counter assigned by the server on every accepted write. Only in responses. |
 | `deleted` | `true` if the record is a tombstone (`deletedAt` set). Lets the server delete blobs of deleted attachments; carries no content. |
+| `expiresAt` | Optional, Unix ms. Set by clients to the record's own `expiresAt` (clips); the server deletes the record at that time ([Expiring records](#expiring-records)). Omitted or `null` = never. |
 | `ciphertext` | Base64 of `nonce (12) ‖ AES-256-GCM(accountKey, payload, aad) ‖ tag (16)`. |
 
 - **Associated data** binds the envelope to its place, so the server cannot swap envelopes
@@ -170,7 +171,19 @@ Failed logins are rate limited per username (HTTP 429).
 - The client stores `seq` and passes it as `after` next time. With `more: true` it pulls again
   right away.
 - Tombstones are kept forever, so a device that was offline for a long time still learns about
-  deletions.
+  deletions. Expired records are the exception (next section).
+
+### Expiring records
+
+- An envelope with `expiresAt` is removed by the server for good once its own clock passes that
+  time: pulls no longer return it, and a periodic sweep (at least once a minute) deletes the
+  stored envelope. A push whose `baseRevision` refers to an expired record is answered like one
+  for a missing record (`conflict` without `current`).
+- `expiresAt` is not covered by the encryption: the server could change it, so clients use the
+  `expiresAt` inside the decrypted record and ignore the envelope's. A client never pushes a
+  record that has already expired and drops expired records it pulls.
+- Devices remove expired records on their own (FORMAT.md, "Clip"); the server sends no deletion
+  for them.
 
 ### Blobs
 
@@ -260,6 +273,11 @@ top-level JSON field, take local if it differs from base, otherwise remote. Then
   (not deleted) with the merged content – nothing typed is lost; the user can delete it again.
 - Fields unknown to the merging client are merged the same way, so they survive.
 
+- **Clips**: a tombstone on either side wins (deleting is the user's explicit wish);
+  otherwise `expiresAt` and `updatedAt` are the later of both (the text never changes).
+- **Settings**: `views` is merged per list key like the top-level fields (local wins where it
+  differs from base); a field that one side never set takes the other side's value.
+
 Blocks are the smallest unit in v1: two devices typing in the same paragraph at the same time
 produce the paragraph plus a conflict copy. Character-level merging needs a text CRDT
 ([future](#future-live-collaboration)).
@@ -275,8 +293,8 @@ produce the paragraph plus a conflict copy. Character-level merging needs a text
 
 ## Metadata the server sees
 
-Usernames, device names, record ids and types, envelope and blob sizes, kinds, tombstone flags
-and the timing of writes, plus the Argon2id-wrapped account key (without hint) and a hash of the
+Usernames, device names, record ids and types, envelope and blob sizes, kinds, tombstone flags,
+the expiry time of clips and the timing of writes, plus the Argon2id-wrapped account key (without hint) and a hash of the
 auth key. Real-time sync makes the timing fine-grained (the server can tell when someone is
 typing in some note, not what). Padding sizes or batching on a timer would hide more at the cost
 of latency – see the open questions.

@@ -1,0 +1,49 @@
+{
+  "description": "Clip records (FORMAT.md, \"Clip\"): text defaults to empty, deletedAt omitted when null, unknown fields ignored.",
+  "type": "clip",
+  "cases": [
+    {
+      "input": {
+        "id": "c1",
+        "text": "https://example.org",
+        "createdAt": 1700000000000,
+        "updatedAt": 1700000000000,
+        "expiresAt": 1700003600000,
+        "deletedAt": null,
+        "revision": 1
+      },
+      "expected": {
+        "encoded": {
+          "id": "c1",
+          "text": "https://example.org",
+          "createdAt": 1700000000000,
+          "updatedAt": 1700000000000,
+          "expiresAt": 1700003600000,
+          "revision": 1
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "c2",
+        "createdAt": 1,
+        "updatedAt": 5,
+        "expiresAt": 60001,
+        "deletedAt": 5,
+        "revision": 2,
+        "futureField": true
+      },
+      "expected": {
+        "encoded": {
+          "id": "c2",
+          "text": "",
+          "createdAt": 1,
+          "updatedAt": 5,
+          "expiresAt": 60001,
+          "deletedAt": 5,
+          "revision": 2
+        }
+      }
+    }
+  ]
+}

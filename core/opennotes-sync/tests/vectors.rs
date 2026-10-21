@@ -90,6 +90,7 @@ fn envelopes() {
             base_revision: None,
             server_seq: Some(1),
             deleted: false,
+            expires_at: None,
             ciphertext: case["ciphertext"].as_str().unwrap().into(),
         };
         let json = envelope::open_envelope(&key, &received).unwrap();
@@ -117,6 +118,7 @@ fn envelopes() {
                 id,
                 base_revision: revision - 1,
                 deleted: false,
+                expires_at: None,
                 record_json: &json,
             },
         )

@@ -152,6 +152,7 @@ fn snapshot(key: &[u8], record_type: &str, id: &str, base: i64, json: &str) -> V
                 id,
                 base_revision: base,
                 deleted: false,
+                expires_at: None,
                 record_json: json,
             },
         )

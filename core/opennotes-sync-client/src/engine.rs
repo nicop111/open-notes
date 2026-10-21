@@ -10,7 +10,7 @@ use opennotes_sync::names::record_type;
 use opennotes_sync::protocol::{
     Envelope, MAX_ENVELOPE_BYTES, MAX_PUSH_BYTES, MAX_PUSH_ENVELOPES, PushResult,
 };
-use opennotes_sync::records::{is_deleted, normalize, without_revision};
+use opennotes_sync::records::{expires_at, is_deleted, normalize, without_revision};
 use opennotes_sync::storage::{RecordState, SyncStorage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -56,6 +56,13 @@ fn envelope_size(json_len: usize) -> usize {
 /// Attempts to apply a remote version while the user keeps changing the same record.
 const MAX_APPLY_ATTEMPTS: usize = 5;
 
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn parse(json: &str) -> Result<Value> {
     serde_json::from_str(json).map_err(|e| SyncError::Core(e.into()))
 }
@@ -66,6 +73,8 @@ struct Outgoing {
     id: String,
     local_revision: i64,
     deleted: bool,
+    /// Clips: when the server may delete the record.
+    expires_at: Option<i64>,
     /// Normalized FORMAT.md JSON.
     json: String,
     state: RecordState,
@@ -114,6 +123,7 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                         id: &r.id,
                         base_revision: r.state.server_revision,
                         deleted: r.deleted,
+                        expires_at: r.expires_at,
                         record_json: &r.json,
                     },
                 )
@@ -203,6 +213,12 @@ fn outgoing(
         };
         let value = normalize(&dirty.record_type, &dirty.id, &parse(&local.json)?)?;
         let deleted = is_deleted(&value);
+        let expires = expires_at(&value);
+        if expires.is_some_and(|t| t <= now()) {
+            // Expired: never sent; the client removes it on its own.
+            refused.insert((dirty.record_type, dirty.id));
+            continue;
+        }
         let state = store
             .record_state(&dirty.record_type, &dirty.id)?
             .unwrap_or_default();
@@ -236,6 +252,7 @@ fn outgoing(
             id: dirty.id,
             local_revision: local.revision,
             deleted,
+            expires_at: expires,
             json,
             state,
             needs_blob,
@@ -253,10 +270,7 @@ fn mark_pushed(store: &mut dyn SyncStorage, record: &Outgoing, server_revision: 
     {
         // Deleted for good while the push was on its way: send a tombstone next time.
         let mut note = parse(&record.json)?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = now();
         if let Value::Object(map) = &mut note {
             map.insert(
                 "document".into(),
@@ -291,6 +305,10 @@ pub fn apply_remote(
     json: &str,
 ) -> Result<bool> {
     let remote = normalize(record_type_name, id, &parse(json)?)?;
+    if expires_at(&remote).is_some_and(|t| t <= now()) {
+        // Expired on the way (or a server that does not sweep): drop it.
+        return Ok(false);
+    }
     let remote_json = remote.to_string();
     for _ in 0..MAX_APPLY_ATTEMPTS {
         let state = store.record_state(record_type_name, id)?;

@@ -6,7 +6,9 @@ pub mod record_type {
     pub const NOTE: &str = "note";
     pub const ATTACHMENT: &str = "attachment";
     pub const SMART_FOLDER: &str = "smartFolder";
-    pub const ALL: [&str; 4] = [FOLDER, NOTE, ATTACHMENT, SMART_FOLDER];
+    pub const CLIP: &str = "clip";
+    pub const SETTINGS: &str = "settings";
+    pub const ALL: [&str; 6] = [FOLDER, NOTE, ATTACHMENT, SMART_FOLDER, CLIP, SETTINGS];
 }
 
 /// 1–32 ASCII letters.

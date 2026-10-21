@@ -86,6 +86,29 @@ pub fn bootstrap_invite(state: &AppState) -> Option<String> {
     Some(invite.code)
 }
 
+/// How often expired records (clips) are deleted for good.
+const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Deletes expired records periodically (pulls already hide them in between).
+async fn sweep_expired(state: Arc<AppState>) {
+    let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+    let mut shutdown = state.shutdown.clone();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = shutdown.changed() => return,
+        }
+        let st = state.clone();
+        let now = auth::now_ms();
+        match tokio::task::spawn_blocking(move || st.storage.sweep_expired(now)).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::debug!("deleted {n} expired records"),
+            Ok(Err(e)) => tracing::warn!("sweeping expired records: {e}"),
+            Err(e) => tracing::warn!("sweeping expired records: {e}"),
+        }
+    }
+}
+
 /// Serves until `shutdown` completes.
 pub async fn serve(
     config: Config,
@@ -102,6 +125,7 @@ pub async fn serve(
         listener.local_addr().map_err(|e| e.to_string())?,
         state.config.registration.as_str()
     );
+    tokio::spawn(sweep_expired(state.clone()));
     let app = api::router(state);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

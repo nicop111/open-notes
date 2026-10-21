@@ -22,6 +22,10 @@ pub struct Envelope {
     pub server_seq: Option<i64>,
     #[serde(default)]
     pub deleted: bool,
+    /// Unix ms after which the server deletes the record (clips); not authenticated, clients
+    /// use the record's own `expiresAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
     /// Base64 `nonce || AES-256-GCM(accountKey, payload, aad) || tag`.
     pub ciphertext: String,
 }
@@ -267,6 +271,7 @@ mod tests {
             base_revision: Some(0),
             server_seq: None,
             deleted: false,
+            expires_at: None,
             ciphertext: "AA==".into(),
         };
         assert_eq!(

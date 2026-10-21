@@ -13,7 +13,7 @@ use super::{
     envelope_from_row,
 };
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE meta (
     key TEXT PRIMARY KEY NOT NULL,
@@ -65,6 +65,12 @@ CREATE TABLE blobs (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, id)
 );
+";
+
+/// Schema version 2: expiring records (clips, spec/SYNC.md "Expiring records").
+const SCHEMA_V2: &str = "
+ALTER TABLE records ADD COLUMN expires_at INTEGER;
+CREATE INDEX records_expiry ON records(expires_at) WHERE expires_at IS NOT NULL;
 ";
 
 /// A pull page stops after about this many ciphertext bytes (at least one envelope), so
@@ -133,7 +139,7 @@ impl SqliteStorage {
         if version == 0 {
             let secret = opennotes_core::crypto::random_bytes(32);
             conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"
+                "BEGIN; {SCHEMA} {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION};"
             ))
             .map_err(db)?;
             conn.execute(
@@ -142,6 +148,11 @@ impl SqliteStorage {
             )
             .map_err(db)?;
             conn.execute_batch("COMMIT;").map_err(db)?;
+        } else if version == 1 {
+            conn.execute_batch(&format!(
+                "BEGIN; {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))
+            .map_err(db)?;
         } else if version > SCHEMA_VERSION {
             return Err(StorageError::Database(
                 "the database was created by a newer opennotes-server".into(),
@@ -366,6 +377,11 @@ impl Storage for SqliteStorage {
             let mut seq: i64 =
                 tx.query_row("SELECT seq FROM accounts WHERE id = ?1", [account_id], |r| r.get(0))?;
             let mut results = Vec::with_capacity(envelopes.len());
+            // Expired records count as missing (spec/SYNC.md, "Expiring records").
+            tx.execute(
+                "DELETE FROM records WHERE account_id = ?1 AND expires_at <= ?2",
+                params![account_id, now],
+            )?;
             for envelope in envelopes {
                 let e = match envelope {
                     Ok(e) => e,
@@ -376,7 +392,7 @@ impl Storage for SqliteStorage {
                 };
                 let current = tx
                     .query_row(
-                        "SELECT kind, revision, server_seq, deleted, ciphertext FROM records \
+                        "SELECT kind, revision, server_seq, deleted, expires_at, ciphertext FROM records \
                          WHERE account_id = ?1 AND type = ?2 AND id = ?3",
                         params![account_id, e.record_type, e.id],
                         |r| {
@@ -387,7 +403,8 @@ impl Storage for SqliteStorage {
                                 r.get(1)?,
                                 r.get(2)?,
                                 r.get(3)?,
-                                &r.get::<_, Vec<u8>>(4)?,
+                                r.get(4)?,
+                                &r.get::<_, Vec<u8>>(5)?,
                             ))
                         },
                     )
@@ -399,11 +416,12 @@ impl Storage for SqliteStorage {
                 }
                 seq += 1;
                 tx.execute(
-                    "INSERT INTO records (account_id, type, id, kind, revision, deleted, server_seq, ciphertext, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (account_id, type, id) DO UPDATE SET \
+                    "INSERT INTO records (account_id, type, id, kind, revision, deleted, server_seq, ciphertext, updated_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (account_id, type, id) DO UPDATE SET \
                      kind = excluded.kind, revision = excluded.revision, deleted = excluded.deleted, \
-                     server_seq = excluded.server_seq, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
-                    params![account_id, e.record_type, e.id, e.kind, e.revision, e.deleted, seq, e.ciphertext, now],
+                     server_seq = excluded.server_seq, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at, \
+                     expires_at = excluded.expires_at",
+                    params![account_id, e.record_type, e.id, e.kind, e.revision, e.deleted, seq, e.ciphertext, now, e.expires_at],
                 )?;
                 results.push(PushResult::Ok {
                     revision: e.revision,
@@ -416,14 +434,21 @@ impl Storage for SqliteStorage {
         })
     }
 
-    fn pull(&self, account_id: &str, after: i64, limit: u32) -> StorageResult<PullResponse> {
+    fn pull(
+        &self,
+        account_id: &str,
+        after: i64,
+        limit: u32,
+        now: i64,
+    ) -> StorageResult<PullResponse> {
         self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT type, id, kind, revision, server_seq, deleted, ciphertext FROM records \
-                 WHERE account_id = ?1 AND server_seq > ?2 ORDER BY server_seq LIMIT ?3",
+                "SELECT type, id, kind, revision, server_seq, deleted, expires_at, ciphertext FROM records \
+                 WHERE account_id = ?1 AND server_seq > ?2 AND (expires_at IS NULL OR expires_at > ?4) \
+                 ORDER BY server_seq LIMIT ?3",
             )?;
             let mut envelopes = stmt
-                .query_map(params![account_id, after, i64::from(limit) + 1], |r| {
+                .query_map(params![account_id, after, i64::from(limit) + 1, now], |r| {
                     Ok(envelope_from_row(
                         r.get(0)?,
                         r.get(1)?,
@@ -431,7 +456,8 @@ impl Storage for SqliteStorage {
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
-                        &r.get::<_, Vec<u8>>(6)?,
+                        r.get(6)?,
+                        &r.get::<_, Vec<u8>>(7)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -463,6 +489,15 @@ impl Storage for SqliteStorage {
                 seq,
                 more,
             })
+        })
+    }
+
+    fn sweep_expired(&self, now: i64) -> StorageResult<usize> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM records WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+                [now],
+            )
         })
     }
 
@@ -544,6 +579,7 @@ mod tests {
             revision: base + 1,
             base_revision: base,
             deleted: false,
+            expires_at: None,
             ciphertext: vec![base as u8; 4],
         })
     }
@@ -631,13 +667,52 @@ mod tests {
         ));
         assert_eq!(results[2], PushResult::Conflict { current: None });
 
-        let all = s.pull(&a.id, 0, 500).unwrap();
+        let all = s.pull(&a.id, 0, 500, 0).unwrap();
         assert_eq!(all.seq, 3);
         let ids: Vec<_> = all.envelopes.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["n2", "n1"]);
-        let page = s.pull(&a.id, 0, 1).unwrap();
+        let page = s.pull(&a.id, 0, 1, 0).unwrap();
         assert!(page.more);
         assert_eq!(page.seq, 2);
-        assert_eq!(s.pull(&a.id, 3, 500).unwrap().envelopes.len(), 0);
+        assert_eq!(s.pull(&a.id, 3, 500, 0).unwrap().envelopes.len(), 0);
+    }
+
+    #[test]
+    fn expired_records_vanish() {
+        let s = SqliteStorage::open_in_memory().unwrap();
+        let (a, _) = s.create_account(&new_account("ann", b"t1")).unwrap();
+        #[allow(clippy::result_large_err)]
+        let clip = |id: &str, base: i64, expires_at| -> Result<IncomingEnvelope, PushResult> {
+            Ok(IncomingEnvelope {
+                record_type: "clip".into(),
+                expires_at: Some(expires_at),
+                ..envelope(id, base).unwrap()
+            })
+        };
+        s.push(
+            &a.id,
+            vec![clip("c1", 0, 100), clip("c2", 0, 200), envelope("n", 0)],
+            1,
+        )
+        .unwrap();
+        let ids = |now| -> Vec<String> {
+            s.pull(&a.id, 0, 500, now)
+                .unwrap()
+                .envelopes
+                .into_iter()
+                .map(|e| e.id)
+                .collect()
+        };
+        assert_eq!(ids(50), ["c1", "c2", "n"]);
+        assert_eq!(
+            s.pull(&a.id, 0, 500, 50).unwrap().envelopes[0].expires_at,
+            Some(100)
+        );
+        assert_eq!(ids(150), ["c2", "n"]);
+        // A push based on an expired record finds nothing there.
+        let (results, _) = s.push(&a.id, vec![clip("c1", 1, 300)], 150).unwrap();
+        assert_eq!(results[0], PushResult::Conflict { current: None });
+        assert_eq!(s.sweep_expired(250).unwrap(), 1);
+        assert_eq!(ids(0), ["n"]);
     }
 }

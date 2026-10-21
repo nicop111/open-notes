@@ -222,6 +222,25 @@ pub fn merge_records(
         }
     };
 
+    if record_type_name == record_type::CLIP && (is_tombstone(l) || is_tombstone(r)) {
+        // Deleting a clip is the user's explicit wish: the tombstone wins.
+        let mut out = if is_tombstone(l) {
+            l.clone()
+        } else {
+            r.clone()
+        };
+        for (key, pick_max) in [("updatedAt", true), ("createdAt", false)] {
+            if let Some(v) = max(key, pick_max) {
+                out.insert(key.into(), v);
+            }
+        }
+        match field(l, "revision") {
+            Some(revision) => out.insert("revision".into(), revision.clone()),
+            None => out.remove("revision"),
+        };
+        return Value::Object(out);
+    }
+
     if is_note && is_tombstone(l) != is_tombstone(r) {
         let alive = if is_tombstone(l) { r } else { l };
         if base.is_none() || field(alive, "document") != field(b, "document") {
@@ -243,6 +262,10 @@ pub fn merge_records(
             "revision" => field(l, key).cloned(),
             "updatedAt" => max(key, true),
             "createdAt" => max(key, false),
+            "expiresAt" if record_type_name == record_type::CLIP => max(key, true),
+            "views" if record_type_name == record_type::SETTINGS => {
+                Some(merge_maps(field(b, key), field(l, key), field(r, key)))
+            }
             "document" if is_note => {
                 match (
                     decode_document(field(l, key)),
@@ -262,6 +285,22 @@ pub fn merge_records(
         };
         if let Some(value) = value {
             out.insert(key.clone(), value);
+        }
+    }
+    Value::Object(out)
+}
+
+/// Merges two JSON objects key by key: local where it differs from base, otherwise remote (a key
+/// removed on one side stays removed if the other side did not change it).
+fn merge_maps(base: Option<&Value>, local: Option<&Value>, remote: Option<&Value>) -> Value {
+    let empty = Map::new();
+    let obj = |v: Option<&Value>| v.and_then(Value::as_object).unwrap_or(&empty).clone();
+    let (b, l, r) = (obj(base), obj(local), obj(remote));
+    let mut out = Map::new();
+    for key in l.keys().chain(r.keys().filter(|k| !l.contains_key(*k))) {
+        let (bv, lv) = (b.get(key), l.get(key));
+        if let Some(v) = if lv != bv { lv } else { r.get(key) } {
+            out.insert(key.clone(), v.clone());
         }
     }
     Value::Object(out)
@@ -394,5 +433,35 @@ mod tests {
         let merged = merge_records("note", Some(&base), &untouched, &remote);
         assert_eq!(merged["deletedAt"], json!(2));
         assert_eq!(merged["document"]["blocks"], json!([]));
+    }
+
+    #[test]
+    fn clips_keep_the_later_expiry_and_tombstones_win() {
+        let base = json!({"id": "c", "text": "x", "createdAt": 1, "updatedAt": 1, "expiresAt": 100, "revision": 1});
+        let local = json!({"id": "c", "text": "x", "createdAt": 1, "updatedAt": 5, "expiresAt": 105, "revision": 2});
+        let remote = json!({"id": "c", "text": "x", "createdAt": 1, "updatedAt": 9, "expiresAt": 109, "revision": 1});
+        let merged = merge_records("clip", Some(&base), &local, &remote);
+        assert_eq!(
+            (merged["updatedAt"].clone(), merged["expiresAt"].clone()),
+            (json!(9), json!(109))
+        );
+        let deleted = json!({"id": "c", "text": "", "createdAt": 1, "updatedAt": 3, "expiresAt": 100, "deletedAt": 3, "revision": 1});
+        let merged = merge_records("clip", Some(&base), &local, &deleted);
+        assert_eq!(merged["deletedAt"], json!(3));
+        assert_eq!(merged["text"], json!(""));
+        assert_eq!(merged["revision"], json!(2));
+    }
+
+    #[test]
+    fn settings_views_merge_per_list() {
+        let base = json!({"id": "settings", "views": {"all": {"sort": "edited", "group": true}}});
+        let local = json!({"id": "settings", "clipLifetimeMinutes": 5, "views": {"all": {"sort": "title", "group": true}}});
+        let remote = json!({"id": "settings", "showSubfolderNotes": false, "views": {"all": {"sort": "edited", "group": true}, "notes": {"sort": "created", "group": false}}});
+        let merged = merge_records("settings", Some(&base), &local, &remote);
+        assert_eq!(
+            merged,
+            json!({"id": "settings", "clipLifetimeMinutes": 5, "showSubfolderNotes": false,
+                   "views": {"all": {"sort": "title", "group": true}, "notes": {"sort": "created", "group": false}}})
+        );
     }
 }
