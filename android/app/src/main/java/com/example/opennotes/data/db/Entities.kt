@@ -171,7 +171,8 @@ data class SyncAccountEntity(
     val accountId: String,
     val deviceId: String,
     val token: String,
-    val accountKey: ByteArray,
+    /** Keyring and device key (opaque bytes from the core); the column kept its old name. */
+    @ColumnInfo(name = "accountKey") val secrets: ByteArray,
     val lastSeq: Long,
 )
 

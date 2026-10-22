@@ -5,7 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import com.example.opennotes.core.model.BackupManifest
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -23,7 +23,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+/** A [FragmentActivity] so `BiometricPrompt` can ask for the fingerprint or screen lock. */
+class MainActivity : FragmentActivity() {
     /** Notes to open once the UI is ready, e.g. created from a share intent. */
     private val openRequests = Channel<String>(Channel.BUFFERED)
 
@@ -48,7 +49,7 @@ class MainActivity : ComponentActivity() {
             OpenNotesTheme(themeMode = settings.themeMode, dynamicColor = settings.dynamicColor) {
                 when (val state = start) {
                     StartState.Ready -> AppNavigation(openNoteRequests = openRequests.receiveAsFlow())
-                    else -> StartScreen(state, onPassword = app::recoverWithPassword, hint = app.encryption.hint)
+                    else -> StartScreen(state, onStartOver = app::startOver)
                 }
             }
         }

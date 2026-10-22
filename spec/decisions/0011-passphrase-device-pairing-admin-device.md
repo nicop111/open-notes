@@ -237,5 +237,15 @@ Removing a device revokes its token and leaves it out of all future key boxes.
   database starts empty (and deletes the old blobs), and clients drop a stored protocol 1
   account on their next pass. Every device then sets sync up again; their notes are all local,
   so nothing is lost. There is no "Upgrade account" command.
+- **Encrypted backups keep their PBKDF2 password object** (section 7 said Argon2id): the user now
+  chooses the password (and an optional hint) for each export; the format is unchanged, so older
+  backups still import.
+- **Lost device key → "Start over"** on Android and desktop: the app deletes the data it can't
+  open and starts empty; sync or a backup refill it. Android keeps its data out of Android's
+  backups and device transfer, so this only happens when data is copied by other means.
+- **Fingerprint / PIN on Android** (`androidx.biometric`, fingerprint or screen lock) guards
+  regenerating, removing devices and handing over or taking the admin role; a new passphrase is
+  only shown right after regenerating, which is already guarded. Phones without a screen lock skip
+  the check (the confirmation dialogs remain). The desktop uses confirmation dialogs.
 - The exact endpoints and messages are in `spec/SYNC.md` ("Server and accounts", "Pairing", "Key
   rotation") and `spec/CRYPTO.md` ("Accounts (protocol 2)").

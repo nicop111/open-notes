@@ -28,17 +28,26 @@ blob layout, the password-wrapped key object and the backup format.
 
 ```json
 { "version": 1,
-  "device":   { "nonce": "…", "wrappedKey": "…" },
-  "password": { "kdf": "pbkdf2-sha256", "iterations": 210000, "salt": "…", "wrappedKey": "…", "hint": null } }
+  "device":   { "nonce": "…", "wrappedKey": "…" } }
 ```
 
 `device` is the data key encrypted (AES-GCM) with a non-exportable Android Keystore key, so the app
-opens without a password. `password` (optional until the user sets it) is
-`nonce || AES-256-GCM(PBKDF2-SHA256(password, salt, iterations, 32 bytes), dataKey) || tag`, all
-Base64. It is the only copy usable on other devices; without the password the data cannot be
-recovered elsewhere. Changing the password only rewrites this field.
+opens without a password. The desktop keeps the data key in the system keyring instead.
+- **No stored encryption password** (decision 0011). The data key never leaves the device's key
+  store, so a copy of the data can't be opened anywhere else; apps keep their data out of platform
+  backups and device transfer. If the key is lost (data moved to another device), the app offers to
+  start over; sync or a backup bring the notes back. Key files of older versions may still contain
+  a `password` object; readers ignore it.
+- **Password object** (used by encrypted backups):
+  `{ "kdf": "pbkdf2-sha256", "iterations": 210000, "salt": "…", "wrappedKey": "…", "hint": null }`
+  with `wrappedKey` = Base64 of
+  `nonce || AES-256-GCM(PBKDF2-SHA256(password, salt, iterations, 32 bytes), dataKey) || tag` and
+  `salt` Base64. `hint` is optional and stored unencrypted.
 
 ## Encrypted backup (`.onbackup`)
+
+The user chooses a password (and optionally a hint) for every encrypted export; it wraps the
+device's data key in the backup's password object.
 
 ```
 OPENNOTES-ENCRYPTED-BACKUP\n

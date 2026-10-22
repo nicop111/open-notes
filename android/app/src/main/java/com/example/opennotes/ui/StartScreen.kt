@@ -19,11 +19,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.opennotes.StartState
-import com.example.opennotes.ui.common.PasswordDialog
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 
 /** Shown while the encrypted data is being opened, or when the recovery password is needed. */
 @Composable
-fun StartScreen(state: StartState, onPassword: suspend (String) -> Boolean, hint: String?) {
+fun StartScreen(state: StartState, onStartOver: suspend () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier
@@ -37,16 +47,32 @@ fun StartScreen(state: StartState, onPassword: suspend (String) -> Boolean, hint
                     CircularProgressIndicator()
                     Text(state.message, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 16.dp))
                 }
-                StartState.NeedsPassword -> {
+                StartState.KeyLost -> {
                     Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
                     Text(
-                        "Your notes are encrypted, but this device can no longer open them automatically " +
-                            "(for example after restoring a phone backup). Enter your encryption password once.",
+                        "The notes stored here are encrypted with a key that only the phone they came from has " +
+                            "(for example after moving to a new phone). They can't be opened here.\n\n" +
+                            "Start over, then get your notes back by adding this phone to your sync account " +
+                            "or by importing a backup.",
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(top = 16.dp),
                     )
-                    PasswordDialog(title = "Encryption password", hint = hint, dismissible = false, onDismiss = {}, onSubmit = onPassword)
+                    Button(onClick = { confirm = true }, modifier = Modifier.padding(top = 24.dp)) { Text("Start over") }
+                    if (confirm) {
+                        AlertDialog(
+                            onDismissRequest = { confirm = false },
+                            title = { Text("Start over?") },
+                            text = { Text("The unreadable data on this phone is deleted. Notes on your other devices, the sync server and in backups are not affected.") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    confirm = false
+                                    scope.launch { onStartOver() }
+                                }) { Text("Start over") }
+                            },
+                            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+                        )
+                    }
                 }
                 is StartState.Failed -> {
                     Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(48.dp))

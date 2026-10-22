@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 class ClipPurgeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as OpenNotesApp
-        val state = app.startState.first { it is StartState.Ready || it is StartState.Failed || it is StartState.NeedsPassword }
+        val state = app.startState.first { it is StartState.Ready || it is StartState.Failed || it is StartState.KeyLost }
         if (state is StartState.Ready) app.container.clipboard.purgeExpired()
         return Result.success()
     }

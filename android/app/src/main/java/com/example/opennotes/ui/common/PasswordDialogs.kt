@@ -99,6 +99,7 @@ fun SetPasswordDialog(
     title: String = "Set password",
     message: String? = null,
     requireAcknowledgement: String? = null,
+    confirmLabel: String = "Save password",
     onDismiss: () -> Unit,
     onConfirm: (password: String, hint: String?) -> Unit,
 ) {
@@ -154,7 +155,7 @@ fun SetPasswordDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(password, hint.ifBlank { null }) }, enabled = valid) { Text("Save password") } },
+        confirmButton = { TextButton(onClick = { onConfirm(password, hint.ifBlank { null }) }, enabled = valid) { Text(confirmLabel) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

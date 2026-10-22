@@ -35,7 +35,7 @@ class RoomSyncStore(
     private val dao = db.syncDao()
 
     override fun account(): SyncAccount? = dao.account()?.let {
-        SyncAccount(it.serverUrl, it.username, it.accountId, it.deviceId, it.token, it.accountKey, it.lastSeq)
+        SyncAccount(it.serverUrl, it.username, it.accountId, it.deviceId, it.token, it.secrets, it.lastSeq)
     }
 
     override fun saveAccount(account: SyncAccount) = dao.saveAccount(
@@ -45,7 +45,7 @@ class RoomSyncStore(
             accountId = account.accountId,
             deviceId = account.deviceId,
             token = account.token,
-            accountKey = account.accountKey,
+            secrets = account.secrets,
             lastSeq = account.lastSeq,
         ),
     )

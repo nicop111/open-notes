@@ -5,7 +5,7 @@ side by side, collapsing to one column on narrow windows.
 
 | Crate | Purpose |
 | --- | --- |
-| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups, the sync worker (incl. pairing) |
+| `opennotes-app` | Toolkit independent layer: data key in the system keyring, data paths, sessions (start over when the key is lost), backups, the sync worker (incl. pairing) |
 | `opennotes-gtk` | The GTK 4 / libadwaita interface (binary `open-notes`) |
 
 ## Build and run
@@ -28,7 +28,8 @@ date and creation date ("Modified … | Created …") above the note when scroll
 bulleted/dashed/numbered lists with indentation, links (note links open the note), inline
 formulas (LaTeX, rendered by the core with RaTeX; Ctrl+M or the Σ button in the text options,
 click a formula to edit or remove it), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
-(compatible with Android), `.opennote` sharing, Markdown export, encryption password.
+(compatible with Android; encrypted ones get a password chosen for that export), `.opennote`
+sharing, Markdown export.
 
 The note header has undo, redo, expand (the note fills the window, Ctrl+Shift+E) and a menu
 (pin, move, duplicate, divider, share, export, delete). The bottom bar matches the Android app:
@@ -58,7 +59,8 @@ Not yet: editing smart folders, image captions.
 
 ## Tests
 
-- `cargo test -p opennotes-app` – startup states, keyring loss and password recovery, two
+- `cargo test -p opennotes-app` – startup states, keyring loss and starting over, backups with
+  their own password, two
   desktop sessions syncing live through a local server.
 - Sync in the real window (a local server and a headless second device in the same process):
 

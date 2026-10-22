@@ -77,20 +77,21 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
 
-    val encryption = app.encryption
-    var hasPassword by remember { mutableStateOf(encryption.hasPassword) }
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
-    var exportAfterPassword by remember { mutableStateOf(false) }
+    /** Password (and hint) chosen for the encrypted backup being saved. */
+    var backupPassword by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var legacyLocked by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { legacyLocked = app.container.notes.legacyLockedCount() }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
     fun exportTo(uri: Uri?, encrypted: Boolean) {
+        val password = backupPassword.takeIf { encrypted }
+        backupPassword = null
         if (uri == null) return
         busy = true
         scope.launch {
-            runCatching { app.container.backup.export(uri, encrypted) }
+            runCatching { app.container.backup.export(uri, password?.first, password?.second) }
                 .onSuccess { toast("Exported $it notes" + if (encrypted) " (encrypted)" else "") }
                 .onFailure { toast("Export failed: ${it.message}") }
             busy = false
@@ -217,14 +218,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 )
             }
 
-            SectionHeader("Encryption")
-            GroupedCard {
-                ActionRow(
-                    if (hasPassword) "Change encryption password" else "Set encryption password",
-                    "Needed to open encrypted backups and to get your notes back on another device or after a phone restore." +
-                        if (hasPassword) "" else " Not set yet.",
-                ) { dialog = SettingsDialog.SetPassword }
-                if (legacyLocked > 0) {
+            if (legacyLocked > 0) {
+                SectionHeader("Encryption")
+                GroupedCard {
                     ActionRow(
                         "Convert locked notes ($legacyLocked)",
                         "Notes locked with an older version need their old lock password once",
@@ -267,47 +263,32 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
         }
     }
     when (val d = dialog) {
-        SettingsDialog.SetPassword -> SetPasswordDialog(
-            title = if (hasPassword) "Change encryption password" else "Set encryption password",
-            message = "This password protects the key of your encrypted notes outside this phone: encrypted " +
-                "backups, restoring your notes on another device or after a phone restore, and later sync.\n\n" +
-                "There is no way to reset it. If you lose this password, encrypted backups and data from other " +
-                "devices cannot be decrypted and are lost.",
-            requireAcknowledgement = "I understand that my data cannot be recovered without this password",
+        SettingsDialog.BackupPassword -> SetPasswordDialog(
+            title = "Password for this backup",
+            message = "The backup is encrypted with this password; you need it to import the backup. " +
+                "It can't be reset – if you forget it, the backup can't be opened.",
+            confirmLabel = "Continue",
             onDismiss = { dialog = null },
         ) { password, hint ->
             dialog = null
-            scope.launch {
-                val pendingExport = exportAfterPassword
-                runCatching { encryption.setPassword(password, hint) }
-                    .onSuccess {
-                        hasPassword = true
-                        toast("Encryption password saved")
-                        if (pendingExport) startEncryptedExport()
-                    }
-                    .onFailure { toast("Could not save the password: ${it.message}") }
-                exportAfterPassword = false
-            }
+            backupPassword = password to hint
+            startEncryptedExport()
         }
         SettingsDialog.ExportChoice -> ExportChoiceDialog(
             onDismiss = { dialog = null },
             onChoose = { encrypted ->
                 dialog = null
-                when {
-                    !encrypted -> exportPlainLauncher.launch("open-notes-${LocalDate.now()}.zip")
-                    hasPassword -> startEncryptedExport()
-                    else -> {
-                        // Encrypted backups are opened with the encryption password, so it must exist first.
-                        exportAfterPassword = true
-                        dialog = SettingsDialog.SetPassword
-                    }
+                if (encrypted) {
+                    dialog = SettingsDialog.BackupPassword
+                } else {
+                    exportPlainLauncher.launch("open-notes-${LocalDate.now()}.zip")
                 }
             },
         )
         is SettingsDialog.ImportPassword -> PasswordDialog(
             title = "Encrypted backup",
             hint = null,
-            label = "Encryption password of the backup",
+            label = "Password of the backup",
             onDismiss = { dialog = null },
         ) { password ->
             try {
@@ -342,7 +323,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
 }
 
 private sealed interface SettingsDialog {
-    data object SetPassword : SettingsDialog
+    data object BackupPassword : SettingsDialog
     data object ExportChoice : SettingsDialog
     data class ImportPassword(val uri: Uri) : SettingsDialog
     data object ConvertLegacy : SettingsDialog
@@ -359,7 +340,7 @@ private fun ExportChoiceDialog(onDismiss: () -> Unit, onChoose: (encrypted: Bool
                 ExportOption(
                     selected = encrypted,
                     title = "Encrypted (recommended)",
-                    description = "Can only be opened with your encryption password.",
+                    description = "You choose a password for it next; only it opens the backup.",
                 ) { encrypted = true }
                 ExportOption(
                     selected = !encrypted,

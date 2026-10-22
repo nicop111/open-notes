@@ -71,6 +71,10 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.work.runtime.ktx)
+    // Fingerprint / screen lock before sensitive sync actions (AOSP library, no Play services).
+    implementation(libs.androidx.biometric)
+    // Scanning pairing QR codes (ZXing, Apache-2.0, no Play services).
+    implementation(libs.zxing.android.embedded)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)

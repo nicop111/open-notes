@@ -17,8 +17,11 @@ import kotlinx.coroutines.withContext
 /** What the app is doing before the (encrypted) data can be shown. */
 sealed interface StartState {
     data class Loading(val message: String) : StartState
-    /** The device key is gone (e.g. restored phone backup): the recovery password is needed once. */
-    data object NeedsPassword : StartState
+    /**
+     * The device key is gone (the data came from another phone): the encrypted data can't be
+     * opened here. The user starts over; sync or a backup bring the notes back.
+     */
+    data object KeyLost : StartState
     data class Failed(val message: String) : StartState
     data object Ready : StartState
 }
@@ -54,8 +57,7 @@ class OpenNotesApp : Application() {
                 migration.encryptExistingData()
             }
             if (encryption.dataKey == null && !encryption.loadWithDeviceKey()) {
-                _startState.value = if (encryption.hasPassword) StartState.NeedsPassword
-                else StartState.Failed("The key of your encrypted notes is no longer available on this device.")
+                _startState.value = StartState.KeyLost
                 return
             }
             openContainer()
@@ -64,11 +66,11 @@ class OpenNotesApp : Application() {
         }
     }
 
-    /** Used when the device key was lost: unlocks with the recovery password and re-protects the key. */
-    suspend fun recoverWithPassword(password: String): Boolean {
-        if (!encryption.recoverWithPassword(password)) return false
-        withContext(Dispatchers.IO) { openContainer() }
-        return true
+    /** After [StartState.KeyLost]: deletes the unreadable data and starts with an empty app. */
+    suspend fun startOver() = withContext(Dispatchers.IO) {
+        encryption.startOver(this@OpenNotesApp)
+        _startState.value = StartState.Loading("Opening notes…")
+        start()
     }
 
     private fun openContainer() {

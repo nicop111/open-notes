@@ -52,21 +52,18 @@ The prototype is offline-only, but the data model is prepared for it:
 3. **`revision` / `syncedRevision`** columns on every table → a sync engine can push all rows
    where `revision > syncedRevision` and mark them synced afterwards.
 4. **Record = unit of encryption.** A note, folder or attachment record serializes to a
-   self-contained JSON blob (exactly what the backup contains). For E2EE each blob can be
-   encrypted client-side (e.g. XChaCha20-Poly1305 with a per-account key derived from the user's
-   password/recovery key), and the server only stores `{id, type, updatedAt, ciphertext}`.
-   Attachment bytes are immutable blobs that can be encrypted the same way.
+   self-contained JSON blob (exactly what the backup contains). For sync each record is sealed
+   client-side with the account key (AES-256-GCM, [SYNC.md](../../spec/SYNC.md)); the server only
+   stores the envelope. Attachment bytes are blobs encrypted the same way.
 5. **Per-block ids** in documents allow a later move from last-writer-wins on the whole note to
    block-level merging (or to a CRDT) without changing the format.
 6. **Forward compatibility**: unknown fields are ignored, unknown blocks preserved, enums fall
    back to safe defaults – mixed client versions can coexist during rollout.
 
-Suggested next steps:
+Since then:
 
-- The platform independent logic already lives in the Rust core (`../../core`, decision 0004);
-  phase 2 moves storage and the sync engine there as well.
-- Add a `SyncEngine` behind `NotesRepository` that exchanges encrypted records (draft protocol:
-  [SYNC.md](../../spec/SYNC.md)).
-- Local data is already encrypted at rest (SQLCipher + AES-GCM attachments, see
-  [CRYPTO.md](../../spec/CRYPTO.md#encryption-at-rest)); the password-protected copy of the data key is
-  what other devices will use to join sync.
+- The platform independent logic lives in the Rust core (`../../core`, decision 0004), and so
+  does the sync engine (decision 0009), which runs on Room through `RoomSyncStore`.
+- Sync accounts use a recovery passphrase, device keys and pairing codes (decision 0011);
+  local data is encrypted at rest (SQLCipher + AES-GCM attachments, see
+  [CRYPTO.md](../../spec/CRYPTO.md#encryption-at-rest)) with a key that never leaves the phone.

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as OpenNotesApp
-        val state = app.startState.first { it is StartState.Ready || it is StartState.Failed || it is StartState.NeedsPassword }
+        val state = app.startState.first { it is StartState.Ready || it is StartState.Failed || it is StartState.KeyLost }
         if (state !is StartState.Ready) return Result.success()
         return when (app.container.sync.syncNow()) {
             is SyncStatus.Offline -> Result.retry()

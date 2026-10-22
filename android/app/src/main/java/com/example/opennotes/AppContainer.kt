@@ -27,7 +27,7 @@ class AppContainer(
     val notes = NotesRepository(database, attachments)
     val backup = BackupManager(context, database, notes, attachments, encryption)
     val sharing = NoteSharing(context, database, notes, attachments)
-    val sync = SyncManager(context, database, RoomSyncStore(database, attachments), encryption, scope)
+    val sync = SyncManager(context, database, RoomSyncStore(database, attachments), scope)
     /** Settings synced between devices; [settings] keeps the device's own ones. */
     val syncedSettings = SyncedSettingsRepository(database)
     val clipboard = ClipboardRepository(context, database, syncedSettings, scope)

@@ -50,14 +50,16 @@ class BackupManager(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /**
-     * Writes a backup to [target]. Encrypted backups are protected by the encryption password
-     * (which must have been set); unencrypted ones are a plain zip readable by anything.
+     * Writes a backup to [target]. With a [password] (chosen for this backup) it is encrypted;
+     * without, it is a plain zip readable by anything.
      */
-    suspend fun export(target: Uri, encrypted: Boolean): Int = withContext(Dispatchers.IO) {
-        val key = if (!encrypted) null else BackupKey(
-            dataKey = checkNotNull(encryption.dataKey),
-            wrappedKey = checkNotNull(encryption.passwordWrappedKey) { "Set an encryption password first" }.toFfi(),
-        )
+    suspend fun export(target: Uri, password: String?, hint: String? = null): Int = withContext(Dispatchers.IO) {
+        val key = password?.let {
+            BackupKey(
+                dataKey = checkNotNull(encryption.dataKey),
+                wrappedKey = encryption.wrapForBackup(it, hint).toFfi(),
+            )
+        }
         val folders = db.folderDao().getAllIncludingDeleted().map { it.toModel() }
         val noteList = db.noteDao().getAllIncludingDeleted().map { it.toModel() }
         val attachmentList = db.attachmentDao().getAllIncludingDeleted().map { it.toModel() }

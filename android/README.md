@@ -3,7 +3,7 @@
 An offline-first note taking app for Android, modelled on Apple Notes and built with
 Material You (Material 3, dynamic color) and Jetpack Compose.
 
-This is the first prototype. Sync, end-to-end encryption and apps for other platforms are
+This is the first prototype. Apps for other platforms are
 planned; the data model is already designed for them (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [../spec/](../spec/)).
 
 ## Features
@@ -42,17 +42,23 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   Open Notes user can open to get a full copy with formatting, tables and attachments; share text/images *into* the app to create notes;
   "New note" launcher shortcut
 - **Everything is encrypted on the device**: database (SQLCipher) and attachments, with the key held
-  by the phone's secure hardware, so the app opens without a password. An optional encryption
-  password protects the key for backups, other devices and (later) sync
-- Export/import of all data, either as a password-encrypted `.onbackup` file or a plain `.zip`
-  (documented formats)
+  by the phone's secure hardware, so the app opens without a password
+- **Sync** with an Open Notes server, end-to-end encrypted (Settings → Sync): create an account
+  (you get a 12-word recovery passphrase, shown once) or add the phone to one by scanning or
+  typing the one-time code another device shows; a phone can also show a code for a computer to
+  type. The admin device removes devices and regenerates the passphrase and key (after a
+  fingerprint or screen-lock check); any device becomes the admin device with the passphrase
+- **Clipboard**: text snippets for your other devices, with a share target, lifetimes and
+  countdowns (can be turned off)
+- Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for
+  that export, or a plain `.zip` (documented formats)
 - Light/dark/system theme, dynamic color
 - Two-pane layout (list + note side by side) on tablets and unfolded foldables
 
 ## Not yet implemented
 
-Live shared notes / collaboration and notifying mentioned people (both require the planned sync
-backend; until then notes can be shared as `.opennote` copies).
+Live shared notes / collaboration and notifying mentioned people (both build on sync; until then
+notes can be shared as `.opennote` copies).
 
 ## Building
 
@@ -78,4 +84,4 @@ The app targets Android 15+ (`minSdk 35`).
 - `app/` – Android app (Room, Compose UI)
 - `docs/ARCHITECTURE.md` – architecture of the Android app
 - `../spec/` – cross-platform specs shared with the other Open Notes components: note and backup
-  format (`FORMAT.md`), encryption (`CRYPTO.md`), sync draft (`SYNC.md`) and test vectors
+  format (`FORMAT.md`), encryption (`CRYPTO.md`), sync protocol (`SYNC.md`) and test vectors

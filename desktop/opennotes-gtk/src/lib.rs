@@ -301,13 +301,7 @@ fn activate(app: &adw::Application) {
     };
     match opennotes_app::start(&paths, &SystemKeyStore::new()) {
         Ok(Startup::Ready(session)) => open_main(app, session),
-        Ok(Startup::NeedsPassword { hint }) => unlock(app, paths, hint, None),
-        Ok(Startup::Unrecoverable) => fatal(
-            app,
-            "Notes Cannot Be Opened",
-            "The key of your notes is missing from the system keyring and no encryption password was set, \
-             so the encrypted notes cannot be opened.",
-        ),
+        Ok(Startup::KeyLost) => key_lost(app, paths),
         Err(e) => fatal(app, "Cannot Open Your Notes", &e.to_string()),
     }
 }
@@ -321,86 +315,53 @@ fn open_main(app: &adw::Application, mut session: opennotes_app::Session) {
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
 }
 
-/// The keyring has no key (e.g. a restored home directory): recover it with the password.
-fn unlock(app: &adw::Application, paths: AppPaths, hint: Option<String>, error: Option<&str>) {
+/// The keyring has no key for the data (e.g. a home directory copied from another computer): it
+/// can't be opened here. Starting over deletes it; sync or a backup bring the notes back.
+fn key_lost(app: &adw::Application, paths: AppPaths) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Open Notes")
-        .default_width(480)
+        .default_width(520)
         .default_height(560)
         .build();
-    let entry = gtk::PasswordEntry::builder()
-        .show_peek_icon(true)
-        .placeholder_text("Encryption password")
-        .activates_default(true)
-        .build();
     let button = gtk::Button::builder()
-        .label("_Unlock")
+        .label("_Start Over")
         .use_underline(true)
-        .css_classes(["suggested-action", "pill"])
+        .css_classes(["destructive-action", "pill"])
         .halign(gtk::Align::Center)
         .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .build();
-    content.append(&entry);
-    if let Some(error) = error {
-        content.append(
-            &gtk::Label::builder()
-                .label(error)
-                .css_classes(["error"])
-                .build(),
-        );
-    }
-    content.append(&button);
-    let mut description = "The key of your notes is not in the system keyring of this computer. Enter your encryption password to open them.".to_owned();
-    if let Some(hint) = hint.as_deref() {
-        description.push_str(&format!("\n\nHint: {}", glib::markup_escape_text(hint)));
-    }
     let page = adw::StatusPage::builder()
         .icon_name("dialog-password-symbolic")
-        .title("Unlock Your Notes")
-        .description(description)
-        .child(
-            &adw::Clamp::builder()
-                .maximum_size(320)
-                .child(&content)
-                .build(),
+        .title("Notes Can’t Be Opened Here")
+        .description(
+            "The notes stored here are encrypted with a key that is not in this computer’s keyring \
+             (for example after copying them from another computer).\n\nStart over, then get your notes \
+             back by adding this computer to your sync account or by importing a backup.",
         )
+        .child(&button)
         .build();
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&page));
     window.set_content(Some(&view));
-    window.set_default_widget(Some(&button));
-    let submit = {
-        let (app, window, entry) = (app.clone(), window.clone(), entry.clone());
-        move || match opennotes_app::recover_with_password(
-            &paths,
-            &SystemKeyStore::new(),
-            &entry.text(),
-        ) {
-            Ok(session) => {
-                open_main(&app, session);
-                window.close();
+    let (app2, window2) = (app.clone(), window.clone());
+    button.connect_clicked(move |button| {
+        let confirm = adw::AlertDialog::new(
+            Some("Start Over?"),
+            Some("The unreadable data on this computer is deleted. Notes on your other devices, the sync server and in backups are not affected."),
+        );
+        confirm.add_responses(&[("cancel", "_Cancel"), ("start", "_Start Over")]);
+        confirm.set_response_appearance("start", adw::ResponseAppearance::Destructive);
+        let (app, window, paths) = (app2.clone(), window2.clone(), paths.clone());
+        confirm.connect_response(Some("start"), move |_, _| {
+            match opennotes_app::start_over(&paths, &SystemKeyStore::new()) {
+                Ok(session) => open_main(&app, session),
+                Err(e) => fatal(&app, "Cannot Start Over", &e.to_string()),
             }
-            Err(opennotes_app::AppError::WrongPassword) => {
-                window.close();
-                unlock(&app, paths.clone(), hint.clone(), Some("Wrong password"));
-            }
-            Err(e) => {
-                window.close();
-                fatal(&app, "Cannot Open Your Notes", &e.to_string());
-            }
-        }
-    };
-    let submit = Rc::new(submit);
-    button.connect_clicked({
-        let submit = submit.clone();
-        move |_| submit()
+            window.close();
+        });
+        confirm.present(Some(button));
     });
-    entry.connect_activate(move |_| submit());
     window.present();
 }
 

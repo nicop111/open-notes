@@ -5,22 +5,29 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.example.opennotes.data.crypto.EncryptionManager
 import com.example.opennotes.data.db.AppDatabase
+import com.example.opennotes.ffi.PairingGuest
+import com.example.opennotes.ffi.PairingHost
+import com.example.opennotes.ffi.PendingDevice
 import com.example.opennotes.ffi.SyncDevice
 import com.example.opennotes.ffi.SyncException
 import com.example.opennotes.ffi.SyncListener
 import com.example.opennotes.ffi.SyncListenerCallback
 import com.example.opennotes.ffi.SyncListenerEvent
+import com.example.opennotes.ffi.normalizeServerUrl
 import com.example.opennotes.ffi.syncDevices
 import com.example.opennotes.ffi.syncLogin
 import com.example.opennotes.ffi.syncLogout
 import com.example.opennotes.ffi.syncOnce
+import com.example.opennotes.ffi.syncRegenerate
 import com.example.opennotes.ffi.syncRegister
 import com.example.opennotes.ffi.syncRemoveDevice
+import com.example.opennotes.ffi.syncSetAdminDevice
+import com.example.opennotes.ffi.syncTakeOverAdmin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -49,8 +56,10 @@ sealed interface SyncStatus {
     data class UpToDate(val at: Long) : SyncStatus
     /** The server cannot be reached; changes stay on the device and go out later. */
     data class Offline(val message: String) : SyncStatus
-    /** The server refused this device (logged out elsewhere): log in again. */
+    /** The server refused this device (logged out elsewhere): add it again. */
     data object LoggedOut : SyncStatus
+    /** The admin device removed this phone; its sync data is gone, the notes stay. */
+    data object Removed : SyncStatus
     data class Failed(val message: String) : SyncStatus
 }
 
@@ -65,7 +74,6 @@ class SyncManager(
     private val context: Context,
     db: AppDatabase,
     private val store: RoomSyncStore,
-    private val encryption: EncryptionManager,
     private val scope: CoroutineScope,
 ) {
     private val dao = db.syncDao()
@@ -173,6 +181,13 @@ class SyncManager(
         } catch (e: SyncException.Unauthorized) {
             stopListener()
             SyncStatus.LoggedOut
+        } catch (e: SyncException.Removed) {
+            stopListener()
+            SyncWorker.cancel(context)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, "This phone was removed from sync – its notes stay here", Toast.LENGTH_LONG).show()
+            }
+            SyncStatus.Removed
         } catch (e: SyncException.Network) {
             SyncStatus.Offline(e.details)
         } catch (e: Exception) {
@@ -181,31 +196,67 @@ class SyncManager(
         }
     }
 
-    /** Creates an account; its password also becomes this device's encryption password. */
-    suspend fun register(server: String, username: String, password: String, invite: String?) =
-        join(password) { syncRegister(store, server, username, password, invite?.takeIf { it.isNotBlank() }, deviceName()) }
-
-    /** Joins an existing account; its password also becomes this device's encryption password. */
-    suspend fun login(server: String, username: String, password: String) =
-        join(password) { syncLogin(store, server, username, password, deviceName()) }
-
     /**
-     * Runs in the app scope: the screen that started it disappears as soon as the account exists,
-     * which must not cancel setting the password and the first pass.
+     * Creates an account (this phone becomes its admin device) and returns the 12 words of the
+     * recovery passphrase to show once. Runs in the app scope: the screen that started it must
+     * not cancel the first pass.
      */
-    private suspend fun join(password: String, call: () -> Unit) = scope.async(Dispatchers.IO) {
-        engine.withLock { call() }
-        // One password for the account and the local key (decision 0008); keep the local hint.
-        encryption.setPassword(password, encryption.hint)
+    suspend fun register(server: String, username: String, invite: String?): List<String> =
+        scope.async(Dispatchers.IO) {
+            val registration = engine.withLock {
+                syncRegister(store, server, username, invite?.takeIf { it.isNotBlank() }, deviceName())
+            }
+            joined()
+            registration.passphrase
+        }.await()
+
+    /** Joins an account with its recovery passphrase. */
+    suspend fun login(server: String, username: String, passphrase: String) = scope.async(Dispatchers.IO) {
+        engine.withLock { syncLogin(store, server, username, passphrase, deviceName()) }
+        joined()
+    }.await()
+
+    private fun joined() {
         SyncWorker.schedule(context)
         stopListener()
         if (foreground) startListener()
         requestSync()
+    }
+
+    // Pairing (spec/SYNC.md, "Pairing"). The waiting calls block until the other device acts;
+    // the screen calls `cancel()` on the host/guest when it goes away.
+
+    /** Signed in: opens a pairing and returns the host whose code to show. */
+    suspend fun offerPairing(): PairingHost = withContext(Dispatchers.IO) { PairingHost.offer(store) }
+
+    /** Signed in: joins the pairing a new device opened, with the code it shows. */
+    suspend fun acceptPairing(code: String): PairingHost = withContext(Dispatchers.IO) { PairingHost.accept(store, code) }
+
+    suspend fun waitForDevice(host: PairingHost): PendingDevice = withContext(Dispatchers.IO) { host.waitForDevice() }
+
+    suspend fun approve(host: PairingHost) = withContext(Dispatchers.IO) {
+        host.approve(store)
+        host.destroy()
+    }
+
+    /** New phone: joins with the code a synced device shows (typed or scanned). */
+    suspend fun joinPairing(server: String, username: String, code: String): PairingGuest =
+        withContext(Dispatchers.IO) { PairingGuest.join(server, username, code) }
+
+    /** New phone: opens a pairing and shows its code for a synced device to type. */
+    suspend fun showPairingCode(server: String, username: String): PairingGuest =
+        withContext(Dispatchers.IO) { PairingGuest.offer(server, username) }
+
+    /** New phone: waits for the approval and starts syncing (in the app scope). */
+    suspend fun completePairing(guest: PairingGuest) = scope.async(Dispatchers.IO) {
+        guest.complete(store, deviceName())
+        guest.destroy()
+        joined()
     }.await()
 
     suspend fun logout() = scope.async(Dispatchers.IO) {
-        stopListener()
         engine.withLock { syncLogout(store) }
+        stopListener()
         SyncWorker.cancel(context)
         _status.value = SyncStatus.Off
     }.await()
@@ -213,6 +264,24 @@ class SyncManager(
     suspend fun devices(): List<SyncDevice> = withContext(Dispatchers.IO) { syncDevices(store) }
 
     suspend fun removeDevice(id: String) = withContext(Dispatchers.IO) { syncRemoveDevice(store, id) }
+
+    suspend fun setAdminDevice(id: String) = withContext(Dispatchers.IO) { syncSetAdminDevice(store, id) }
+
+    suspend fun takeOverAdmin(passphrase: String) = withContext(Dispatchers.IO) { syncTakeOverAdmin(store, passphrase) }
+
+    /**
+     * New recovery passphrase and account key (admin device only); returns the words to show
+     * once. Syncs first so the rotation starts from the newest key, then re-encrypts.
+     */
+    suspend fun regenerate(): List<String> = scope.async(Dispatchers.IO) {
+        runPass()
+        val words = engine.withLock { syncRegenerate(store, emptyList()) }
+        requestSync()
+        words
+    }.await()
+
+    /** `notes.example.org` → `https://notes.example.org`. */
+    fun normalize(server: String): String = normalizeServerUrl(server)
 
     private fun startListener() {
         scope.launch(Dispatchers.IO) {

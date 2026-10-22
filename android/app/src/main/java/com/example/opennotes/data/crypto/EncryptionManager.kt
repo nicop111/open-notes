@@ -61,16 +61,10 @@ class EncryptionManager(context: Context, private val iterations: Int = DEFAULT_
     /** Whether the data has been encrypted (a key exists). */
     val isSetUp: Boolean get() = keyFile.exists()
 
-    /** The data key of this process, available after [loadWithDeviceKey] or [recoverWithPassword]. */
+    /** The data key of this process, available after [loadWithDeviceKey]. */
     @Volatile
     var dataKey: ByteArray? = null
         private set
-
-    val hasPassword: Boolean get() = read()?.password != null
-    val hint: String? get() = read()?.password?.hint
-
-    /** The password-protected copy of the data key, embedded in encrypted backups. */
-    val passwordWrappedKey: PasswordWrappedKey? get() = read()?.password
 
     /** Unlocks silently with the device key. False if the keystore key is gone (e.g. restored backup). */
     fun loadWithDeviceKey(): Boolean {
@@ -81,20 +75,6 @@ class EncryptionManager(context: Context, private val iterations: Int = DEFAULT_
         } catch (_: Exception) {
             false
         }
-    }
-
-    /** Recovers the data key with the password and protects it with this device's keystore again. */
-    suspend fun recoverWithPassword(password: String): Boolean = withContext(Dispatchers.Default) {
-        val file = read() ?: return@withContext false
-        val wrapped = file.password ?: return@withContext false
-        val key = try {
-            unwrapWithPassword(wrapped, password)
-        } catch (_: WrongPasswordException) {
-            return@withContext false
-        }
-        write(file.copy(device = deviceEncrypt(key, rotate = true)), keyFile)
-        dataKey = key
-        true
     }
 
     /** Creates a new data key (device protected) that only takes effect with [commitPendingKey]. */
@@ -117,10 +97,24 @@ class EncryptionManager(context: Context, private val iterations: Int = DEFAULT_
     }
 
     /** Sets or changes the password protecting the data key. No data needs to be re-encrypted. */
-    suspend fun setPassword(password: String, hint: String?) = withContext(Dispatchers.Default) {
-        val key = checkNotNull(dataKey) { "Data key not loaded" }
-        val file = checkNotNull(read())
-        write(file.copy(password = passwordWrap(key, password, hint)), keyFile)
+    /**
+     * The data key wrapped with a password chosen for one encrypted backup (decision 0011: there
+     * is no stored encryption password any more).
+     */
+    suspend fun wrapForBackup(password: String, hint: String?): PasswordWrappedKey = withContext(Dispatchers.Default) {
+        passwordWrap(checkNotNull(dataKey) { "Data key not loaded" }, password, hint)
+    }
+
+    /**
+     * Forgets the key and the encrypted data it protected (the key is lost for good, e.g. after
+     * moving the app's data to a new phone): the app starts empty, sync or a backup refills it.
+     */
+    fun startOver(context: Context) {
+        dataKey = null
+        keyFile.delete()
+        pendingFile.delete()
+        context.deleteDatabase(com.example.opennotes.data.db.AppDatabase.NAME)
+        File(context.filesDir, "attachments").deleteRecursively()
     }
 
     /** Opens a password-protected data key, e.g. from an encrypted backup. */

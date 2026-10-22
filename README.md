@@ -16,7 +16,7 @@ and clients for every major platform are planned.
 ## Specifications
 
 - [spec/FORMAT.md](spec/FORMAT.md) – notes, folders, attachments, smart folders, backups, `.opennote`
-- [spec/CRYPTO.md](spec/CRYPTO.md) – encryption at rest, password-wrapped key, encrypted backups
+- [spec/CRYPTO.md](spec/CRYPTO.md) – encryption at rest, encrypted backups, sync accounts (passphrase, keys, pairing)
 - [spec/SYNC.md](spec/SYNC.md) – end-to-end encrypted sync protocol (v1)
 - [spec/decisions/](spec/decisions/) – decisions that affect several components
 - [spec/test-vectors/](spec/test-vectors/) – fixtures every component must pass

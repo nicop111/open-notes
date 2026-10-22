@@ -686,7 +686,8 @@ fn regenerating_moves_everything_to_a_new_key() {
         Err(SyncError::AdminDevice(_))
     ));
     let new_passphrase =
-        account::regenerate_with_params(&mut a.store, std::slice::from_ref(&tablet.id), &FAST_KDF).unwrap();
+        account::regenerate_with_params(&mut a.store, std::slice::from_ref(&tablet.id), &FAST_KDF)
+            .unwrap();
     let report = sync_once(&mut a.store).unwrap();
     assert_eq!(
         report.reencrypted, 3,

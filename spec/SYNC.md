@@ -27,7 +27,7 @@
 
 - Client-generated UUIDs, `revision` per record (locally also `syncedRevision`), `deletedAt`
   tombstones, implicit default folder (`folderId: null`) – see [FORMAT.md](FORMAT.md).
-- A per-installation 256 bit **data key** and a password-wrapped copy of it
+- A per-installation 256 bit **data key** that never leaves the device
   ([CRYPTO.md](CRYPTO.md#encryption-at-rest)).
 - **Per-block ids** in note documents: the unit for merging (and later for deltas).
 - The server is written in Rust and self-hostable ([decision 0005](decisions/0005-self-hostable-rust-server.md));
@@ -134,7 +134,7 @@ response fields.
 
 | Request | Body → response |
 | --- | --- |
-| `GET /v1/info` | → `{ "protocol": 2, "server": "opennotes-server 0.2.0", "registration": "open" \| "invite" \| "closed" }` |
+| `GET /v1/info` | → `{ "protocol": 2, "server": "opennotes-server 0.1.0", "registration": "open" \| "invite" \| "closed" }` |
 | `POST /v1/prelogin` | `{ "username" }` → `{ "kdf": "argon2id", "memoryKiB", "passes", "parallelism", "salt" }`: the parameters of the account's wrapped keyring. For unknown usernames the server answers with default parameters and a salt derived from a server secret and the username, so the answer does not reveal whether an account exists. |
 | `POST /v1/accounts` | `{ "username", "authKey", "keyring", "keyVersion": 1, "inviteCode"?, "deviceName", "publicKey", "keyBox" }` → session. Registers an account; this device becomes its admin device. `keyring` = the wrapped keyring ([CRYPTO.md](CRYPTO.md#keyring)), `keyBox` = the keyring sealed to `publicKey`. `keyring` must use `argon2id` with at least the server's minimum parameters. |
 | `POST /v1/sessions` | `{ "username", "authKey", "deviceName", "publicKey" }` → session. Passphrase login of a new device; it then reads `GET /v1/account/keyring` and stores its own box with `PUT /v1/devices/current/key-box`. |

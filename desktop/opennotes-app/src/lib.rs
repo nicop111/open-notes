@@ -4,12 +4,13 @@
 //! Encryption follows spec/CRYPTO.md and decision 0002: a random data key encrypts the database
 //! and attachments. On the desktop the device copy of the key lives in the system keyring
 //! (Secret Service / GNOME Keyring, macOS Keychain, Windows Credential Manager), so the app opens
-//! without a password. The optional encryption password wraps the same key in
-//! `encryption.json`; it is needed for encrypted backups and when the keyring entry is lost.
+//! without a password. There is no stored encryption password (decision 0011): encrypted backups
+//! get a password chosen for each export, and if the keyring entry is lost the data can't be
+//! opened – the user starts over and gets the notes back through sync or a backup.
 
 use std::path::{Path, PathBuf};
 
-use opennotes_core::crypto::{self, PasswordWrappedKey};
+use opennotes_core::crypto;
 use opennotes_store::{ImportResult, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -99,10 +100,6 @@ impl AppPaths {
         }
     }
 
-    fn key_file(&self) -> PathBuf {
-        self.data_dir.join("encryption.json")
-    }
-
     fn database_exists(&self) -> bool {
         self.data_dir.join("notes.db").exists()
     }
@@ -153,46 +150,6 @@ impl KeyStore for SystemKeyStore {
     }
 }
 
-/// `encryption.json`: the password-wrapped copy of the data key (same object as on Android).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct KeyFile {
-    #[serde(default = "one")]
-    version: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    password: Option<PasswordWrappedKey>,
-}
-
-fn one() -> i32 {
-    1
-}
-
-fn read_key_file(paths: &AppPaths) -> Result<KeyFile> {
-    match std::fs::read_to_string(paths.key_file()) {
-        Ok(json) => Ok(serde_json::from_str(&json)
-            .map_err(|e| AppError::Io(format!("encryption.json: {e}")))?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(KeyFile::default()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn write_key_file(paths: &AppPaths, file: &KeyFile) -> Result<()> {
-    std::fs::create_dir_all(&paths.data_dir)?;
-    let temp = paths.key_file().with_extension("json.tmp");
-    std::fs::write(
-        &temp,
-        serde_json::to_string_pretty(file).map_err(|e| AppError::Io(e.to_string()))?,
-    )?;
-    std::fs::rename(temp, paths.key_file())?;
-    Ok(())
-}
-
-fn write_password(paths: &AppPaths, key: &[u8], password: &str, hint: Option<&str>) -> Result<()> {
-    let wrapped = crypto::wrap_key_with_password(key, password, crypto::DEFAULT_ITERATIONS, hint)?;
-    let mut file = read_key_file(paths)?;
-    file.password = Some(wrapped);
-    write_key_file(paths, &file)
-}
-
 /// Preferences of this desktop installation only (plain JSON in the data directory). Settings
 /// that follow the user to every device (sorting, grouping, clip lifetime …) are the synced
 /// settings record in the store (`Store::settings`).
@@ -219,13 +176,9 @@ impl Default for DesktopSettings {
 /// Result of starting the app.
 pub enum Startup {
     Ready(Session),
-    /// The data exists but the keyring has no key (e.g. a restored home directory): the
-    /// encryption password recovers it, see [`recover_with_password`].
-    NeedsPassword {
-        hint: Option<String>,
-    },
-    /// The data exists, the keyring has no key and no password was ever set: it cannot be opened.
-    Unrecoverable,
+    /// The data exists but the keyring has no key (e.g. a home directory copied from another
+    /// computer): it can't be opened here. Offer [`start_over`].
+    KeyLost,
 }
 
 /// Opens the data with the key from the keyring, or creates a new key and database on the
@@ -235,29 +188,33 @@ pub fn start(paths: &AppPaths, keys: &dyn KeyStore) -> Result<Startup> {
         return Ok(Startup::Ready(Session::open(paths, key)?));
     }
     if paths.database_exists() {
-        return Ok(match read_key_file(paths)?.password {
-            Some(wrapped) => Startup::NeedsPassword { hint: wrapped.hint },
-            None => Startup::Unrecoverable,
-        });
+        return Ok(Startup::KeyLost);
     }
     let key = crypto::generate_data_key();
     keys.save(&key)?;
     Ok(Startup::Ready(Session::open(paths, key)?))
 }
 
-/// Recovers the data key with the encryption password and stores it in the keyring again.
-pub fn recover_with_password(
-    paths: &AppPaths,
-    keys: &dyn KeyStore,
-    password: &str,
-) -> Result<Session> {
-    let wrapped = read_key_file(paths)?
-        .password
-        .ok_or(AppError::WrongPassword)?;
-    let key = crypto::unwrap_key_with_password(&wrapped, password)?;
-    let session = Session::open(paths, key)?;
-    keys.save(&session.key)?;
-    Ok(session)
+/// After [`Startup::KeyLost`]: deletes the data that can't be opened any more (the device
+/// preferences in `settings.json` stay) and starts with a new key and an empty database. Sync or
+/// a backup bring the notes back.
+pub fn start_over(paths: &AppPaths, keys: &dyn KeyStore) -> Result<Session> {
+    if paths.data_dir.exists() {
+        for entry in std::fs::read_dir(&paths.data_dir)? {
+            let entry = entry?;
+            if entry.file_name() == "settings.json" {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    let key = crypto::generate_data_key();
+    keys.save(&key)?;
+    Session::open(paths, key)
 }
 
 /// An unlocked note database.
@@ -280,25 +237,6 @@ impl Session {
 
     pub fn paths(&self) -> &AppPaths {
         &self.paths
-    }
-
-    pub fn has_password(&self) -> bool {
-        read_key_file(&self.paths)
-            .map(|f| f.password.is_some())
-            .unwrap_or(false)
-    }
-
-    pub fn password_hint(&self) -> Option<String> {
-        read_key_file(&self.paths)
-            .ok()
-            .and_then(|f| f.password)
-            .and_then(|p| p.hint)
-    }
-
-    /// Sets or changes the encryption password (only the wrapped key changes, no data is
-    /// re-encrypted).
-    pub fn set_password(&self, password: &str, hint: Option<&str>) -> Result<()> {
-        write_password(&self.paths, &self.key, password, hint)
     }
 
     fn settings_file(&self) -> PathBuf {
@@ -328,17 +266,23 @@ impl Session {
         sync::SyncWorker::start(&self.paths, &self.key, on_event)
     }
 
-    /// Exports all notes. Encrypted backups need the encryption password to be set.
-    pub fn export_backup(&self, target: &Path, encrypted: bool) -> Result<u32> {
-        let wrapped = if encrypted {
-            Some(
-                read_key_file(&self.paths)?
-                    .password
-                    .ok_or_else(|| AppError::Io("set an encryption password first".into()))?,
-            )
-        } else {
-            None
-        };
+    /// Exports all notes; with a `password` (and optional hint, chosen for this backup) the
+    /// backup is encrypted.
+    pub fn export_backup(
+        &self,
+        target: &Path,
+        password: Option<(&str, Option<&str>)>,
+    ) -> Result<u32> {
+        let wrapped = password
+            .map(|(password, hint)| {
+                crypto::wrap_key_with_password(
+                    &self.key,
+                    password,
+                    crypto::DEFAULT_ITERATIONS,
+                    hint,
+                )
+            })
+            .transpose()?;
         Ok(self
             .store
             .export_backup(target, APP_NAME, wrapped.as_ref())?)
@@ -390,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn first_start_keyring_loss_and_password_recovery() {
+    fn first_start_keyring_loss_and_start_over() {
         let paths = temp("startup");
         let keys = MemoryKeys::default();
         let Startup::Ready(mut session) = start(&paths, &keys).unwrap() else {
@@ -403,36 +347,31 @@ mod tests {
                 &opennotes_core::NoteDocument::from_plain_text("Hello"),
             )
             .unwrap();
+        session
+            .save_settings(&DesktopSettings { zoom: 1.5 })
+            .unwrap();
+        // An encrypted backup opens with its own password.
+        let backup = paths.cache_dir.join("b.onbackup");
+        session
+            .export_backup(&backup, Some(("backup-pw", Some("hint"))))
+            .unwrap();
+        assert!(Session::is_encrypted_backup(&backup).unwrap());
         drop(session);
 
         // Same keyring: opens directly.
         assert!(matches!(start(&paths, &keys).unwrap(), Startup::Ready(_)));
 
-        // Keyring lost without a password: unrecoverable.
+        // Keyring lost: the data can't be opened; starting over keeps the preferences.
         let empty = MemoryKeys::default();
+        assert!(matches!(start(&paths, &empty).unwrap(), Startup::KeyLost));
+        let mut session = start_over(&paths, &empty).unwrap();
+        assert_eq!(session.store.counts().unwrap().all, 0);
+        assert_eq!(session.settings().zoom, 1.5);
         assert!(matches!(
-            start(&paths, &empty).unwrap(),
-            Startup::Unrecoverable
-        ));
-
-        // With a password the key can be recovered and lands in the new keyring.
-        let Startup::Ready(session) = start(&paths, &keys).unwrap() else {
-            panic!()
-        };
-        session
-            .set_password("correct-horse-1", Some(" horse "))
-            .unwrap();
-        assert_eq!(session.password_hint().as_deref(), Some("horse"));
-        drop(session);
-        let Startup::NeedsPassword { hint } = start(&paths, &empty).unwrap() else {
-            panic!("needs password")
-        };
-        assert_eq!(hint.as_deref(), Some("horse"));
-        assert!(matches!(
-            recover_with_password(&paths, &empty, "nope"),
+            session.import_backup(&backup, Some("wrong")),
             Err(AppError::WrongPassword)
         ));
-        let session = recover_with_password(&paths, &empty, "correct-horse-1").unwrap();
+        session.import_backup(&backup, Some("backup-pw")).unwrap();
         assert_eq!(session.store.counts().unwrap().all, 1);
         assert!(matches!(start(&paths, &empty).unwrap(), Startup::Ready(_)));
     }

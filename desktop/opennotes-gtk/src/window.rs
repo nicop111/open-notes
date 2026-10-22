@@ -347,7 +347,6 @@ impl Window {
             Some("win.subfolder-notes"),
         );
         settings_section.append(Some("S_ync…"), Some("win.sync"));
-        settings_section.append(Some("Encryption _Password…"), Some("win.set-password"));
         settings_section.append(Some("_About Open Notes"), Some("app.about"));
         primary_menu.append_section(None, &settings_section);
         let menu_button = gtk::MenuButton::builder()
@@ -1412,11 +1411,6 @@ impl Window {
         add("import-backup", &[], Box::new(|w| w.import_backup()));
         add("export-backup", &[], Box::new(|w| w.export_backup_dialog()));
         add("sync", &[], Box::new(|w| w.show_sync_dialog()));
-        add(
-            "set-password",
-            &[],
-            Box::new(crate::dialogs::password_settings),
-        );
         add(
             "bold",
             &["<Ctrl>b"],
@@ -3439,23 +3433,19 @@ impl Window {
 
     fn export_backup_dialog(self: &Rc<Self>) {
         self.save_now();
-        let has_password = self.session.borrow().has_password();
         let dialog = adw::AlertDialog::new(
             Some("Export All Notes"),
-            Some(if has_password {
-                "An encrypted backup can only be opened with your encryption password. A plain backup can be read by anyone who has the file."
-            } else {
-                "Set an encryption password first to create an encrypted backup. A plain backup can be read by anyone who has the file."
-            }),
+            Some(
+                "An encrypted backup gets a password you choose next; only it opens the backup. A plain backup can be read by anyone who has the file.",
+            ),
         );
         dialog.add_responses(&[
             ("cancel", "_Cancel"),
             ("plain", "_Not Encrypted"),
             ("encrypted", "_Encrypted"),
         ]);
-        dialog.set_response_enabled("encrypted", has_password);
         dialog.set_response_appearance("encrypted", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some(if has_password { "encrypted" } else { "cancel" }));
+        dialog.set_default_response(Some("encrypted"));
         let this = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
             let Some(this) = this.upgrade() else { return };
@@ -3473,16 +3463,29 @@ impl Window {
                 "open-notes-{date}.{}",
                 if encrypted { "onbackup" } else { "zip" }
             );
-            this.save_file("Export Backup", &name, move |w, path| {
-                let result = w.session.borrow().export_backup(&path, encrypted);
-                match result {
-                    Ok(n) => w.toast(&format!(
-                        "Exported {n} notes{}",
-                        if encrypted { " (encrypted)" } else { "" }
-                    )),
-                    Err(e) => w.toast(&e.to_string()),
-                }
-            });
+            let save = move |w: &Rc<Window>, password: Option<(String, Option<String>)>| {
+                w.save_file("Export Backup", &name.clone(), move |w, path| {
+                    let password = password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
+                    let result = w.session.borrow().export_backup(&path, password);
+                    match result {
+                        Ok(n) => w.toast(&format!(
+                            "Exported {n} notes{}",
+                            if password.is_some() { " (encrypted)" } else { "" }
+                        )),
+                        Err(e) => w.toast(&e.to_string()),
+                    }
+                });
+            };
+            if encrypted {
+                crate::dialogs::new_password(
+                    &this,
+                    "Password for This Backup",
+                    "The backup is encrypted with this password; you need it to import the backup. It can’t be reset – if you forget it, the backup can’t be opened.",
+                    move |w, password, hint| save(w, Some((password.to_owned(), hint.map(str::to_owned)))),
+                );
+            } else {
+                save(&this, None);
+            }
         });
         dialog.present(Some(&self.window));
     }
@@ -3494,7 +3497,7 @@ impl Window {
                 Ok(true) => crate::dialogs::ask_password(
                     w,
                     "Encrypted Backup",
-                    "Enter the encryption password of the backup.",
+                    "Enter the password of the backup.",
                     {
                         let path = path.clone();
                         move |w, password| w.run_import(&path, Some(password))

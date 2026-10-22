@@ -1,21 +1,25 @@
 package com.example.opennotes.ui.sync
 
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.consumeWindowInsets
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.text.format.DateUtils
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,13 +28,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -42,9 +55,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -58,23 +68,54 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.data.sync.SyncAccountInfo
 import com.example.opennotes.data.sync.SyncManager
 import com.example.opennotes.data.sync.SyncStatus
+import com.example.opennotes.ffi.PairingCode
+import com.example.opennotes.ffi.PairingGuest
+import com.example.opennotes.ffi.PairingHost
 import com.example.opennotes.ffi.SyncDevice
 import com.example.opennotes.ffi.SyncException
+import com.example.opennotes.ffi.checkPassphrase
+import com.example.opennotes.ffi.normalizePairingCode
+import com.example.opennotes.ffi.parsePairingQr
 import com.example.opennotes.ui.folders.GroupedCard
 import com.example.opennotes.ui.folders.SectionHeader
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Sync settings: set up (log in / create account) or the account with its status and devices. */
+/** Where the sync screen is (decision 0011): its main page or one of the steps. */
+private sealed interface SyncPage {
+    data object Main : SyncPage
+    data object Create : SyncPage
+    /** Type a pairing code: the one a synced device shows, or (signed in) a new device's. */
+    data class EnterCode(val signedIn: Boolean) : SyncPage
+    /** Type the recovery passphrase: to log in, or to become the admin device. */
+    data class Passphrase(val takeover: Boolean) : SyncPage
+    /** Waiting for the other device, showing a code if this side made one. */
+    data class Pairing(val title: String) : SyncPage
+    /** A new passphrase, shown once. */
+    data class NewPassphrase(val words: List<String>, val regenerated: Boolean) : SyncPage
+}
+
+/**
+ * Sync settings (decision 0011). Without sync: add this phone to an account (scan or type the
+ * code a synced device shows, show a code for a computer, or use the recovery passphrase) or
+ * create an account. With sync: the account, its devices (the admin device removes them and
+ * hands its role on), adding devices, regenerating the passphrase and key.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncScreen(onBack: () -> Unit) {
@@ -82,13 +123,160 @@ fun SyncScreen(onBack: () -> Unit) {
     val sync = app.container.sync
     val account by sync.account.collectAsStateWithLifecycle()
     val status by sync.status.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    var page by remember { mutableStateOf<SyncPage>(SyncPage.Main) }
+    var server by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var devicesVersion by remember { mutableStateOf(0) }
+    // A running pairing.
+    var code by remember { mutableStateOf<PairingCode?>(null) }
+    var waitingFor by remember { mutableStateOf("Connecting…") }
+    var asking by remember { mutableStateOf<String?>(null) }
+    var host by remember { mutableStateOf<PairingHost?>(null) }
+    var guest by remember { mutableStateOf<PairingGuest?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(account) {
+        account?.let {
+            if (server.isBlank()) server = it.serverUrl
+            if (username.isBlank()) username = it.username
+        }
+    }
+
+    fun toMain(message: String? = null) {
+        host?.cancel(); host = null
+        guest?.cancel(); guest = null
+        job?.cancel(); job = null
+        code = null
+        asking = null
+        busy = false
+        error = message
+        page = SyncPage.Main
+    }
+
+    fun failed(e: Throwable) {
+        if (e is SyncException.Cancelled || e is kotlinx.coroutines.CancellationException) return
+        toMain(e.friendly())
+    }
+
+    /** The action waiting for the local network permission. */
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingAction
+        pendingAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            error = "Open Notes needs the “Nearby devices” permission to reach a server on your local network. " +
+                "Allow it in the app's settings, or use a server on the internet."
+        }
+    }
+
+    /** Runs [action] with server and username filled in, after the local network permission. */
+    fun withServer(action: (server: String, username: String) -> Unit) {
+        error = when {
+            server.isBlank() -> "Enter the address of your sync server, e.g. notes.example.org."
+            username.isBlank() -> "Enter the username of the account."
+            else -> null
+        }
+        if (error != null) return
+        val (s, u) = sync.normalize(server.trim()) to username.trim()
+        val needed = Build.VERSION.SDK_INT >= 37 && isLocalServer(s) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+            PackageManager.PERMISSION_GRANTED
+        if (!needed) return action(s, u)
+        pendingAction = { action(s, u) }
+        localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    }
+
+    fun hostPairing(start: suspend () -> PairingHost) {
+        page = SyncPage.Pairing("Add a device")
+        waitingFor = "Waiting for the new device…"
+        job = scope.launch {
+            runCatching {
+                val h = start()
+                host = h
+                code = h.code()
+                val device = sync.waitForDevice(h)
+                asking = device.name
+            }.onFailure(::failed)
+        }
+    }
+
+    fun guestPairing(start: suspend () -> PairingGuest) {
+        page = SyncPage.Pairing("Join")
+        waitingFor = "Waiting for the other device…"
+        job = scope.launch {
+            runCatching {
+                val g = start()
+                guest = g
+                code = g.code()
+                sync.completePairing(g)
+                guest = null
+                toMain()
+                Toast.makeText(context, "Sync is on", Toast.LENGTH_SHORT).show()
+            }.onFailure(::failed)
+        }
+    }
+
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val payload = result.contents ?: return@rememberLauncherForActivityResult
+        val invite = parsePairingQr(payload)
+        if (invite == null) {
+            error = "This is not an Open Notes pairing code."
+            return@rememberLauncherForActivityResult
+        }
+        if (account != null) {
+            // A new device's code: approve it from here.
+            hostPairing { sync.acceptPairing(invite.code) }
+        } else {
+            server = invite.serverUrl
+            username = invite.username
+            withServer { s, u -> guestPairing { sync.joinPairing(s, u, invite.code) } }
+        }
+    }
+    fun scan() = scanner.launch(
+        ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("Scan the QR code shown on the other device")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false),
+    )
+
+    val passphrasePage = page as? SyncPage.NewPassphrase
+    BackHandler(enabled = page != SyncPage.Main) {
+        // The passphrase stays until the user confirmed saving it.
+        if (passphrasePage == null) toMain()
+    }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text("Sync") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                title = {
+                    Text(
+                        when (val p = page) {
+                            SyncPage.Main -> "Sync"
+                            SyncPage.Create -> "New account"
+                            is SyncPage.EnterCode -> "Enter a code"
+                            is SyncPage.Passphrase -> "Recovery passphrase"
+                            is SyncPage.Pairing -> p.title
+                            is SyncPage.NewPassphrase -> "Recovery passphrase"
+                        },
+                    )
+                },
+                navigationIcon = {
+                    if (passphrasePage == null) {
+                        IconButton(onClick = { if (page == SyncPage.Main) onBack() else toMain() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        }
+                    }
+                },
                 scrollBehavior = scrollBehavior,
             )
         },
@@ -104,12 +292,130 @@ fun SyncScreen(onBack: () -> Unit) {
                 .padding(bottom = 32.dp),
         ) {
             val current = account
-            if (current == null || status == SyncStatus.LoggedOut) {
-                SetUpSync(sync, previous = current)
-            } else {
-                AccountSection(sync, current, status)
+            val signedIn = current != null && status != SyncStatus.LoggedOut
+            when (val p = page) {
+                SyncPage.Main -> if (signedIn) {
+                    AccountSection(
+                        sync = sync,
+                        account = current!!,
+                        status = status,
+                        devicesVersion = devicesVersion,
+                        error = error,
+                        onShowCode = { hostPairing { sync.offerPairing() } },
+                        onScan = { scan() },
+                        onEnterCode = { error = null; page = SyncPage.EnterCode(signedIn = true) },
+                        onTakeOver = { error = null; page = SyncPage.Passphrase(takeover = true) },
+                        onRegenerate = {
+                            busy = true
+                            scope.launch {
+                                runCatching { sync.regenerate() }
+                                    .onSuccess { page = SyncPage.NewPassphrase(it, regenerated = true) }
+                                    .onFailure(::failed)
+                                busy = false
+                            }
+                        },
+                        busy = busy,
+                    )
+                } else {
+                    JoinSection(
+                        server = server,
+                        onServer = { server = it },
+                        username = username,
+                        onUsername = { username = it },
+                        error = error,
+                        busy = busy,
+                        previous = current != null,
+                        onScan = { scan() },
+                        onEnterCode = { withServer { _, _ -> page = SyncPage.EnterCode(signedIn = false) } },
+                        onShowCode = { withServer { s, u -> guestPairing { sync.showPairingCode(s, u) } } },
+                        onPassphrase = { withServer { _, _ -> page = SyncPage.Passphrase(takeover = false) } },
+                        onCreate = { withServer { _, _ -> page = SyncPage.Create } },
+                    )
+                }
+
+                SyncPage.Create -> CreateSection(busy = busy, error = error) { invite ->
+                    withServer { s, u ->
+                        busy = true
+                        scope.launch {
+                            runCatching { sync.register(s, u, invite) }
+                                .onSuccess { page = SyncPage.NewPassphrase(it, regenerated = false) }
+                                .onFailure { error = it.friendly() }
+                            busy = false
+                        }
+                    }
+                }
+
+                is SyncPage.EnterCode -> CodeSection(p.signedIn, error) { typed ->
+                    val normalized = normalizePairingCode(typed)
+                    if (normalized == null) {
+                        error = "The code has 8 letters and digits, e.g. K7QM-4XPA."
+                    } else if (p.signedIn) {
+                        error = null
+                        hostPairing { sync.acceptPairing(normalized) }
+                    } else {
+                        error = null
+                        withServer { s, u -> guestPairing { sync.joinPairing(s, u, normalized) } }
+                    }
+                }
+
+                is SyncPage.Passphrase -> PassphraseSection(p.takeover, busy, error) { words ->
+                    val problem = checkPassphrase(words)
+                    if (problem != null) {
+                        error = problem.replaceFirstChar { it.uppercase() }
+                        return@PassphraseSection
+                    }
+                    val run = {
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                if (p.takeover) {
+                                    sync.takeOverAdmin(words)
+                                } else {
+                                    sync.login(sync.normalize(server.trim()), username.trim(), words)
+                                }
+                            }.onSuccess {
+                                devicesVersion++
+                                toMain()
+                                if (p.takeover) Toast.makeText(context, "This is now the admin device", Toast.LENGTH_SHORT).show()
+                            }.onFailure { error = it.friendly() }
+                            busy = false
+                        }
+                    }
+                    if (p.takeover) confirmWithDeviceLock(context, "Become the admin device") { run() } else run()
+                }
+
+                is SyncPage.Pairing -> PairingSection(code, waitingFor, onExpired = { toMain("The code has expired. Start again for a new one.") })
+
+                is SyncPage.NewPassphrase -> GroupedCard(Modifier.padding(top = 8.dp)) {
+                    PassphraseCard(p.words, p.regenerated) { toMain() }
+                }
             }
         }
+    }
+
+    asking?.let { name ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Add “$name”?") },
+            text = { Text("It will sync all your notes. Only continue if this is your device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = null
+                    val h = host ?: return@TextButton
+                    host = null
+                    scope.launch {
+                        runCatching { sync.approve(h) }
+                            .onSuccess {
+                                devicesVersion++
+                                toMain()
+                                Toast.makeText(context, "“$name” was added", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure(::failed)
+                    }
+                }) { Text("Add device") }
+            },
+            dismissButton = { TextButton(onClick = { toMain() }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -120,16 +426,20 @@ fun SyncStatus.describe(): String = when (this) {
     is SyncStatus.UpToDate -> "Up to date · last sync " +
         DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS)
     is SyncStatus.Offline -> "Offline – changes are kept and sent later"
-    SyncStatus.LoggedOut -> "This device was logged out – log in again"
+    SyncStatus.LoggedOut -> "This device was logged out – add it again"
+    SyncStatus.Removed -> "This phone was removed from the account"
     is SyncStatus.Failed -> "Sync failed: $message"
 }
 
 private fun Throwable.friendly(): String = when (this) {
-    is SyncException.WrongCredentials -> "Wrong username or password."
+    is SyncException.WrongCredentials -> "Wrong username or passphrase."
     is SyncException.Network -> "Cannot reach the server: $details"
     is SyncException.Server -> details
+    is SyncException.AdminDevice -> details.replaceFirstChar { it.uppercase() }
+    is SyncException.WrongCode -> "The code did not match. Please start again."
+    is SyncException.PairingGone -> "The code was cancelled or has expired."
     else -> message ?: toString()
-} ?: toString()
+}
 
 /**
  * Whether [server] is on the local network (private or link-local address, `.local`/`.lan`
@@ -151,129 +461,212 @@ internal fun isLocalServer(server: String): Boolean {
 }
 
 @Composable
-private fun SetUpSync(sync: SyncManager, previous: SyncAccountInfo?) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    /** The action waiting for the local network permission. */
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var create by remember { mutableStateOf(false) }
-    var server by remember { mutableStateOf(previous?.serverUrl.orEmpty()) }
-    var username by remember { mutableStateOf(previous?.username.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    var repeat by remember { mutableStateOf("") }
-    var invite by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val action = pending
-        pending = null
-        if (granted) {
-            action?.invoke()
-        } else {
-            error = "Open Notes needs the “Nearby devices” permission to reach a server on your local network. " +
-                "Allow it in the app's settings, or use a server on the internet."
-        }
-    }
-    /** Runs [action], first asking for the local network permission if the server needs it. */
-    fun withLocalNetwork(action: () -> Unit) {
-        val needed = Build.VERSION.SDK_INT >= 37 && isLocalServer(server) &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
-            PackageManager.PERMISSION_GRANTED
-        if (!needed) return action()
-        pending = action
-        localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-    }
+private fun NavRow(icon: ImageVector, title: String, subtitle: String, enabled: Boolean = true, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(subtitle) },
+        leadingContent = { Icon(icon, null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+    )
+}
 
-    SectionHeader(if (previous != null) "Log in again" else "Sync your notes")
+@Composable
+private fun ErrorText(error: String?) {
+    error?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun JoinSection(
+    server: String,
+    onServer: (String) -> Unit,
+    username: String,
+    onUsername: (String) -> Unit,
+    error: String?,
+    busy: Boolean,
+    previous: Boolean,
+    onScan: () -> Unit,
+    onEnterCode: () -> Unit,
+    onShowCode: () -> Unit,
+    onPassphrase: () -> Unit,
+    onCreate: () -> Unit,
+) {
+    SectionHeader(if (previous) "Add this phone again" else "Sync your notes")
     GroupedCard {
         ListItem(
             headlineContent = { Text("End-to-end encrypted") },
             supportingContent = {
-                Text(
-                    "Notes are encrypted on this phone before they are sent – the server cannot read them. " +
-                        "Use the same password on all your devices; it also becomes this phone's encryption password. " +
-                        "If you forget it, your notes cannot be recovered on new devices.",
-                )
+                Text("Notes are encrypted on this phone before they are sent – the server cannot read them.")
             },
             leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(!create, { create = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Log in") }
-                SegmentedButton(create, { create = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("New account") }
-            }
             OutlinedTextField(
-                server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Server") },
+                server, onServer, Modifier.fillMaxWidth(), label = { Text("Server") },
                 placeholder = { Text("notes.example.org") }, singleLine = true, enabled = !busy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy)
             OutlinedTextField(
-                password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, enabled = !busy,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                username, onUsername, Modifier.fillMaxWidth(), label = { Text("Username") },
+                singleLine = true, enabled = !busy,
             )
-            if (create) {
-                OutlinedTextField(
-                    repeat, { repeat = it }, Modifier.fillMaxWidth(), label = { Text("Repeat password") }, singleLine = true,
-                    enabled = !busy, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
-                OutlinedTextField(
-                    invite, { invite = it }, Modifier.fillMaxWidth(), label = { Text("Invite code (if the server asks for one)") },
-                    singleLine = true, enabled = !busy,
-                )
-            }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(24.dp))
-                    Spacer(Modifier.width(16.dp))
-                }
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        error = when {
-                            server.isBlank() -> "Enter the address of your sync server."
-                            username.isBlank() -> "Enter a username."
-                            password.isEmpty() -> "Enter your password."
-                            create && password.length < 8 -> "Use at least 8 characters for a new account."
-                            create && password != repeat -> "The passwords do not match."
-                            else -> null
-                        }
-                        if (error != null) return@Button
-                        withLocalNetwork {
-                            busy = true
-                            scope.launch {
-                                runCatching {
-                                    if (create) sync.register(server.trim(), username.trim(), password, invite.trim())
-                                    else sync.login(server.trim(), username.trim(), password)
-                                }.onFailure { error = it.friendly() }
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text(if (create) "Create account" else "Log in") }
-            }
+        }
+    }
+    ErrorText(error)
+    SectionHeader("Add this phone to an account")
+    GroupedCard {
+        NavRow(Icons.Outlined.QrCodeScanner, "Scan a code", "On a device that already syncs, open Sync and choose “Show a code”", !busy, onScan)
+        NavRow(Icons.Outlined.Keyboard, "Enter a code", "Type the 8 characters shown under its QR code", !busy, onEnterCode)
+        NavRow(Icons.Outlined.QrCode2, "Show a code", "For a computer that already syncs to type", !busy, onShowCode)
+        NavRow(Icons.Outlined.Key, "Use the recovery passphrase", "If no other device is at hand", !busy, onPassphrase)
+    }
+    SectionHeader("New account")
+    GroupedCard {
+        NavRow(Icons.Outlined.PersonAdd, "Create an account", "This phone becomes its admin device", !busy, onCreate)
+    }
+}
+
+@Composable
+private fun CreateSection(busy: Boolean, error: String?, onCreate: (invite: String) -> Unit) {
+    var invite by remember { mutableStateOf("") }
+    GroupedCard(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                "You'll get a recovery passphrase of 12 words. It is shown only once: write it down. " +
+                    "Other devices join with a code, so you need it only if all your devices are lost.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedTextField(
+                invite, { invite = it }, Modifier.fillMaxWidth(),
+                label = { Text("Invite code (if the server asks for one)") }, singleLine = true, enabled = !busy,
+            )
+            BusyButton(busy, "Create account") { onCreate(invite.trim()) }
+        }
+    }
+    ErrorText(error)
+}
+
+@Composable
+private fun BusyButton(busy: Boolean, label: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(24.dp))
+            Spacer(Modifier.width(16.dp))
+        }
+        Button(onClick = onClick, enabled = !busy) { Text(label) }
+    }
+}
+
+@Composable
+private fun CodeSection(signedIn: Boolean, error: String?, onSubmit: (String) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    GroupedCard(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                if (signedIn) "Enter the 8 characters the new device shows under its QR code."
+                else "On a device that already syncs, open Sync and choose “Show a code”, then type the 8 characters shown under the QR code.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedTextField(
+                code, { code = it }, Modifier.fillMaxWidth(), label = { Text("Code") },
+                placeholder = { Text("K7QM-4XPA") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, keyboardType = KeyboardType.Ascii),
+            )
+            BusyButton(false, if (signedIn) "Continue" else "Join") { onSubmit(code) }
+        }
+    }
+    ErrorText(error)
+}
+
+@Composable
+private fun PassphraseSection(takeover: Boolean, busy: Boolean, error: String?, onSubmit: (String) -> Unit) {
+    var words by remember { mutableStateOf("") }
+    GroupedCard(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                if (takeover) "Type the 12 words of the recovery passphrase to make this phone the admin device."
+                else "Type the 12 words of the account's recovery passphrase. The first 4 letters of each word are enough.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedTextField(
+                words, { words = it }, Modifier.fillMaxWidth().height(140.dp), label = { Text("12 words") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            )
+            BusyButton(busy, if (takeover) "Become admin device" else "Log in") { onSubmit(words) }
+        }
+    }
+    ErrorText(error)
+}
+
+@Composable
+private fun PairingSection(code: PairingCode?, waitingFor: String, onExpired: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (code != null) {
+            QrCode(code.qrPayload)
+            PairingCodeText(code.code)
+            Text(
+                "Scan the QR code with the other device, or type the code there.",
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Countdown(code.expiresAt, onExpired)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(waitingFor, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
 
 @Composable
-private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: SyncStatus) {
+private fun AccountSection(
+    sync: SyncManager,
+    account: SyncAccountInfo,
+    status: SyncStatus,
+    devicesVersion: Int,
+    error: String?,
+    busy: Boolean,
+    onShowCode: () -> Unit,
+    onScan: () -> Unit,
+    onEnterCode: () -> Unit,
+    onTakeOver: () -> Unit,
+    onRegenerate: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var devices by remember { mutableStateOf<List<SyncDevice>?>(null) }
     var devicesError by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<SyncDevice?>(null) }
+    var promoting by remember { mutableStateOf<SyncDevice?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var confirmRegenerate by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(0) }
 
-    suspend fun loadDevices() {
+    LaunchedEffect(account, devicesVersion, reload) {
         runCatching { sync.devices() }
-            .onSuccess { devices = it.sortedWith(compareByDescending<SyncDevice> { d -> d.current }.thenByDescending { d -> d.lastSeenAt }); devicesError = null }
+            .onSuccess {
+                devices = it.sortedWith(
+                    compareByDescending<SyncDevice> { d -> d.current }.thenByDescending { d -> d.admin }.thenByDescending { d -> d.lastSeenAt },
+                )
+                devicesError = null
+            }
             .onFailure { devicesError = it.friendly() }
     }
-    LaunchedEffect(account) { loadDevices() }
+    val admin = devices?.any { it.current && it.admin } == true
 
     SectionHeader("Account")
     GroupedCard {
@@ -293,6 +686,7 @@ private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: 
             FilledTonalButton(onClick = { sync.requestSync() }, enabled = status != SyncStatus.Syncing) { Text("Sync now") }
         }
     }
+    ErrorText(error)
 
     SectionHeader("Devices")
     GroupedCard {
@@ -307,8 +701,31 @@ private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: 
                 headlineContent = { Text("Loading…") },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
-            else -> list.forEach { device -> DeviceRow(device) { removing = device } }
+            else -> list.forEach { device ->
+                DeviceRow(device, canManage = admin, onRemove = { removing = device }, onMakeAdmin = { promoting = device })
+            }
         }
+    }
+
+    SectionHeader("Add a device")
+    GroupedCard {
+        NavRow(Icons.Outlined.QrCode2, "Show a code", "The new device scans the QR code or types the code", !busy, onShowCode)
+        NavRow(Icons.Outlined.QrCodeScanner, "Scan the new device's code", "If the new device shows a code (e.g. a computer)", !busy, onScan)
+        NavRow(Icons.Outlined.Keyboard, "Enter the new device's code", "Type the 8 characters it shows", !busy, onEnterCode)
+    }
+
+    SectionHeader("Security")
+    GroupedCard {
+        if (admin) {
+            NavRow(Icons.Outlined.Refresh, "Regenerate passphrase and key", "If the passphrase is lost or someone else may know it", !busy) {
+                confirmRegenerate = true
+            }
+        } else {
+            NavRow(Icons.Outlined.AdminPanelSettings, "Become the admin device", "With the recovery passphrase, e.g. if the admin device is lost", !busy, onTakeOver)
+        }
+    }
+    if (busy) {
+        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     }
 
     removing?.let { device ->
@@ -317,20 +734,77 @@ private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: 
             title = { Text("Remove “${device.name}”?") },
             text = {
                 Text(
-                    "The device is logged out and stops syncing. Its notes stay on it. " +
-                        "It can join again with the account password.",
+                    "It stops syncing; its notes stay on it. If it may have been lost or stolen, also regenerate " +
+                        "the passphrase and key so it can't read what is on the server.",
+                )
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        removing = null
+                        confirmWithDeviceLock(context, "Remove “${device.name}”") {
+                            scope.launch {
+                                runCatching { sync.removeDevice(device.id) }.onFailure { devicesError = it.friendly() }
+                                reload++
+                            }
+                        }
+                    }) { Text("Remove") }
+                    TextButton(onClick = {
+                        removing = null
+                        confirmWithDeviceLock(context, "Remove and regenerate") {
+                            scope.launch {
+                                runCatching { sync.removeDevice(device.id) }
+                                    .onSuccess { onRegenerate() }
+                                    .onFailure { devicesError = it.friendly() }
+                            }
+                        }
+                    }) { Text("Remove and regenerate") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
+    }
+    promoting?.let { device ->
+        AlertDialog(
+            onDismissRequest = { promoting = null },
+            title = { Text("Make “${device.name}” the admin device?") },
+            text = {
+                Text(
+                    "Only the admin device can remove devices and regenerate the passphrase. " +
+                        "This phone can take the role back with the passphrase.",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    removing = null
-                    scope.launch {
-                        runCatching { sync.removeDevice(device.id) }.onFailure { devicesError = it.friendly() }
-                        loadDevices()
+                    promoting = null
+                    confirmWithDeviceLock(context, "Hand over the admin role") {
+                        scope.launch {
+                            runCatching { sync.setAdminDevice(device.id) }.onFailure { devicesError = it.friendly() }
+                            reload++
+                        }
                     }
-                }) { Text("Remove") }
+                }) { Text("Make admin") }
             },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { promoting = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmRegenerate) {
+        AlertDialog(
+            onDismissRequest = { confirmRegenerate = false },
+            title = { Text("Regenerate passphrase and key?") },
+            text = {
+                Text(
+                    "You get a new recovery passphrase; the old one stops working. Everything on the server is " +
+                        "encrypted again with a new key, which your devices pick up on their own.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRegenerate = false
+                    confirmWithDeviceLock(context, "Regenerate passphrase and key", onRegenerate)
+                }) { Text("Regenerate") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text("Cancel") } },
         )
     }
     if (confirmLogout) {
@@ -341,7 +815,7 @@ private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: 
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogout = false
-                    scope.launch { runCatching { sync.logout() } }
+                    scope.launch { runCatching { sync.logout() }.onFailure { devicesError = it.friendly() } }
                 }) { Text("Log out") }
             },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
@@ -350,19 +824,32 @@ private fun AccountSection(sync: SyncManager, account: SyncAccountInfo, status: 
 }
 
 @Composable
-private fun DeviceRow(device: SyncDevice, onRemove: () -> Unit) {
+private fun DeviceRow(device: SyncDevice, canManage: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
     val now = System.currentTimeMillis()
-    val seen = if (device.current) "This device" else
+    var seen = if (device.current) "This device" else
         "Last seen " + DateUtils.getRelativeTimeSpanString(device.lastSeenAt, now, DateUtils.MINUTE_IN_MILLIS)
+    if (device.admin) seen += " · Admin device"
     // Desktop clients name themselves "Open Notes on <host>".
     val phone = !device.name.startsWith("Open Notes on")
+    var menu by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text(device.name) },
         supportingContent = { Text(seen) },
         leadingContent = { Icon(if (phone) Icons.Outlined.PhoneAndroid else Icons.Outlined.Computer, null) },
         trailingContent = {
-            if (!device.current) {
-                IconButton(onClick = onRemove) { Icon(Icons.Outlined.RemoveCircleOutline, "Remove device") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (device.admin) {
+                    Icon(Icons.Outlined.AdminPanelSettings, "Admin device", tint = MaterialTheme.colorScheme.primary)
+                }
+                if (canManage && !device.current) {
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Device options") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Make admin device") }, onClick = { menu = false; onMakeAdmin() })
+                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onRemove() })
+                        }
+                    }
+                }
             }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
