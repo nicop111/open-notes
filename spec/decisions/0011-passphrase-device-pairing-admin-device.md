@@ -142,14 +142,16 @@ same, plus removing that device.
 
 ### 6. Local confirmation
 
-Showing a new passphrase, regenerating, removing devices and handing over or taking the admin
-role need a local check first:
+Showing a new passphrase, adding a device (before a code is shown or entered), regenerating,
+removing devices and handing over or taking the admin role need a local check first:
 
 - **Android:** `BiometricPrompt` with fingerprint or device credential (androidx.biometric, no
   Play services).
 - **Windows:** Windows Hello.
 - **macOS:** Touch ID or the login password.
-- **Linux:** there is no common API, so a confirmation dialog for now. polkit could come later.
+- **Linux:** there is no common API: the desktop client asks for the fingerprint (fprintd over
+  D-Bus) or the user's login password (PAM, service `open-notes`, which falls back to the
+  system's `other` stack). polkit could replace it once the app is packaged.
 
 This guards against someone using an unlocked device, not against malware.
 
@@ -244,8 +246,9 @@ Removing a device revokes its token and leaves it out of all future key boxes.
   open and starts empty; sync or a backup refill it. Android keeps its data out of Android's
   backups and device transfer, so this only happens when data is copied by other means.
 - **Fingerprint / PIN on Android** (`androidx.biometric`, fingerprint or screen lock) guards
-  regenerating, removing devices and handing over or taking the admin role; a new passphrase is
-  only shown right after regenerating, which is already guarded. Phones without a screen lock skip
-  the check (the confirmation dialogs remain). The desktop uses confirmation dialogs.
+  adding a device, regenerating, removing devices and handing over or taking the admin role; a
+  new passphrase is only shown right after regenerating, which is already guarded. Phones without
+  a screen lock skip the check (the confirmation dialogs remain). The Linux desktop asks for the
+  fingerprint (fprintd) or the login password (PAM) for the same actions.
 - The exact endpoints and messages are in `spec/SYNC.md` ("Server and accounts", "Pairing", "Key
   rotation") and `spec/CRYPTO.md` ("Accounts (protocol 2)").

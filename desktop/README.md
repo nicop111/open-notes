@@ -68,8 +68,9 @@ import, and what is encrypted where.
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
 once – or add this computer to an account: type the code a synced device shows, show a code
 (and QR code) for a phone to type or scan, or use the passphrase. Synced devices add others
-with “Add a Device”; the admin device removes devices, hands its role on and regenerates the
-passphrase and key; any device becomes the admin device with the passphrase.
+with “Add a Device” at the end of the device list; the admin device removes devices, hands its
+role on and regenerates the passphrase and key; any device becomes the admin device with the
+passphrase. Each of these first asks for your fingerprint (fprintd) or login password.
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);
 offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
 devices change the same paragraph, both versions are kept one below the other. The button next
@@ -97,6 +98,8 @@ Not yet: editing smart folders, image captions.
 
   It imports the backup, types into a new note (shortcuts, lists, checklists), searches,
   resizes, writes screenshots and prints the saved document JSON.
+- "Confirm it's you" on this machine (wrong password by default, then 10 s for a fingerprint):
+  `target/debug/examples/auth_check [password]`.
 - Keyring check in a throwaway D-Bus session (never touches the real keyring):
 
   ```bash

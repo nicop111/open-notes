@@ -427,40 +427,14 @@ impl SyncDialog {
         });
     }
 
-    /// First page with sync: add a device, security, log out.
+    /// First page with sync: add a device (below the devices), security, log out.
     fn build_signed_in(&self, content: &gtk::Box, buttons: &gtk::Box) {
-        let add = adw::PreferencesGroup::builder()
-            .title("Add a Device")
-            .build();
-        let show = nav_row(
-            "Show a Code",
-            "The new device scans the QR code or types the code",
-            "view-grid-symbolic",
-        );
-        let enter = nav_row(
-            "Enter the New Device’s Code",
-            "If the new device shows a code (e.g. a computer without a camera)",
-            "input-keyboard-symbolic",
-        );
-        add.add(&show);
-        add.add(&enter);
-        content.append(&add);
+        if let Some(devices) = &self.devices {
+            devices.add(&self.add_device_row());
+        }
         if let Some(group) = &self.admin_group {
             content.append(group);
         }
-        let weak = self.weak();
-        show.connect_activated(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.push_pairing_page("Add a Device", "Waiting for the new device…");
-                this.with_sync(|s| s.pair_offer());
-            }
-        });
-        let weak = self.weak();
-        enter.connect_activated(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.push_code_entry(true);
-            }
-        });
 
         let sync_now = gtk::Button::with_mnemonic("_Sync Now");
         let weak = self.weak();
@@ -497,6 +471,72 @@ impl SyncDialog {
         buttons.append(&sync_now);
     }
 
+    /// "Add a Device" as the last entry of the devices list (after a gap): a menu with the ways
+    /// to add one, each confirmed with the fingerprint or password first.
+    fn add_device_row(&self) -> gtk::ListBox {
+        let menu = gtk::gio::Menu::new();
+        menu.append(Some("_Show a Code"), Some("add.show"));
+        menu.append(Some("_Enter the New Device’s Code"), Some("add.enter"));
+        let button = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .tooltip_text("Ways to Add a Device")
+            .build();
+        let row = adw::ActionRow::builder()
+            .title("Add a Device")
+            .subtitle("Show a code for the new device, or type the code it shows")
+            .activatable_widget(&button)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+        row.add_suffix(&button);
+        let actions = gtk::gio::SimpleActionGroup::new();
+        for (name, show) in [("show", true), ("enter", false)] {
+            let action = gtk::gio::SimpleAction::new(name, None);
+            let (weak, anchor) = (self.weak(), row.clone());
+            action.connect_activate(move |_, _| {
+                let weak = weak.clone();
+                crate::dialogs::confirm_identity(&anchor, "Add a Device", move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.start_adding(show);
+                    }
+                });
+            });
+            actions.add_action(&action);
+        }
+        row.insert_action_group("add", Some(&actions));
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .margin_top(18)
+            .build();
+        list.append(&row);
+        list
+    }
+
+    /// Shows a code for the new device (`show`) or asks for the code it shows.
+    fn start_adding(&self, show: bool) {
+        if show {
+            self.push_pairing_page("Add a Device", "Waiting for the new device…");
+            self.with_sync(|s| s.pair_offer());
+        } else {
+            self.push_code_entry(true);
+        }
+    }
+
+    /// For the tours: the confirmation the add-device menu asks for.
+    #[doc(hidden)]
+    pub fn test_confirm_identity(&self) {
+        crate::dialogs::confirm_identity(&self.dialog, "Add a Device", || {});
+    }
+
+    /// For the tours (no fingerprint or password there): shows a code to add a device.
+    #[doc(hidden)]
+    pub fn test_add_device(&self) {
+        self.start_adding(true);
+    }
+
     /// The security rows depend on whether this is the admin device.
     fn update_admin_rows(&self) {
         let Some(group) = &self.admin_group else {
@@ -525,10 +565,13 @@ impl SyncDialog {
                 "security-high-symbolic",
             );
             let weak = self.weak();
-            row.connect_activated(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.push_passphrase_entry(true);
-                }
+            row.connect_activated(move |row| {
+                let weak = weak.clone();
+                crate::dialogs::confirm_identity(row, "Become the Admin Device", move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.push_passphrase_entry(true);
+                    }
+                });
             });
             row
         };
@@ -547,11 +590,19 @@ impl SyncDialog {
         confirm.add_responses(&[("cancel", "_Cancel"), ("regenerate", "_Regenerate")]);
         confirm.set_response_appearance("regenerate", adw::ResponseAppearance::Destructive);
         let weak = self.weak();
+        let anchor2 = anchor.upcast_ref::<gtk::Widget>().clone();
         confirm.connect_response(Some("regenerate"), move |_, _| {
-            if let Some(this) = weak.upgrade() {
-                this.set_busy(true);
-                this.with_sync(|s| s.regenerate());
-            }
+            let weak = weak.clone();
+            crate::dialogs::confirm_identity(
+                &anchor2,
+                "Regenerate Passphrase and Key",
+                move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.set_busy(true);
+                        this.with_sync(|s| s.regenerate());
+                    }
+                },
+            );
         });
         confirm.present(Some(anchor));
     }
@@ -1042,12 +1093,15 @@ impl SyncDialog {
                         Some("Only the admin device can remove devices and regenerate the passphrase. This device can take the role back with the passphrase."),
                     );
                     confirm.add_responses(&[("cancel", "_Cancel"), ("admin", "_Make Admin")]);
-                    let (id, weak) = (id.clone(), Rc::downgrade(&this));
+                    let (id, weak, anchor) = (id.clone(), Rc::downgrade(&this), more.clone());
                     confirm.connect_response(Some("admin"), move |_, _| {
-                        if let Some(this) = weak.upgrade() {
-                            this.set_busy(true);
-                            this.with_sync(|s| s.set_admin(&id));
-                        }
+                        let (id, weak) = (id.clone(), weak.clone());
+                        crate::dialogs::confirm_identity(&anchor, "Hand Over the Admin Role", move || {
+                            if let Some(this) = weak.upgrade() {
+                                this.set_busy(true);
+                                this.with_sync(|s| s.set_admin(&id));
+                            }
+                        });
                     });
                     confirm.present(Some(&more));
                 }
@@ -1071,18 +1125,28 @@ impl SyncDialog {
                     ]);
                     confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
                     confirm.set_response_appearance("both", adw::ResponseAppearance::Destructive);
-                    let (id, weak) = (id.clone(), Rc::downgrade(&this));
+                    let (id, weak, anchor) = (id.clone(), Rc::downgrade(&this), more.clone());
+                    let name = name.clone();
                     confirm.connect_response(None, move |_, response| {
-                        let Some(this) = weak.upgrade() else { return };
                         if response == "cancel" {
                             return;
                         }
-                        this.set_busy(true);
-                        this.with_sync(|s| {
-                            s.remove_device(&id);
-                            if response == "both" {
-                                s.regenerate();
-                            }
+                        let both = response == "both";
+                        let title = if both {
+                            "Remove and Regenerate".to_owned()
+                        } else {
+                            format!("Remove “{name}”")
+                        };
+                        let (id, weak) = (id.clone(), weak.clone());
+                        crate::dialogs::confirm_identity(&anchor, &title, move || {
+                            let Some(this) = weak.upgrade() else { return };
+                            this.set_busy(true);
+                            this.with_sync(|s| {
+                                s.remove_device(&id);
+                                if both {
+                                    s.regenerate();
+                                }
+                            });
                         });
                     });
                     confirm.present(Some(&more));

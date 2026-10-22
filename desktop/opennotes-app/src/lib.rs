@@ -19,6 +19,8 @@ pub use opennotes_core;
 pub use opennotes_store;
 pub use opennotes_sync_client;
 
+#[cfg(target_os = "linux")]
+pub mod auth;
 pub mod sync;
 
 /// Value of the `app` field in exported backups.

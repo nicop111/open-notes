@@ -179,11 +179,16 @@ fn main() -> glib::ExitCode {
             ),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),
             (
+                "s09b-confirm-identity",
+                Box::new(|w| w.test_sync_dialog().unwrap().test_confirm_identity()),
+            ),
+            (
                 "s10-add-device-code",
                 Box::new(|w| {
-                    w.test_sync_dialog()
-                        .unwrap()
-                        .test_activate(None, "Show a Code");
+                    w.test_sync_dialog().unwrap().test_add_device();
+                    if let Some(confirm) = w.window.visible_dialog() {
+                        confirm.close();
+                    }
                 }),
             ),
             (
