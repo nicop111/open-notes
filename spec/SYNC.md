@@ -32,6 +32,10 @@
 
 ## Accounts and keys
 
+> **Proposed replacement:** [decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md)
+> (generated recovery passphrase, QR pairing, device key boxes, regenerating passphrase and account
+> key together, an admin device). Not built yet; this section describes v1.
+
 - An account has a random 256 bit **account key**, created by the device that registers the
   account. It encrypts everything the server stores for the account.
 - Every installation **keeps its own data key** for local storage. The account key is stored on
@@ -446,7 +450,8 @@ blocks (typically 50–500 bytes).
 
 ## Open questions
 
-1. Key rotation of the account key (e.g. after removing a stolen device).
+1. Key rotation of the account key (e.g. after removing a stolen device) – proposed in
+   [decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md).
 2. Argon2id parameters (64 MiB / 3 passes chosen) – lower for old phones, or higher?
 3. When to introduce deltas, compression and a CRDT for text blocks.
 4. How much metadata the server may see (record types? sizes? write timing?) – padding and
