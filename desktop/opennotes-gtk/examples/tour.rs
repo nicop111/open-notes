@@ -81,6 +81,8 @@ fn main() -> glib::ExitCode {
                 "04-new-note",
                 Box::new(|w| {
                     w.test_select_sidebar("All Notes");
+                    // Checking "buy milk" in 04b then moves it below "call Ada".
+                    w.test_action("sort-checked");
                     w.test_new_note();
                     let e = w.editor();
                     e.type_text("Desktop test");
@@ -252,9 +254,18 @@ fn main() -> glib::ExitCode {
                 Box::new(|w| w.test_action("toggle-expand")),
             ),
             ("05-search", Box::new(|w| w.test_search("milk"))),
+            ("05b-settings", Box::new(|w| w.test_action("settings"))),
+            (
+                "05c-settings-light",
+                Box::new(|w| w.test_action_with("theme", "light")),
+            ),
             (
                 "06-medium-width",
                 Box::new(|w| {
+                    w.test_action_with("theme", "system");
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.dialog.close();
+                    }
                     w.test_search("");
                     w.window.set_default_size(820, 760);
                 }),

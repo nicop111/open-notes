@@ -59,6 +59,11 @@ or delete them together (right click or the Delete key). Find in note with Ctrl+
 button in the bottom bar. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
+**Settings** (main menu → Settings, Ctrl+comma) are laid out like on Android: style (system,
+light, dark), text size, the synced note preferences (new notes start with a title, sort checked
+items to the bottom, notes of subfolders), the clipboard lifetime, sync, backup export and
+import, and what is encrypted where.
+
 **Sync** (main menu → Sync…): create an account on an Open Notes server
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
 once – or add this computer to an account: type the code a synced device shows, show a code

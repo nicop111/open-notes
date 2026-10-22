@@ -120,6 +120,8 @@ pub struct Editor {
     rise_tags: RefCell<HashMap<i32, gtk::TextTag>>,
     /// Text size factor (1.0, 1.25, 1.5); indents and list markers scale with it.
     zoom: Cell<f64>,
+    /// Checking an item moves it to the end of its checklist (synced setting).
+    sort_checked: Cell<bool>,
     /// Find in note: the hits as character offsets and the current one.
     find: RefCell<(Vec<(i32, i32)>, usize)>,
     host: Rc<dyn EditorHost>,
@@ -249,6 +251,7 @@ impl Editor {
             rise_tags: RefCell::new(HashMap::new()),
             images: RefCell::new(Vec::new()),
             zoom: Cell::new(1.0),
+            sort_checked: Cell::new(false),
             find: RefCell::new((Vec::new(), 0)),
             host,
         });
@@ -583,6 +586,10 @@ impl Editor {
         }
     }
 
+    pub fn set_sort_checked_items(&self, sort: bool) {
+        self.sort_checked.set(sort);
+    }
+
     pub fn zoom(&self) -> f64 {
         self.zoom.get()
     }
@@ -840,9 +847,12 @@ impl Editor {
     }
 
     fn insert_rich_text(self: &Rc<Self>, rich: &RichText) {
-        let line_start = self.buffer.end_iter().offset();
+        self.insert_rich_text_at(self.buffer.end_iter().offset(), rich);
+    }
+
+    fn insert_rich_text_at(self: &Rc<Self>, line_start: i32, rich: &RichText) {
         let text = &rich.text;
-        let mut iter = self.buffer.end_iter();
+        let mut iter = self.buffer.iter_at_offset(line_start);
         self.buffer.insert(&mut iter, text);
         // Spans: UTF-16 offsets → char offsets.
         let mut utf16_to_char = Vec::with_capacity(text.len() + 1);
@@ -1492,6 +1502,91 @@ impl Editor {
             let meta = this.line_meta(line);
             this.set_line_meta(line, LineMeta { checked, ..meta });
         });
+        if self.sort_checked.get() {
+            self.sort_checklist(line);
+        }
+    }
+
+    /// Moves the checked items of the checklist around `line` to its end (like Android). The
+    /// move is irreversible: GTK's undo would bring the lines back without their block ids and
+    /// styles, so the history is cleared instead.
+    fn sort_checklist(self: &Rc<Self>, line: i32) {
+        let is_item = |l: i32| {
+            l >= 0
+                && l < self.buffer.line_count()
+                && self.block_anchor_on_line(l).is_none()
+                && self.line_meta(l).style == BlockStyle::Checklist
+        };
+        if !is_item(line) {
+            return;
+        }
+        let (mut first, mut last) = (line, line);
+        while is_item(first - 1) {
+            first -= 1;
+        }
+        while is_item(last + 1) {
+            last += 1;
+        }
+        let Some(items) = (first..=last)
+            .map(|l| Some((self.line_id(l)?, self.line_meta(l), self.line_rich_text(l))))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let (mut sorted, checked): (Vec<_>, Vec<_>) = items
+            .iter()
+            .cloned()
+            .partition(|(_, meta, _)| !meta.checked);
+        sorted.extend(checked);
+        if sorted.iter().map(|i| &i.0).eq(items.iter().map(|i| &i.0)) {
+            return;
+        }
+        // The cursor stays in its block.
+        let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        let cursor_at = (first..=last).contains(&cursor.line()).then(|| {
+            let start = self.buffer.iter_at_line(cursor.line()).unwrap();
+            (
+                self.line_id(cursor.line()),
+                cursor.offset() - start.offset(),
+            )
+        });
+
+        self.busy.set(true);
+        self.buffer.begin_irreversible_action();
+        for (id, _, _) in &items {
+            if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
+                self.buffer.delete_mark(&mark);
+            }
+        }
+        let (mut start, _) = self.line_bounds(first).unwrap();
+        let (_, mut end) = self.line_bounds(last).unwrap();
+        self.buffer.delete(&mut start, &mut end);
+        for (i, (id, _, rich)) in sorted.iter().enumerate() {
+            let line = first + i as i32;
+            if i > 0 {
+                let (_, mut end) = self.line_bounds(line - 1).unwrap();
+                self.buffer.insert(&mut end, "\n");
+            }
+            let start = self.buffer.iter_at_line(line).unwrap();
+            self.buffer
+                .create_mark(Some(&format!("blk:{id}")), &start, true);
+            self.insert_rich_text_at(start.offset(), rich);
+        }
+        self.normalize();
+        if let Some((Some(id), column)) = cursor_at
+            && let Some(mark) = self.buffer.mark(&format!("blk:{id}"))
+        {
+            let mut iter = self.buffer.iter_at_mark(&mark);
+            let mut line_end = iter;
+            if !line_end.ends_line() {
+                line_end.forward_to_line_end();
+            }
+            iter.set_offset((iter.offset() + column).min(line_end.offset()));
+            self.buffer.place_cursor(&iter);
+        }
+        self.buffer.end_irreversible_action();
+        self.busy.set(false);
+        self.notify();
     }
 
     // endregion
@@ -2443,7 +2538,9 @@ impl Editor {
                 if let Some(AnchorKind::Marker(_, w)) = kind
                     && let Some(check) = w.downcast_ref::<gtk::CheckButton>()
                 {
+                    // Only the first: with sorting on, the item moves to a later line.
                     check.set_active(!check.is_active());
+                    return;
                 }
             }
         }

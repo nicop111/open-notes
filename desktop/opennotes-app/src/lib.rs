@@ -159,6 +159,13 @@ pub struct DesktopSettings {
     /// Text size of notes: 1.0 (small), 1.25 (normal), 1.5 or 1.75.
     #[serde(default = "default_zoom")]
     pub zoom: f64,
+    /// Color scheme: "system", "light" or "dark" (unknown values follow the system).
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "system".into()
 }
 
 fn default_zoom() -> f64 {
@@ -169,6 +176,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         DesktopSettings {
             zoom: default_zoom(),
+            theme: default_theme(),
         }
     }
 }
@@ -348,7 +356,10 @@ mod tests {
             )
             .unwrap();
         session
-            .save_settings(&DesktopSettings { zoom: 1.5 })
+            .save_settings(&DesktopSettings {
+                zoom: 1.5,
+                ..DesktopSettings::default()
+            })
             .unwrap();
         // An encrypted backup opens with its own password.
         let backup = paths.cache_dir.join("b.onbackup");

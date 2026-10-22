@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use opennotes_app::opennotes_core::records::{ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
-    AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, derived,
+    AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
 use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
@@ -61,6 +61,10 @@ pub struct Window {
     group_action: gio::SimpleAction,
     subfolder_notes_action: gio::SimpleAction,
     clip_lifetime_action: gio::SimpleAction,
+    start_with_title_action: gio::SimpleAction,
+    sort_checked_action: gio::SimpleAction,
+    /// Color scheme of this installation ("system", "light", "dark").
+    theme_action: gio::SimpleAction,
     /// Note lists | clipboard, right of the folders column.
     content_stack: gtk::Stack,
     clipboard: Rc<ClipboardPage>,
@@ -101,6 +105,7 @@ pub struct Window {
     /// Sync state next to undo/redo (like the Android app); hover explains it.
     sync_icon: gtk::Image,
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
+    settings_dialog: RefCell<Option<Rc<crate::settings::SettingsDialog>>>,
     find: FindBar,
     zoom_action: gio::SimpleAction,
     /// Notes a context menu acts on (the selected ones when right-clicking a selected row).
@@ -312,6 +317,9 @@ impl Window {
         this.install_list_actions();
         let zoom = this.prefs.borrow().zoom;
         this.apply_zoom(zoom);
+        apply_theme(&this.prefs.borrow().theme);
+        this.editor
+            .set_sort_checked_items(this.settings.borrow().sort_checked_items());
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
         this.start_clip_timer();
@@ -321,6 +329,7 @@ impl Window {
 
     fn build(window: adw::ApplicationWindow, session: Session, editor: Rc<Editor>) -> Window {
         let prefs = session.settings();
+        let theme = prefs.theme.clone();
         let settings = session
             .store
             .settings()
@@ -335,20 +344,15 @@ impl Window {
         let new_folder = icon_button("folder-new-symbolic", "New Folder");
         new_folder.set_action_name(Some("win.new-folder"));
         sidebar_header.pack_start(&new_folder);
+        // Everything else (backups, notes, clipboard, appearance) lives in Settings, as on Android.
         let primary_menu = gio::Menu::new();
-        let backup_section = gio::Menu::new();
-        backup_section.append(Some("_Import Backup…"), Some("win.import-backup"));
-        backup_section.append(Some("_Export Backup…"), Some("win.export-backup"));
-        backup_section.append(Some("Import _Shared Note…"), Some("win.import-note"));
-        primary_menu.append_section(None, &backup_section);
         let settings_section = gio::Menu::new();
-        settings_section.append(
-            Some("Show Notes of _Subfolders"),
-            Some("win.subfolder-notes"),
-        );
+        settings_section.append(Some("_Settings"), Some("win.settings"));
         settings_section.append(Some("S_ync…"), Some("win.sync"));
-        settings_section.append(Some("_About Open Notes"), Some("app.about"));
         primary_menu.append_section(None, &settings_section);
+        let about_section = gio::Menu::new();
+        about_section.append(Some("_About Open Notes"), Some("app.about"));
+        primary_menu.append_section(None, &about_section);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&primary_menu)
@@ -640,6 +644,21 @@ impl Window {
                 Some(glib::VariantTy::STRING),
                 &settings.clip_lifetime_minutes().to_string().to_variant(),
             ),
+            start_with_title_action: gio::SimpleAction::new_stateful(
+                "start-with-title",
+                None,
+                &settings.start_with_title().to_variant(),
+            ),
+            sort_checked_action: gio::SimpleAction::new_stateful(
+                "sort-checked",
+                None,
+                &settings.sort_checked_items().to_variant(),
+            ),
+            theme_action: gio::SimpleAction::new_stateful(
+                "theme",
+                Some(glib::VariantTy::STRING),
+                &theme.to_variant(),
+            ),
             content_stack,
             clipboard,
             clipboard_shown: Cell::new(false),
@@ -674,6 +693,7 @@ impl Window {
             sync_status: RefCell::new(SyncStatus::Off),
             sync_icon,
             sync_dialog: RefCell::new(None),
+            settings_dialog: RefCell::new(None),
             find,
             zoom_action,
             context_notes: RefCell::new(Vec::new()),
@@ -1411,6 +1431,11 @@ impl Window {
         add("import-backup", &[], Box::new(|w| w.import_backup()));
         add("export-backup", &[], Box::new(|w| w.export_backup_dialog()));
         add("sync", &[], Box::new(|w| w.show_sync_dialog()));
+        add(
+            "settings",
+            &["<Ctrl>comma"],
+            Box::new(|w| w.show_settings_dialog()),
+        );
         add(
             "bold",
             &["<Ctrl>b"],
@@ -2257,6 +2282,14 @@ impl Window {
         self.clip_lifetime_action
             .set_state(&lifetime.to_string().to_variant());
         self.clipboard.set_lifetime(lifetime);
+        self.start_with_title_action
+            .set_state(&settings.start_with_title().to_variant());
+        self.sort_checked_action
+            .set_state(&settings.sort_checked_items().to_variant());
+        self.editor
+            .set_sort_checked_items(settings.sort_checked_items());
+        drop(settings);
+        self.refresh_settings_dialog();
     }
 
     fn refresh_list(self: &Rc<Self>) {
@@ -2690,10 +2723,43 @@ impl Window {
                 };
                 this.update_settings(|s| s.clip_lifetime_minutes = Some(minutes));
             });
+        let this = Rc::downgrade(self);
+        self.start_with_title_action
+            .connect_change_state(move |_, value| {
+                let (Some(this), Some(on)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+                else {
+                    return;
+                };
+                this.update_settings(|s| s.start_with_title = Some(on));
+            });
+        let this = Rc::downgrade(self);
+        self.sort_checked_action
+            .connect_change_state(move |_, value| {
+                let (Some(this), Some(on)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+                else {
+                    return;
+                };
+                this.update_settings(|s| s.sort_checked_items = Some(on));
+            });
+        let this = Rc::downgrade(self);
+        self.theme_action
+            .connect_change_state(move |action, value| {
+                let (Some(this), Some(theme)) = (this.upgrade(), value.and_then(|v| v.str()))
+                else {
+                    return;
+                };
+                action.set_state(&theme.to_variant());
+                apply_theme(theme);
+                this.update_prefs(|p| p.theme = theme.to_owned());
+                this.refresh_settings_dialog();
+            });
         self.window.add_action(&self.sort_action);
         self.window.add_action(&self.group_action);
         self.window.add_action(&self.subfolder_notes_action);
         self.window.add_action(&self.clip_lifetime_action);
+        self.window.add_action(&self.start_with_title_action);
+        self.window.add_action(&self.sort_checked_action);
+        self.window.add_action(&self.theme_action);
         self.connect_clipboard();
     }
 
@@ -2848,6 +2914,7 @@ impl Window {
         self.editor.set_zoom(zoom);
         self.zoom_action
             .set_state(&((zoom * 100.0).round() as i32).to_string().to_variant());
+        self.refresh_settings_dialog();
     }
 
     // endregion
@@ -2945,11 +3012,19 @@ impl Window {
             self.list_title.set_title("All Notes");
         }
         self.search_bar.set_search_mode(false);
+        let new_document = if self.settings.borrow().start_with_title() {
+            NoteDocument::empty_note()
+        } else {
+            NoteDocument::new(vec![Block::Text(TextBlock::new(
+                BlockStyle::Body,
+                RichText::default(),
+            ))])
+        };
         let result = self
             .session
             .borrow_mut()
             .store
-            .create_note(folder.as_deref(), &NoteDocument::empty_note());
+            .create_note(folder.as_deref(), &new_document);
         match result {
             Ok(id) => {
                 *self.current.borrow_mut() = None;
@@ -3803,6 +3878,12 @@ impl Window {
         }
     }
 
+    /// The open settings dialog (for the tour).
+    #[doc(hidden)]
+    pub fn test_settings_dialog(&self) -> Option<Rc<crate::settings::SettingsDialog>> {
+        self.settings_dialog.borrow().clone()
+    }
+
     /// The open sync dialog (for the tours).
     #[doc(hidden)]
     pub fn test_sync_dialog(&self) -> Option<Rc<crate::sync_dialog::SyncDialog>> {
@@ -3824,7 +3905,7 @@ impl Window {
         }
     }
 
-    fn show_sync_dialog(self: &Rc<Self>) {
+    pub fn show_sync_dialog(self: &Rc<Self>) {
         let dialog = crate::sync_dialog::SyncDialog::present(
             self,
             self.sync_account.borrow().as_ref(),
@@ -4007,6 +4088,41 @@ impl Window {
         } else {
             icon.remove_css_class("sync-turning");
         }
+        drop(status);
+        self.refresh_settings_dialog();
+    }
+
+    /// "user on server · status" for the Sync row in Settings, or `None` without an account.
+    pub fn sync_summary(&self) -> Option<String> {
+        let account = self.sync_account.borrow();
+        let account = account.as_ref()?;
+        Some(format!(
+            "{} on {} · {}",
+            account.username,
+            account
+                .server_url
+                .trim_start_matches("https://")
+                .trim_end_matches('/'),
+            crate::sync_dialog::status_text(&self.sync_status.borrow()),
+        ))
+    }
+
+    fn refresh_settings_dialog(&self) {
+        let dialog = self.settings_dialog.borrow().clone();
+        if let Some(dialog) = dialog {
+            dialog.refresh(self);
+        }
+    }
+
+    fn show_settings_dialog(self: &Rc<Self>) {
+        let dialog = crate::settings::SettingsDialog::present(self);
+        let this = Rc::downgrade(self);
+        dialog.dialog.connect_closed(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.settings_dialog.borrow_mut().take();
+            }
+        });
+        *self.settings_dialog.borrow_mut() = Some(dialog);
     }
 
     // endregion
@@ -4024,4 +4140,13 @@ impl Window {
             self.toast(&e.to_string());
         }
     }
+}
+
+/// Light, dark or the system's color scheme (`DesktopSettings::theme`).
+fn apply_theme(theme: &str) {
+    adw::StyleManager::default().set_color_scheme(match theme {
+        "light" => adw::ColorScheme::ForceLight,
+        "dark" => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::Default,
+    });
 }
