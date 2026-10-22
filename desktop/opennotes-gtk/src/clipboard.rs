@@ -51,6 +51,60 @@ pub fn lifetime_text(minutes: i32) -> String {
     format!("Snippets disappear after {label}")
 }
 
+/// Most lines a box shows before it ends with "…".
+const PREVIEW_LINES: i32 = 8;
+/// Widest a box's text gets, in characters.
+const PREVIEW_CHARS: i32 = 36;
+
+/// The start of `text` that fits in `lines` lines (split at line breaks) of at most `chars`
+/// characters each – a cheap first cut before the real layout, so huge clips stay fast.
+pub fn rough_preview(text: &str, lines: usize, chars: usize) -> &str {
+    let mut left = lines;
+    for (i, line) in text.split_inclusive('\n').scan(0, |at, l| {
+        let start = *at;
+        *at += l.len();
+        Some((start, l))
+    }) {
+        let wrapped = line.trim_end_matches('\n').chars().count().div_ceil(chars).max(1);
+        if wrapped >= left {
+            let end = line
+                .char_indices()
+                .nth(left * chars)
+                .map_or(line.len(), |(j, _)| j);
+            return text[..i + end].trim_end_matches('\n');
+        }
+        left -= wrapped;
+    }
+    text
+}
+
+/// `text` cut to [`PREVIEW_LINES`] lines as `label` lays it out at its widest, ending with "…"
+/// when something was cut. (A label's own `lines` limit counts per paragraph, so text with
+/// many line breaks would still grow without end.)
+fn preview(label: &gtk::Label, text: &str) -> String {
+    let text = text.trim_end();
+    let rough = rough_preview(text, PREVIEW_LINES as usize, PREVIEW_CHARS as usize);
+    let layout = label.create_pango_layout(Some(rough));
+    let metrics = label.pango_context().metrics(None, None);
+    let char_width = metrics
+        .approximate_char_width()
+        .max(metrics.approximate_digit_width());
+    layout.set_width(char_width * PREVIEW_CHARS);
+    layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    let cut = if layout.line_count() > PREVIEW_LINES {
+        layout
+            .line_readonly(PREVIEW_LINES - 1)
+            .map(|line| (line.start_index() + line.length()) as usize)
+    } else {
+        None
+    };
+    match cut {
+        Some(end) => format!("{}…", rough[..end.min(rough.len())].trim_end()),
+        None if rough.len() < text.len() => format!("{}…", rough.trim_end()),
+        None => rough.to_string(),
+    }
+}
+
 /// Called with a clip's text (copy) or id (push, delete).
 type ClipCallback = Option<Box<dyn Fn(&str)>>;
 
@@ -283,17 +337,17 @@ impl ClipboardPage {
         let mut shown = Vec::with_capacity(clips.len());
         for clip in clips {
             let text = gtk::Label::builder()
-                .label(clip.text.trim_end())
                 .xalign(0.0)
                 .yalign(0.0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .lines(8)
+                .lines(PREVIEW_LINES)
                 .width_chars(24)
-                .max_width_chars(36)
+                .max_width_chars(PREVIEW_CHARS)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .vexpand(true)
                 .build();
+            text.set_label(&preview(&text, &clip.text));
             let time = gtk::Label::builder()
                 .label(countdown(clip.expires_at - now))
                 .css_classes(["caption", "dim-label", "numeric"])
@@ -396,5 +450,17 @@ mod tests {
         assert_eq!(countdown(3_600_000 + 5 * 60_000), "1 h 5 min");
         assert_eq!(countdown(-5), "0 s");
         assert_eq!(lifetime_text(60), "Snippets disappear after 1 hour");
+    }
+
+    #[test]
+    fn rough_previews() {
+        assert_eq!(rough_preview("short", 8, 36), "short");
+        let many = (1..=20).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        assert_eq!(rough_preview(&many, 8, 36), "1\n2\n3\n4\n5\n6\n7\n8");
+        let long = "x".repeat(1000);
+        assert_eq!(rough_preview(&long, 8, 36).len(), 8 * 36);
+        let mixed = format!("a\n{}\nb", "y".repeat(100));
+        assert_eq!(rough_preview(&mixed, 3, 36), format!("a\n{}", "y".repeat(72)));
+        assert_eq!(rough_preview("ä\nö\n", 1, 36), "ä");
     }
 }

@@ -87,6 +87,8 @@ fn main() -> glib::ExitCode {
             ("12-clipboard", Box::new(|w| {
                 w.test_add_clip("https://example.org/a/very/long/link/that/goes/on/and/on?with=query&and=more");
                 w.test_add_clip("4711");
+                w.test_add_clip(&(1..=14).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n"));
+                w.test_add_clip(&"A long paragraph without breaks that wraps again and again. ".repeat(12));
                 w.test_add_clip("Meeting room B, 3rd floor\nDoor code 2580");
                 w.test_select_sidebar("Clipboard");
             })),
