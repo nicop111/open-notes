@@ -557,7 +557,11 @@ blocks (typically 50–500 bytes).
   they send encoding `0`. Long notes shrink 3–10×; the initial sync of many notes profits most.
 - Readers accept any valid zstd frame and stop at **64 MiB** of output (an envelope that unpacks
   to more is invalid), so a hostile envelope can't exhaust memory.
-- Blobs (attachments) are not compressed: photos and PDFs are compressed already.
+- Blobs (attachments) are not compressed: photos and PDFs are compressed already, so zstd saves
+  almost nothing (0–3 %). See [Future: attachment compression](#future-attachment-compression).
+- Local storage is not compressed either: notes are small text inside the encrypted database
+  (thousands of notes take a few MB), the full-text index needs the plain text anyway, and every
+  open and save would pay for it.
 - The server never looks inside, so it needs no change. The size limits of envelopes and push
   requests apply to what is sent, i.e. after compression.
 - **Caveat**: compressing before encrypting lets ciphertext sizes reveal something about the
@@ -567,6 +571,51 @@ blocks (typically 50–500 bytes).
 - Pure Rust zstd in the core (`ruzstd`), so it builds for Android, desktop and Wasm alike.
   Fixtures: the compressed case in [test-vectors/sync/envelopes.json](test-vectors/sync/envelopes.json)
   (made with libzstd, so it also checks that the core reads other compressors).
+
+## Future: attachment compression
+
+Not built. Photos are the bulk of what is synced and stored: a camera photo is 3–8 MB, a scan
+(already JPEG, at most 2400 px) 0.3–1 MB, a drawing a small PNG. Two independent steps were
+considered (October 2026); both happen only in the sync engine on the devices – the server keeps
+storing ciphertext and needs no change beyond accepting the new encodings.
+
+### Lossless: smaller blobs, bit-identical files (planned first)
+
+- **JPEG** recompression with Lepton (Microsoft's pure-Rust port `lepton_jpeg`, used by
+  OneDrive): about **20–23 % smaller**, and decompression restores the **bit-identical** original
+  file. **PNG**: re-deflate with `preflate-rs` (same family) or plain zstd.
+- Only on the wire and on the server: the local file stays the plain JPEG/PNG, so opening an image
+  costs nothing extra. Roughly 0.1–0.3 s per typical photo on a phone for each upload and download,
+  in the background; modest memory (works in blocks).
+- **Format:** a blob gets an encoding byte in front of the content inside the encryption (like the
+  envelope payload): `0` = the file as is, `1` = Lepton JPEG, `2` = preflate/zstd PNG. Writers
+  choose `1`/`2` only when the result is smaller and verify that decoding reproduces the input;
+  readers check the attachment record's `sha256` after decoding (as today), so a faulty codec can
+  never corrupt an image silently. Old blobs (no encoding byte) stay readable by key version.
+- **Open before building:** that `lepton_jpeg` builds for all Android ABIs (arm64-v8a,
+  armeabi-v7a, x86_64) and Wasm; vectors with a real JPEG and PNG.
+- No decision needed about originals: every device and the server keep full quality.
+
+### Lossy: much smaller, a user decision (open)
+
+Scaling photos to about 2500 px at JPEG quality ~85 shrinks them **5–8×** (5 MB → 0.5–1 MB) with
+no visible difference on phone and laptop screens, but loses detail for zooming far in or
+printing. Cost: decoding at a reduced size (Android `inSampleSize`) needs ~12–25 MB of RAM
+briefly and ~0.2–0.5 s on a mid-range phone, once when the photo is added or synced; afterwards
+images load **faster** (less to decrypt and decode, which also helps the list thumbnails). Three
+variants were discussed; the owner hasn't chosen:
+
+1. **Original stays on the phone that took it, sync carries a compressed copy.** Least traffic
+   and server space. The attachment record needs a second checksum and size for the synced copy
+   (devices verify downloads against it). Risk: the original exists only on that phone (and in its
+   backups); lose the phone and only the compressed copy remains.
+2. **Compressed copy synced, the original uploaded too and downloaded on request** ("Download
+   original"). Nothing is lost; other devices stay small; the server stores ~15 % more than today.
+   Needs a second blob per attachment (original and copy) in the format and the protocol.
+3. **Compressed everywhere, with a per-device setting "Keep original photos"** (off by default):
+   simplest; with the setting on, nothing changes from today.
+
+Lossless and lossy combine: a scaled-down JPEG can still be Lepton-compressed for sync.
 
 ## Future: shared notes and live collaboration
 
@@ -589,3 +638,6 @@ blocks (typically 50–500 bytes).
 5. An official hosted instance (and who runs/pays for it); admin web UI.
 6. Default quotas (storage, attachment size) and whether self-hosters can change them per user.
 7. Tombstone garbage collection (after all devices have seen them).
+8. Attachment compression: lossless recompression of JPEG/PNG blobs is planned; whether photos
+   should also be scaled down, and which variant – see
+   [Future: attachment compression](#future-attachment-compression).

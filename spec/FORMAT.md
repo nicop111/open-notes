@@ -165,7 +165,10 @@ edit (new `updatedAt`, `revision` + 1). The default **"Notes"** folder is implic
 ```
 
 The bytes are stored separately (one immutable blob per attachment id). `sha256` allows
-integrity checks after decryption/download.
+integrity checks after decryption/download. Images are stored as they were added (camera photos
+in full resolution; scans as JPEG of at most 2400 px). Smaller synced copies of photos are
+considered in [SYNC.md](SYNC.md#future-attachment-compression); one of the variants would add a
+second checksum and size for the synced copy here.
 
 ### Smart folder
 
