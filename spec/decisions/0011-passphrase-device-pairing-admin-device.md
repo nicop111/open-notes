@@ -1,6 +1,7 @@
 # 0011 – Recovery passphrase, device pairing and an admin device
 
-- Status: proposed (idea by the owner, worked out by Claude; nothing built yet)
+- Status: decided (idea by the owner, worked out by Claude, approved by the owner incl. the answers
+  below; not built yet)
 - Date: 2026-10-22
 
 ## Context
@@ -57,24 +58,35 @@ one admin device that can't be removed. The details were agreed in conversation:
 
 ### 3. Adding a device
 
-**a) Scan a QR code (the normal way)**
+**a) One-time code, as QR code and as text (the normal way)**
 
 1. Either device opens "Add device" and creates a **pairing**:
    - A signed-in device uses `POST /v1/pairings`.
-   - A new device uses an unauthenticated, rate-limited endpoint with the username.
-   - The server returns `{pairingId, expiresAt}` and the pairing lives **2 minutes**.
-2. That device shows a QR code
-   `opennotes-pair:1?server=<url>&id=<pairingId>&secret=<32 random bytes, base64url>`.
-   - The secret never goes to the server.
-   - A phone usually shows the code and the new device scans it. A PC without a camera works the
-     other way round: it shows the code and the phone scans it.
-3. The new device sends its public key and device name with
-   `HMAC-SHA256(secret, publicKey ‖ deviceName)`.
-4. The signed-in device:
-   - checks the HMAC, so the server can't slip in its own key;
-   - asks "Add *Pixel 8*?";
-   - on yes, seals the account key to the new public key.
-5. The server creates the device and its token and hands both to the new device.
+   - A new device uses an unauthenticated, rate-limited endpoint with the server and username.
+   - An account has at most one open pairing; a new one replaces it.
+   - The pairing lives **5 minutes**.
+2. That device shows the **one-time code** in two forms:
+   - **As text**, always, for devices without a camera: 8 characters of Crockford Base32 (40
+     bits; no I, L, O or U, read case-insensitively), shown as `K7QM-4XPA`.
+   - **As a QR code**, encoding `opennotes-pair:1?server=<url>&user=<username>&code=<code>`.
+   - Below both, a **countdown** of the time left ("4:12"). At zero the code is gone and a
+     "New code" button creates a fresh pairing.
+   - The code never goes to the server.
+3. The other device scans the QR code, or the user types server, username and code.
+4. **The two devices check each other with the code (a PAKE).** The code is short, so it is not
+   used as a key directly. The devices run SPAKE2 over the server with the code as password, which
+   gives both the same session key. Neither the server nor anyone else can learn the code or test
+   guesses offline. A wrong code ends the pairing (one guess per pairing).
+5. Through that session key:
+   - the new device sends its public key and device name;
+   - the signed-in device asks "Add *Pixel 8*?";
+   - on yes, it seals the account key to the new public key.
+6. The server creates the device and its token and hands both to the new device.
+
+Direction doesn't matter:
+- **A phone with a camera** usually scans the code shown on the new device.
+- **A PC without a camera** types the code shown on the phone.
+- **Two devices without a camera** type the code.
 
 **b) Type the passphrase.** This is for when no other device is at hand or all devices are lost.
 The new device enters the server, the username and the passphrase. It logs in with `authKey`,
@@ -124,7 +136,7 @@ same, plus removing that device.
   admin device hasn't been seen for a long time.
 - This is protection against someone holding one of your devices. It is enforced by the server,
   so it does not protect against a malicious server. A malicious server still can't read
-  anything, and it can't plant its own device, thanks to the pairing HMAC and the key boxes.
+  anything, and it can't plant its own device, thanks to the PAKE pairing and the key boxes.
 - **Naming:** the existing `admin` flag of `/v1/account` (server operator, invites) is renamed
   `serverAdmin` so the two can't be confused.
 
@@ -182,32 +194,30 @@ Removing a device revokes its token and leaves it out of all future key boxes.
   - A leaked passphrase or a stolen device can be cut off completely (new key, re-encrypted data).
   - A stolen non-admin device can't lock the owner out.
 - **Usability:**
-  - Adding a device is one scan, with no password typed.
+  - Adding a device is one scan, or typing an 8-character code, with no password.
   - The passphrase is needed only when every device is gone.
   - Forgetting it is harmless while one device is signed in.
 - **Cost:**
-  - New crypto: X25519, key boxes, pairing, key versions on envelopes, an HKDF-only account
-    derivation.
+  - New crypto: X25519, key boxes, SPAKE2 pairing (RustCrypto `spake2`), key versions on
+    envelopes, an HKDF-only account derivation.
   - New server tables (device public keys, key boxes, pairings, admin device) and endpoints.
   - A resumable re-encryption job in the sync engine (shared Rust core).
   - Camera QR scanning on Android without Play services (CameraX + ZXing core).
-  - QR display on desktop.
-  - New test vectors: passphrase → keys, key boxes, pairing HMAC.
+  - QR display and a countdown on every client.
+  - New test vectors: passphrase → keys, key boxes, the pairing code format and the SPAKE2
+    transcript.
 - **Spec:** `SYNC.md` "Accounts and keys" and the account endpoints get rewritten, and `CRYPTO.md`
   gets "Recovery passphrase", "Device keys" and "Key boxes" sections. The local password
   wrap is removed from `CRYPTO.md`. Open question 1 ("key rotation") is answered.
 - **Server metadata:** the server learns device public keys, which device is the admin, and when
   pairings and regenerations happen. It still learns nothing about content.
 
-## Open questions for the owner
+## Answers of the owner
 
-1. **Username:** keep it, or derive an account lookup id from the passphrase so that "server +
-   passphrase" (or one QR code) is all a new device needs? Keeping it is simpler and lets the
-   server rate-limit per account. Proposal: keep it.
-2. **Approving pairings:** any signed-in device, or only the admin device? Proposal: any device;
-   the admin can remove unwanted ones.
-3. **Language of the word list:** English only, or the user's language? Proposal: English only, so
-   a passphrase works on every device.
-4. **Wipe on removal:** should a removed device also delete its local notes when it learns it was
-   removed, or only its sync data? Proposal: only the sync data, plus a hint that the notes are
-   still on it.
+1. **Username:** kept. The server finds the account by it and rate-limits per account.
+2. **Approving pairings:** any signed-in device; the admin device can remove unwanted ones.
+3. **Word list:** English only, so a passphrase works on every device.
+4. **Removed device:** when it learns it was removed, it deletes only its sync data (account key,
+   device key, sync state) and keeps the notes, with a hint that they are still on it.
+5. **Added by the owner:** the one-time code is always shown as text too (devices without a
+   camera), with a countdown of its time left.
