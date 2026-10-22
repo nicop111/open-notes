@@ -186,8 +186,11 @@ fn envelopes() {
         };
         let json = envelope::open_envelope(&keyring, &received).unwrap();
         let payload = hex(&case["payload"]);
-        assert_eq!(payload[0], envelope::ENCODING_JSON);
-        assert_eq!(json.as_bytes(), &payload[1..], "{name}: payload");
+        assert_eq!(
+            envelope::read_payload(&payload).unwrap(),
+            json,
+            "{name}: payload"
+        );
         assert_eq!(
             serde_json::from_str::<Value>(&json).unwrap(),
             case["record"]
@@ -205,7 +208,12 @@ fn envelopes() {
             ..received.clone()
         };
         assert!(envelope::open_envelope_with(&key, &wrong_key_version).is_err());
-        // Sealing with the same nonce reproduces the vector.
+        // Sealing with the same nonce reproduces the vector (compressors may differ, so only for
+        // plain JSON); our own payload uses the same encoding.
+        assert_eq!(envelope::payload(&json)[0], payload[0], "{name}: encoding");
+        if payload[0] != envelope::ENCODING_JSON {
+            continue;
+        }
         let sealed = envelope::seal_snapshot_with_nonce(
             &key,
             key_version,

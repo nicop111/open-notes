@@ -341,7 +341,10 @@ fn outgoing(
             continue;
         }
         let json = value.to_string();
-        if json.len() + 1 + 28 > MAX_ENVELOPE_BYTES {
+        // Large records are compressed before sealing, so measure what is actually sent.
+        if json.len() + 1 + 28 > MAX_ENVELOPE_BYTES
+            && envelope::payload(&json).len() + 28 > MAX_ENVELOPE_BYTES
+        {
             report.problems.push(format!(
                 "{} {} is too large to sync ({} MB, the limit is {} MB)",
                 dirty.record_type,

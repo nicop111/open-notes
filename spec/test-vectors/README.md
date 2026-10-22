@@ -74,8 +74,9 @@ in key files and backups.
     - code normalization, the pairing session key, the sealed request/response and the QR
       payload.
   - `envelopes.json`: each envelope opens to `payload` with the associated data from
-    type/id/kind/revision/keyVersion (and fails with another revision), sealing with the given
-    nonce reproduces `ciphertext`, and blobs carry their key version in front.
+    type/id/kind/revision/keyVersion (and fails with another revision); `payload` (encoding byte
+    0 = JSON, 1 = zstd frame made by libzstd) reads to `record`; for encoding 0 sealing with the
+    given nonce reproduces `ciphertext`; blobs carry their key version in front.
 - `merge.json`: `documents` (base may be `null`) and `records` cases; merge base, local and remote
   and compare with `expected` as JSON values (block order matters, conflict copy ids are
   deterministic). Expectations come from the reference implementation:

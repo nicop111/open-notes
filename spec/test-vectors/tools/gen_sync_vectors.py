@@ -7,6 +7,7 @@ independent implementation at hand); the pairing vectors start from its output. 
 in the same folder are maintained by hand and checked by the Rust core.
 """
 import base64, hashlib, json, pathlib
+from compression import zstd  # Python 3.14+, libzstd
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -131,13 +132,19 @@ def envelope_vectors():
          "indent": 0, "collapsed": False}]},
         "pinned": False, "createdAt": 1760000000000, "updatedAt": 1760000000000, "revision": 3}
     folder = {"id": "f-1", "name": "Work 🗂", "sortOrder": 1, "createdAt": 1, "updatedAt": 2, "revision": 1}
+    long_note = {"id": "9a0c3d52-7e14-4b8f-a1d2-3c4e5f607182", "folderId": None, "document": {"version": 1, "blocks": [
+        {"type": "text", "id": f"b{i}", "style": "body", "content": {"text": f"Line {i}: milk, eggs, bread and coffee", "spans": []},
+         "checked": False, "indent": 0, "collapsed": False} for i in range(60)]},
+        "pinned": False, "createdAt": 1760000000000, "updatedAt": 1760000000500, "revision": 9}
     cases = []
     for name, rtype, rid, kind, revision, key_version, record, nonce in [
         ("note snapshot", "note", note["id"], "snapshot", 1, 1, note, seq(0x90, 12)),
         ("folder snapshot, later revision and key", "folder", "f-1", "snapshot", 17, 3, folder, seq(0xA0, 12)),
+        ("long note, zstd-compressed payload", "note", long_note["id"], "snapshot", 4, 1, long_note, seq(0xC0, 12)),
     ]:
         aad = f"open-notes/envelope/v2\n{rtype}\n{rid}\n{kind}\n{revision}\n{key_version}".encode()
-        payload = b"\x00" + json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+        text = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+        payload = b"\x01" + zstd.compress(text, level=3) if len(text) > 1024 else b"\x00" + text
         cases.append({"name": name, "type": rtype, "id": rid, "kind": kind, "revision": revision,
                       "keyVersion": key_version,
                       "nonce": nonce.hex(), "associatedData": aad.hex(), "payload": payload.hex(),
@@ -147,7 +154,9 @@ def envelope_vectors():
     blob_aad = f"open-notes/blob/v2\n{blob_id}\n2".encode()
     return {
         "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\", protocol 2). payload = encoding "
-                       "byte 0 + UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, "
+                       "byte 0 + UTF-8 JSON of record, or for records over 1 KB byte 1 + zstd frame of that JSON (any compression level, "
+                       "here libzstd level 3; readers must accept any valid frame, so sealing reproduces ciphertext only "
+                       "for encoding 0); ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, "
                        "associatedData) || tag). A reader decrypts ciphertext with the associated data built from "
                        "type/id/kind/revision/keyVersion and must get payload; the wrong revision or key version must "
                        "fail. blob = keyVersion (4 bytes big-endian) || nonce || AES-256-GCM(accountKey, bytes, "

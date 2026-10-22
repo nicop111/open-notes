@@ -480,30 +480,45 @@ fn external_server() {
 
 #[test]
 fn large_uploads_are_split_and_oversized_notes_reported() {
+    // Text that hardly compresses (random letters), so sizes stay what they are.
+    fn noise(len: usize) -> String {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+        crypto::random_bytes(len)
+            .into_iter()
+            .map(|b| ALPHABET[(b % 64) as usize] as char)
+            .collect()
+    }
     let (server, _dir) = server();
     let (mut a, mut b) = joined_pair(&server);
     // 20 notes of ~1 MB: more than one 16 MB request.
-    let line = "y".repeat(1024 * 1024);
     let ids: Vec<String> = (0..20)
         .map(|i| {
             a.store
                 .create_note(
                     None,
-                    &NoteDocument::from_plain_text(&format!("Big {i}\n{line}")),
+                    &NoteDocument::from_plain_text(&format!("Big {i}\n{}", noise(1024 * 1024))),
                 )
                 .unwrap()
         })
         .collect();
-    // One note above the 8 MB envelope limit.
+    // One note above the 8 MB envelope limit even after compression …
     let huge = a
         .store
         .create_note(
             None,
-            &NoteDocument::from_plain_text(&format!("Huge\n{}", "z".repeat(9 * 1024 * 1024))),
+            &NoteDocument::from_plain_text(&format!("Huge\n{}", noise(12 * 1024 * 1024))),
+        )
+        .unwrap();
+    // … and one that is above it only before compression.
+    let repetitive = a
+        .store
+        .create_note(
+            None,
+            &NoteDocument::from_plain_text(&format!("Long\n{}", "z".repeat(9 * 1024 * 1024))),
         )
         .unwrap();
     let report = sync_once(&mut a.store).unwrap();
-    assert_eq!(report.pushed, 20, "{:?}", report.problems);
+    assert_eq!(report.pushed, 21, "{:?}", report.problems);
     assert!(
         report
             .problems
@@ -513,8 +528,9 @@ fn large_uploads_are_split_and_oversized_notes_reported() {
         report.problems
     );
     let report = sync_once(&mut b.store).unwrap();
-    assert_eq!(report.changed_notes().count(), 20);
+    assert_eq!(report.changed_notes().count(), 21);
     assert_eq!(texts(&b.store, &ids[19])[0], "Big 19");
+    assert_eq!(texts(&b.store, &repetitive)[1].len(), 9 * 1024 * 1024);
     assert!(b.store.note(&huge).is_err());
 }
 

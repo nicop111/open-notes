@@ -1,5 +1,5 @@
 {
-  "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\", protocol 2). payload = encoding byte 0 + UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, associatedData) || tag). A reader decrypts ciphertext with the associated data built from type/id/kind/revision/keyVersion and must get payload; the wrong revision or key version must fail. blob = keyVersion (4 bytes big-endian) || nonce || AES-256-GCM(accountKey, bytes, associatedData) || tag. The same accountKey is used for every keyVersion here. Other binary values hex.",
+  "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\", protocol 2). payload = encoding byte 0 + UTF-8 JSON of record, or for records over 1 KB byte 1 + zstd frame of that JSON (any compression level, here libzstd level 3; readers must accept any valid frame, so sealing reproduces ciphertext only for encoding 0); ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, associatedData) || tag). A reader decrypts ciphertext with the associated data built from type/id/kind/revision/keyVersion and must get payload; the wrong revision or key version must fail. blob = keyVersion (4 bytes big-endian) || nonce || AES-256-GCM(accountKey, bytes, associatedData) || tag. The same accountKey is used for every keyVersion here. Other binary values hex.",
   "accountKey": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
   "cases": [
     {
@@ -58,6 +58,751 @@
         "revision": 1
       },
       "ciphertext": "oKGio6SlpqeoqaqrAHRSWTiCqRIYQjeUqCPk58BPJIsN3+1fq4B2pJdU8/DsC0GYqurjtfuL9LSy8xs2gFkmN4XTvZHQbbzgbYC39cbaWWVVvi0kj2KMbE0bN8fLp9l/EoME3aSPrS20QsztA65DyFFvHQ=="
+    },
+    {
+      "name": "long note, zstd-compressed payload",
+      "type": "note",
+      "id": "9a0c3d52-7e14-4b8f-a1d2-3c4e5f607182",
+      "kind": "snapshot",
+      "revision": 4,
+      "keyVersion": 1,
+      "nonce": "c0c1c2c3c4c5c6c7c8c9cacb",
+      "associatedData": "6f70656e2d6e6f7465732f656e76656c6f70652f76320a6e6f74650a39613063336435322d376531342d346238662d613164322d3363346535663630373138320a736e617073686f740a340a31",
+      "payload": "0128b52ffd606924150e0056d6401f4069ec7106d4857c59b5247fb8b409eb0ca9ad1d819899394415d11c4531373a003e0033000bba2591a67cb03dce23a422657c7f80589025720ef152b200e799834ca2dc822a48c2f8f7e26399aa83292c7db4be72ac335e8832644ad6521187f5062bd182e0a9e69f61e032d8530653ef2c067a0a0ade4007d70e8c8418ff9a40a6f8e04a9409061797884fa244169431e163a6fc2611533190f23904ccccccccccccbbbbbbbbbbbbbbbbbbbbaaaaaaaaaaaaaaaaaa0643a1a02849e2decdbcab8a164fa39c43d86b89fe718a49c93e0b43ca07dbd310de71d620122189a2292300fba8de5989de6b8dbbbbbbbbbbbbbbbbbb7b77777777777777777737333333738085a831d4921415d4a82c6b508304694aae0112c03010840022f8844021f83727c2881f0010f420a7b048c990e411140978ebbc6b9c73dcadce38e54ae79d76c5758eb8da7d476ee2ccf1ee72e654571cefdc35ae71e4eaee1d728b738e73d759a75ce2ecaec49e44ba11a788c285d88208f7e1f450ba0e2b87ec365c35549761c510eec2b585825c85b50028c49b704bc836da6a50436d36a9654b1ae6ccf5fc2b015d6330e42be4df06ebbd445339fdac4cc49427efbb70115501",
+      "record": {
+        "id": "9a0c3d52-7e14-4b8f-a1d2-3c4e5f607182",
+        "folderId": null,
+        "document": {
+          "version": 1,
+          "blocks": [
+            {
+              "type": "text",
+              "id": "b0",
+              "style": "body",
+              "content": {
+                "text": "Line 0: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b1",
+              "style": "body",
+              "content": {
+                "text": "Line 1: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b2",
+              "style": "body",
+              "content": {
+                "text": "Line 2: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b3",
+              "style": "body",
+              "content": {
+                "text": "Line 3: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b4",
+              "style": "body",
+              "content": {
+                "text": "Line 4: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b5",
+              "style": "body",
+              "content": {
+                "text": "Line 5: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b6",
+              "style": "body",
+              "content": {
+                "text": "Line 6: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b7",
+              "style": "body",
+              "content": {
+                "text": "Line 7: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b8",
+              "style": "body",
+              "content": {
+                "text": "Line 8: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b9",
+              "style": "body",
+              "content": {
+                "text": "Line 9: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b10",
+              "style": "body",
+              "content": {
+                "text": "Line 10: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b11",
+              "style": "body",
+              "content": {
+                "text": "Line 11: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b12",
+              "style": "body",
+              "content": {
+                "text": "Line 12: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b13",
+              "style": "body",
+              "content": {
+                "text": "Line 13: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b14",
+              "style": "body",
+              "content": {
+                "text": "Line 14: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b15",
+              "style": "body",
+              "content": {
+                "text": "Line 15: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b16",
+              "style": "body",
+              "content": {
+                "text": "Line 16: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b17",
+              "style": "body",
+              "content": {
+                "text": "Line 17: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b18",
+              "style": "body",
+              "content": {
+                "text": "Line 18: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b19",
+              "style": "body",
+              "content": {
+                "text": "Line 19: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b20",
+              "style": "body",
+              "content": {
+                "text": "Line 20: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b21",
+              "style": "body",
+              "content": {
+                "text": "Line 21: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b22",
+              "style": "body",
+              "content": {
+                "text": "Line 22: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b23",
+              "style": "body",
+              "content": {
+                "text": "Line 23: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b24",
+              "style": "body",
+              "content": {
+                "text": "Line 24: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b25",
+              "style": "body",
+              "content": {
+                "text": "Line 25: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b26",
+              "style": "body",
+              "content": {
+                "text": "Line 26: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b27",
+              "style": "body",
+              "content": {
+                "text": "Line 27: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b28",
+              "style": "body",
+              "content": {
+                "text": "Line 28: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b29",
+              "style": "body",
+              "content": {
+                "text": "Line 29: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b30",
+              "style": "body",
+              "content": {
+                "text": "Line 30: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b31",
+              "style": "body",
+              "content": {
+                "text": "Line 31: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b32",
+              "style": "body",
+              "content": {
+                "text": "Line 32: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b33",
+              "style": "body",
+              "content": {
+                "text": "Line 33: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b34",
+              "style": "body",
+              "content": {
+                "text": "Line 34: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b35",
+              "style": "body",
+              "content": {
+                "text": "Line 35: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b36",
+              "style": "body",
+              "content": {
+                "text": "Line 36: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b37",
+              "style": "body",
+              "content": {
+                "text": "Line 37: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b38",
+              "style": "body",
+              "content": {
+                "text": "Line 38: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b39",
+              "style": "body",
+              "content": {
+                "text": "Line 39: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b40",
+              "style": "body",
+              "content": {
+                "text": "Line 40: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b41",
+              "style": "body",
+              "content": {
+                "text": "Line 41: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b42",
+              "style": "body",
+              "content": {
+                "text": "Line 42: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b43",
+              "style": "body",
+              "content": {
+                "text": "Line 43: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b44",
+              "style": "body",
+              "content": {
+                "text": "Line 44: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b45",
+              "style": "body",
+              "content": {
+                "text": "Line 45: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b46",
+              "style": "body",
+              "content": {
+                "text": "Line 46: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b47",
+              "style": "body",
+              "content": {
+                "text": "Line 47: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b48",
+              "style": "body",
+              "content": {
+                "text": "Line 48: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b49",
+              "style": "body",
+              "content": {
+                "text": "Line 49: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b50",
+              "style": "body",
+              "content": {
+                "text": "Line 50: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b51",
+              "style": "body",
+              "content": {
+                "text": "Line 51: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b52",
+              "style": "body",
+              "content": {
+                "text": "Line 52: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b53",
+              "style": "body",
+              "content": {
+                "text": "Line 53: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b54",
+              "style": "body",
+              "content": {
+                "text": "Line 54: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b55",
+              "style": "body",
+              "content": {
+                "text": "Line 55: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b56",
+              "style": "body",
+              "content": {
+                "text": "Line 56: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b57",
+              "style": "body",
+              "content": {
+                "text": "Line 57: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b58",
+              "style": "body",
+              "content": {
+                "text": "Line 58: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            },
+            {
+              "type": "text",
+              "id": "b59",
+              "style": "body",
+              "content": {
+                "text": "Line 59: milk, eggs, bread and coffee",
+                "spans": []
+              },
+              "checked": false,
+              "indent": 0,
+              "collapsed": false
+            }
+          ]
+        },
+        "pinned": false,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760000000500,
+        "revision": 9
+      },
+      "ciphertext": "wMHCw8TFxsfIycrLZRQ1rUHNiucXITcZlOEvcEAte0c2hY4MnMrTBZveho+nXd5kiKhUhcajozoRR5/CZ5fTTCCfB8BfbKmC/zOc2yuUNv7ZU/Zo2jijBHXekFtE0hUGOhN0fw/m2srZxPj1FmBE5q3T6HRu0fOURwl5FFbxD9NUhcIEdIUrHR4gBByeEiCWFcjIHeC3EcOu0TK55b5poGPGNf6j+jhgINJjPBcinhgRrZ1UewvpPsIuoCqbocWOJfQVYokp/NJDiEhOySu5mbvodw4Gy/vXw02lb7Y7UyJwNCmF40Afg89BfFM15pM2GayLciZsH7srvOqiAxQ4GAmVCEARNvlNAWDbR+bsf6Q2z1J2qKGk/I89uQ9SHXK5XM4d8aICmozbYuTlXdVuE+GdO6S+ki3wNU01BxVv3kziONOvNI4X0F+odwahi9e6Cghqu+ew8uWMP3WqemGhcs+YYdF1JUqwf/Y1n/JZpaCTrGPoQTq8SdnW1xs4+2cy51jkmdeLdK5iEyklwoizuZhg0wFcPXQQdffwaaU0MlM78CsgT4oNSN/NWnKtL1UO3/icuYIsjzGNR7G6mWT1IsEnnpE7GZSp2vaR/o9XsAUiSqaSUD1JYycqZXGN8s6ngzLAAnGU2XDl"
     }
   ],
   "blobs": [

@@ -98,10 +98,12 @@ Everything the server stores for a record is an envelope:
   between records, kinds, revisions or keys: the UTF-8 bytes of
   `"open-notes/envelope/v2\n" + type + "\n" + id + "\n" + kind + "\n" + revision + "\n" + keyVersion`
   with numbers in decimal (e.g. `open-notes/envelope/v2\nnote\n4f1…\nsnapshot\n5\n1`).
-- **Payload** = one encoding byte followed by the content: `0` = UTF-8 JSON of the record exactly
-  as in FORMAT.md (the record's own `revision` field is meaningless to other devices and ignored).
-  `1` is reserved for zstd-compressed JSON ([future](#future-compression)). Unknown encodings:
-  keep the envelope, don't apply it, ask the user to update.
+- **Payload** = one encoding byte followed by the content:
+  - `0` = UTF-8 JSON of the record exactly as in FORMAT.md (the record's own `revision` field is
+    meaningless to other devices and ignored);
+  - `1` = a zstd frame of that JSON ([Compression](#compression)).
+
+  Unknown encodings: keep the envelope, don't apply it, ask the user to update.
 - A client checks after decrypting that the record's `id` equals the envelope `id`.
 
 ### Blobs
@@ -548,16 +550,23 @@ blocks (typically 50–500 bytes).
   clients send deltas only to such servers. Older clients that receive a delta they cannot apply
   pull the snapshot instead (to be specified with the extension).
 
-## Future: compression
+## Compression
 
-- Payload encoding `1`: zstd-compressed JSON, only for payloads larger than about 1 KB and only if
-  the result is smaller. Mostly helps snapshots of long notes and the initial sync (JSON shrinks
-  3–5×). Blobs are sent as they are.
-- Pure Rust zstd in the core, so it also works in the Wasm build. Readers must support it before
-  any writer uses it (announce via `/v1/info`).
+- Writers compress the JSON with zstd (any level; the Rust core uses its fastest, about level 1)
+  when it is **larger than 1 KB** and the result is smaller, and use encoding `1`. Otherwise
+  they send encoding `0`. Long notes shrink 3–10×; the initial sync of many notes profits most.
+- Readers accept any valid zstd frame and stop at **64 MiB** of output (an envelope that unpacks
+  to more is invalid), so a hostile envelope can't exhaust memory.
+- Blobs (attachments) are not compressed: photos and PDFs are compressed already.
+- The server never looks inside, so it needs no change. The size limits of envelopes and push
+  requests apply to what is sent, i.e. after compression.
 - **Caveat**: compressing before encrypting lets ciphertext sizes reveal something about the
   content if an attacker can inject text and watch sizes (CRIME-style). Not a realistic threat
-  for one user's own notes; for shared notes disable it or pad sizes.
+  for one user's own notes; for shared notes, padding sizes or not compressing will be decided
+  with that feature.
+- Pure Rust zstd in the core (`ruzstd`), so it builds for Android, desktop and Wasm alike.
+  Fixtures: the compressed case in [test-vectors/sync/envelopes.json](test-vectors/sync/envelopes.json)
+  (made with libzstd, so it also checks that the core reads other compressors).
 
 ## Future: shared notes and live collaboration
 
@@ -573,7 +582,7 @@ blocks (typically 50–500 bytes).
 
 1. Rate limits for the unauthenticated pairing endpoints (someone who knows a username can keep
    replacing its open pairing).
-2. When to introduce deltas, compression and a CRDT for text blocks.
+2. When to introduce deltas and a CRDT for text blocks.
 3. How much metadata the server may see (record types? sizes? write timing?) – padding and
    batching vs. latency.
 4. Background sync on Android: periodic only, or UnifiedPush as an optional add-on?

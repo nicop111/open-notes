@@ -21,6 +21,7 @@ spake2 = "0.4"
 qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+ruzstd = "0.9"
 
 [dev-dependencies]
 hex = "0.4"

@@ -18,8 +18,12 @@ pub const KIND_DELTA: &str = "delta";
 
 /// Payload encoding: UTF-8 JSON.
 pub const ENCODING_JSON: u8 = 0;
-/// Payload encoding reserved for zstd-compressed JSON (not used by v1).
+/// Payload encoding: zstd-compressed UTF-8 JSON (spec/SYNC.md, "Compression").
 pub const ENCODING_ZSTD_JSON: u8 = 1;
+/// Payloads with more JSON bytes than this are compressed if that makes them smaller.
+pub const COMPRESS_ABOVE_BYTES: usize = 1024;
+/// The most a compressed payload may unpack to; readers stop there (no decompression bombs).
+pub const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn associated_data(
     record_type: &str,
@@ -55,11 +59,57 @@ pub struct SnapshotInput<'a> {
     pub record_json: &'a str,
 }
 
-fn payload(record_json: &str) -> Vec<u8> {
+/// The encoding byte and the content: zstd-compressed JSON when that is smaller, else the JSON.
+pub fn payload(record_json: &str) -> Vec<u8> {
+    if record_json.len() > COMPRESS_ABOVE_BYTES {
+        let compressed = ruzstd::encoding::compress_to_vec(
+            record_json.as_bytes(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        if compressed.len() < record_json.len() {
+            let mut payload = Vec::with_capacity(compressed.len() + 1);
+            payload.push(ENCODING_ZSTD_JSON);
+            payload.extend_from_slice(&compressed);
+            return payload;
+        }
+    }
     let mut payload = Vec::with_capacity(record_json.len() + 1);
     payload.push(ENCODING_JSON);
     payload.extend_from_slice(record_json.as_bytes());
     payload
+}
+
+fn decompress(data: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let bad = |e: &dyn std::fmt::Display| Error::InvalidData(format!("compressed payload: {e}"));
+    let decoder = ruzstd::decoding::StreamingDecoder::new(data).map_err(|e| bad(&e))?;
+    let mut out = Vec::new();
+    decoder
+        .take(MAX_DECOMPRESSED_BYTES as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| bad(&e))?;
+    if out.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(Error::InvalidData(
+            "compressed payload unpacks to more than 64 MiB".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// The record JSON of a decrypted payload.
+pub fn read_payload(payload: &[u8]) -> Result<String> {
+    let utf8 = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .map_err(|_| Error::InvalidData("envelope payload is not UTF-8".into()))
+    };
+    match payload.split_first() {
+        Some((&ENCODING_JSON, json)) => utf8(json.to_vec()),
+        Some((&ENCODING_ZSTD_JSON, data)) => utf8(decompress(data)?),
+        Some((encoding, _)) => Err(Error::Unsupported(format!(
+            "envelope payload encoding {encoding}"
+        ))),
+        None => Err(Error::InvalidData("empty envelope payload".into())),
+    }
 }
 
 /// Seals a snapshot for a push request (`revision = base_revision + 1`) with the current key.
@@ -137,14 +187,7 @@ pub fn open_envelope_with(account_key: &[u8], envelope: &Envelope) -> Result<Str
             envelope.kind
         )));
     }
-    match payload.split_first() {
-        Some((&ENCODING_JSON, json)) => String::from_utf8(json.to_vec())
-            .map_err(|_| Error::InvalidData("envelope payload is not UTF-8".into())),
-        Some((encoding, _)) => Err(Error::Unsupported(format!(
-            "envelope payload encoding {encoding}"
-        ))),
-        None => Err(Error::InvalidData("empty envelope payload".into())),
-    }
+    read_payload(&payload)
 }
 
 /// Encrypts attachment bytes for upload with the current key.
@@ -237,6 +280,42 @@ mod tests {
             open_envelope(&rotated, &sealed).unwrap(),
             r#"{"id":"f1","name":"Work"}"#
         );
+    }
+
+    #[test]
+    fn large_payloads_are_compressed() {
+        let key = Keyring::generate();
+        let small = r#"{"id":"n1","text":"short"}"#;
+        assert_eq!(payload(small)[0], ENCODING_JSON);
+        let long = format!(
+            r#"{{"id":"n1","text":"{}"}}"#,
+            "groceries and more ".repeat(400)
+        );
+        let packed = payload(&long);
+        assert_eq!(packed[0], ENCODING_ZSTD_JSON);
+        assert!(
+            packed.len() * 4 < long.len(),
+            "{} vs {}",
+            packed.len(),
+            long.len()
+        );
+        assert_eq!(read_payload(&packed).unwrap(), long);
+        let sealed = seal_snapshot(
+            &key,
+            &SnapshotInput {
+                record_type: "note",
+                id: "n1",
+                base_revision: 0,
+                deleted: false,
+                expires_at: None,
+                record_json: &long,
+            },
+        )
+        .unwrap();
+        assert!(sealed.ciphertext.len() < long.len() / 2);
+        assert_eq!(open_envelope(&key, &sealed).unwrap(), long);
+        // Garbage behind the compression byte is invalid, not a crash.
+        assert!(read_payload(&[ENCODING_ZSTD_JSON, 1, 2, 3]).is_err());
     }
 
     #[test]
