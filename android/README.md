@@ -46,8 +46,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **Sync** with an Open Notes server, end-to-end encrypted (Settings → Sync): create an account
   (you get a 12-word recovery passphrase, shown once) or add the phone to one by scanning or
   typing the one-time code another device shows; a phone can also show a code for a computer to
-  type. The admin device removes devices and regenerates the passphrase and key (after a
-  fingerprint or screen-lock check); any device becomes the admin device with the passphrase
+  type ("Add a device" at the end of the device list, after a fingerprint or screen-lock check).
+  The admin device removes devices and regenerates the passphrase and key (after the same check); any device becomes the admin device with the passphrase
 - **Clipboard**: text snippets for your other devices, with a share target, lifetimes and
   countdowns (can be turned off)
 - Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for

@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Computer
@@ -471,6 +472,43 @@ private fun NavRow(icon: ImageVector, title: String, subtitle: String, enabled: 
     )
 }
 
+private data class AddOption(val icon: ImageVector, val title: String, val subtitle: String, val onClick: () -> Unit)
+
+/** Last row of the devices list: opens a menu with the ways to add a device. */
+@Composable
+private fun AddDeviceRow(enabled: Boolean, options: List<AddOption>) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ListItem(
+            headlineContent = { Text("Add a device") },
+            leadingContent = { Icon(Icons.Outlined.Add, null, tint = MaterialTheme.colorScheme.primary) },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.clickable(enabled = enabled) { open = true },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(option.title)
+                            Text(
+                                option.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    leadingIcon = { Icon(option.icon, null) },
+                    onClick = {
+                        open = false
+                        option.onClick()
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ErrorText(error: String?) {
     error?.let {
@@ -705,13 +743,16 @@ private fun AccountSection(
                 DeviceRow(device, canManage = admin, onRemove = { removing = device }, onMakeAdmin = { promoting = device })
             }
         }
-    }
-
-    SectionHeader("Add a device")
-    GroupedCard {
-        NavRow(Icons.Outlined.QrCode2, "Show a code", "The new device scans the QR code or types the code", !busy, onShowCode)
-        NavRow(Icons.Outlined.QrCodeScanner, "Scan the new device's code", "If the new device shows a code (e.g. a computer)", !busy, onScan)
-        NavRow(Icons.Outlined.Keyboard, "Enter the new device's code", "Type the 8 characters it shows", !busy, onEnterCode)
+        Spacer(Modifier.height(12.dp))
+        AddDeviceRow(
+            enabled = !busy,
+            // Adding a device gives it all notes: confirm it's the owner first (like removing).
+            options = listOf(
+                AddOption(Icons.Outlined.QrCode2, "Show a code", "The new device scans the QR code or types the code", onShowCode),
+                AddOption(Icons.Outlined.QrCodeScanner, "Scan the new device's code", "If the new device shows a code (e.g. a computer)", onScan),
+                AddOption(Icons.Outlined.Keyboard, "Enter the new device's code", "Type the 8 characters it shows", onEnterCode),
+            ).map { it.copy(onClick = { confirmWithDeviceLock(context, "Add a device", it.onClick) }) },
+        )
     }
 
     SectionHeader("Security")
