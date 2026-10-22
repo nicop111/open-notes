@@ -3,6 +3,7 @@ package com.example.opennotes.ui.settings
 import android.widget.Toast
 import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
@@ -206,9 +207,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 )
             }
 
+            val syncAccount by app.container.sync.account.collectAsStateWithLifecycle()
             SectionHeader("Sync")
             GroupedCard {
-                val syncAccount by app.container.sync.account.collectAsStateWithLifecycle()
                 val syncStatus by app.container.sync.status.collectAsStateWithLifecycle()
                 ActionRow(
                     "Sync",
@@ -257,6 +258,23 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                         )
                     },
                     leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text("Sync is end-to-end encrypted") },
+                    supportingContent = {
+                        Text(
+                            (if (syncAccount != null) "" else "When you turn on sync: ") +
+                                "notes, folders, attachments, clipboard snippets and settings are encrypted on this phone (AES-256) " +
+                                "before they are sent, with an account key only your devices have. The server " +
+                                "stores ciphertext; it never sees note content, folder names, tags or file " +
+                                "names – only your username, device names, sizes and timing. New devices get the key through " +
+                                "a one-time pairing code or your recovery passphrase, which never leaves you. " +
+                                "Lose all devices and the passphrase, and nobody – not even the server's " +
+                                "operator – can read the notes.",
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
