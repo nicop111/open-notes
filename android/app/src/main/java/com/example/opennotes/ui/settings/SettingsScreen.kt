@@ -180,10 +180,19 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
 
             SectionHeader("Clipboard")
             GroupedCard {
-                ActionRow(
-                    "Keep snippets for",
-                    "${lifetimeLabel(synced.clipLifetimeMinutes)} – then they are deleted on all devices and the server",
-                ) { lifetimeDialog = true }
+                SwitchRow(
+                    "Clipboard",
+                    "Pin text snippets for your other devices; adds “Clipboard” to the share menu",
+                    settings.clipboardEnabled,
+                ) {
+                    scope.launch { repo.setClipboardEnabled(it) }
+                }
+                if (settings.clipboardEnabled) {
+                    ActionRow(
+                        "Keep snippets for",
+                        "${lifetimeLabel(synced.clipLifetimeMinutes)} – then they are deleted on all devices and the server",
+                    ) { lifetimeDialog = true }
+                }
             }
             if (lifetimeDialog) {
                 ClipLifetimeDialog(
@@ -210,18 +219,6 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
 
             SectionHeader("Encryption")
             GroupedCard {
-                ListItem(
-                    headlineContent = { Text("Your notes are encrypted") },
-                    supportingContent = {
-                        Text(
-                            "Notes, folders, the search index and all attachments are stored encrypted on this " +
-                                "device (AES-256). The key is protected by this phone's secure hardware, so the " +
-                                "app opens without a password.",
-                        )
-                    },
-                    leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
                 ActionRow(
                     if (hasPassword) "Change encryption password" else "Set encryption password",
                     "Needed to open encrypted backups and to get your notes back on another device or after a phone restore." +
@@ -250,8 +247,20 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 ListItem(
                     headlineContent = { Text("Open Notes") },
                     supportingContent = {
-                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION} · all data is stored encrypted on this device")
+                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION}")
                     },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text("Your notes are encrypted") },
+                    supportingContent = {
+                        Text(
+                            "Notes, folders, the search index and all attachments are stored encrypted on this " +
+                                "device (AES-256). The key is protected by this phone's secure hardware, so the " +
+                                "app opens without a password.",
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }

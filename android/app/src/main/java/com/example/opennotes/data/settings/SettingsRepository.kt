@@ -1,7 +1,10 @@
 package com.example.opennotes.data.settings
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.datastore.preferences.core.Preferences
+import com.example.opennotes.ClipShareActivity
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -28,6 +31,8 @@ data class Settings(
     val expandedFolderIds: Set<String> = emptySet(),
     /** Also save photos and scans taken in the app to the phone's gallery. */
     val saveCapturesToGallery: Boolean = false,
+    /** The clipboard pinboard: its row on the folders screen and the "Clipboard" share target. */
+    val clipboardEnabled: Boolean = true,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -39,6 +44,7 @@ class SettingsRepository(private val context: Context) {
         val layout = stringPreferencesKey("layout")
         val expandedFolders = stringSetPreferencesKey("expanded_folders")
         val saveCapturesToGallery = booleanPreferencesKey("save_captures_to_gallery")
+        val clipboardEnabled = booleanPreferencesKey("clipboard_enabled")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -51,6 +57,7 @@ class SettingsRepository(private val context: Context) {
             layout = enumOr(this[Keys.layout], defaults.layout),
             expandedFolderIds = this[Keys.expandedFolders] ?: defaults.expandedFolderIds,
             saveCapturesToGallery = this[Keys.saveCapturesToGallery] ?: defaults.saveCapturesToGallery,
+            clipboardEnabled = this[Keys.clipboardEnabled] ?: defaults.clipboardEnabled,
         )
     }
 
@@ -58,6 +65,17 @@ class SettingsRepository(private val context: Context) {
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
     suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }
+
+    /** Also hides the share target, so "Clipboard" leaves the share sheet while it is off. */
+    suspend fun setClipboardEnabled(value: Boolean) {
+        context.dataStore.edit { it[Keys.clipboardEnabled] = value }
+        context.packageManager.setComponentEnabledSetting(
+            ComponentName(context, ClipShareActivity::class.java),
+            if (value) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+
     suspend fun setFolderExpanded(folderId: String, expanded: Boolean) = context.dataStore.edit {
         val current = it[Keys.expandedFolders].orEmpty()
         it[Keys.expandedFolders] = if (expanded) current + folderId else current - folderId

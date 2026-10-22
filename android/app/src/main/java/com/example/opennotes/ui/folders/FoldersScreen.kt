@@ -197,10 +197,12 @@ fun FoldersScreen(
             item {
                 SearchPill(onSearch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
-            item { SectionHeader("Clipboard") }
-            item {
-                GroupedCard {
-                    FolderRow(Icons.Outlined.ContentPaste, "Clipboard", clipCount, onClick = onOpenClipboard)
+            if (settings.clipboardEnabled) {
+                item { SectionHeader("Clipboard") }
+                item {
+                    GroupedCard {
+                        FolderRow(Icons.Outlined.ContentPaste, "Clipboard", clipCount, onClick = onOpenClipboard)
+                    }
                 }
             }
             item { SectionHeader("Notes folders") }
