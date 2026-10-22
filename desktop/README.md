@@ -8,6 +8,21 @@ side by side, collapsing to one column on narrow windows.
 | `opennotes-app` | Toolkit independent layer: data key in the system keyring, data paths, sessions (start over when the key is lost), backups, the sync worker (incl. pairing) |
 | `opennotes-gtk` | The GTK 4 / libadwaita interface (binary `open-notes`) |
 
+```mermaid
+flowchart LR
+    ui["opennotes-gtk<br/>window, editor, dialogs"] --> app["opennotes-app<br/>session, backups"]
+    app --> store[("opennotes-store<br/>SQLCipher + encrypted files")]
+    app --> keyring["system keyring<br/>(data key)"]
+    app --> worker["sync worker thread<br/>+ WebSocket thread<br/>+ pairing thread"]
+    worker --> engine["opennotes-sync-client"]
+    engine --> store
+    engine <-->|"HTTPS"| server["sync server"]
+    worker -->|"SyncEvent via async-channel"| ui
+```
+
+Each worker thread opens its own store connection; the UI only receives events (status,
+changed records, pairing steps) and refreshes.
+
 ## Build and run
 
 ```bash

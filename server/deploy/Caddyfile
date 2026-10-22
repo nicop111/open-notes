@@ -1,0 +1,11 @@
+# HTTPS for the sync server. Only the API and the health check are public; /metrics stays
+# inside (reach it with: docker compose exec opennotes … or from the Docker network).
+{$OPENNOTES_DOMAIN} {
+	@api path /v1/* /healthz
+	handle @api {
+		reverse_proxy opennotes:8080
+	}
+	handle {
+		respond "Open Notes sync server" 200
+	}
+}

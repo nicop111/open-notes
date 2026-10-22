@@ -1,25 +1,69 @@
 # Open Notes
 
-An offline-first, always-encrypted note app modelled on Apple Notes. End-to-end encrypted sync
-and clients for every major platform are planned.
+An offline-first note app in the spirit of Apple Notes, where **everything is encrypted**: notes
+are encrypted on the device at all times, and the optional sync is end-to-end encrypted through
+a server you host yourself. Android and desktop (GNOME) apps exist today; iOS, macOS and the web
+are planned.
+
+- **Rich notes:** titles and headings, checklists, lists, tables, links between notes, inline
+  formulas (LaTeX), photos, drawings, scanned documents, tags and smart folders.
+- **Always encrypted:** the local database and attachments are encrypted with a key that never
+  leaves the device.
+- **End-to-end encrypted sync** with your own server: the server stores only ciphertext. New
+  devices join with a one-time code (QR code or 8 characters); a 12-word recovery passphrase
+  is shown once for emergencies.
+- **Clipboard:** text snippets that expire, synced between your devices.
+- **No Google Play services**, no tracking, documented open formats.
+
+## Repository
 
 | Folder | Component | Status |
 | --- | --- | --- |
-| [`spec/`](spec/) | Note format, encryption, sync draft, decision records, test vectors | active |
-| [`core/`](core/) | Rust core shared by all clients (bindings for Kotlin, Swift and the web) | active |
-| [`android/`](android/) | Android app (Kotlin, Jetpack Compose, Material You) | prototype v0.1 |
-| [`desktop/`](desktop/) | Desktop app for GNOME (GTK 4, libadwaita), Linux first | first version, syncs |
-| [`server/`](server/) | End-to-end encrypted sync server (Rust, Docker + Caddy on one VPS) | v1 |
-| `apple/` | iOS and macOS clients | planned |
-| `web/` | Web interface | planned |
+| [`spec/`](spec/) | Note format, encryption, sync protocol, decision records, test vectors – the source of truth | active |
+| [`core/`](core/) | Rust core shared by all apps and the server (bindings for Kotlin, Swift and the web) | active |
+| [`android/`](android/) | Android app (Kotlin, Jetpack Compose, Material You) | prototype, syncs |
+| [`desktop/`](desktop/) | Desktop app for GNOME (Rust, GTK 4, libadwaita), Linux first | first version, syncs |
+| [`server/`](server/) | End-to-end encrypted sync server (Rust, Docker + Caddy) | ready for one VPS |
+| [`design/`](design/) | The colour palette all apps generate their themes from | active |
+| [`docs/`](docs/) | [Architecture overview with diagrams](docs/ARCHITECTURE.md) | – |
+| `apple/`, `web/` | iOS/macOS and web clients | planned |
+
+```mermaid
+flowchart LR
+    A["Android app"] --> C["Rust core<br/>format · crypto · merge · sync engine"]
+    D["Desktop app"] --> C
+    W["Web app (planned)"] -.-> C
+    C <-->|"HTTPS + WebSocket<br/>ciphertext only"| S["Sync server<br/>(your VPS, Docker)"]
+    SPEC[["spec/ + test vectors"]] -.-> C
+    SPEC -.-> S
+```
+
+More diagrams – crates, keys, and how a sync pass, pairing and key rotation work – are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Getting started
+
+- **Use the apps:** build the Android app ([android/README.md](android/README.md)) or the
+  desktop app ([desktop/README.md](desktop/README.md)).
+- **Host your own sync server:** [server/README.md](server/README.md#self-hosting-with-docker)
+  – one Docker image plus Caddy for HTTPS; the image can be built on your computer and copied to
+  the VPS, so the VPS never compiles anything.
+- **Develop:** the Rust crates form one Cargo workspace at the root:
+
+  ```bash
+  cargo test                 # core, server, desktop and all shared test vectors
+  cargo clippy --all-targets && cargo fmt --all
+  ```
+
+  Each app builds with its own tooling inside its folder.
 
 ## Specifications
 
-- [spec/FORMAT.md](spec/FORMAT.md) – notes, folders, attachments, smart folders, backups, `.opennote`
+- [spec/FORMAT.md](spec/FORMAT.md) – notes, folders, attachments, smart folders, clips, settings, backups, `.opennote`
 - [spec/CRYPTO.md](spec/CRYPTO.md) – encryption at rest, encrypted backups, sync accounts (passphrase, keys, pairing)
-- [spec/SYNC.md](spec/SYNC.md) – end-to-end encrypted sync protocol (v1)
+- [spec/SYNC.md](spec/SYNC.md) – the end-to-end encrypted sync protocol (protocol 2)
 - [spec/decisions/](spec/decisions/) – decisions that affect several components
 - [spec/test-vectors/](spec/test-vectors/) – fixtures every component must pass
 
-Each client is built with its own native tooling inside its folder; the Rust crates form a Cargo
-workspace at the root (`cargo test`). See each folder's README.
+Contributors and AI assistants: start with [CLAUDE.md](CLAUDE.md) (shared rules) and the
+`CLAUDE.md` of the component you work on.

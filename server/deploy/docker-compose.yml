@@ -1,0 +1,31 @@
+# Open Notes sync server on one VPS, from a prebuilt image (server/package.sh) – the VPS
+# compiles nothing. Caddy in front gets a Let's Encrypt certificate and serves HTTPS.
+# Setup: INSTALL.md (in the package) or server/README.md.
+
+services:
+  opennotes:
+    image: open-notes-server:${OPENNOTES_VERSION:-latest}
+    environment:
+      OPENNOTES_PUBLIC_URL: https://${OPENNOTES_DOMAIN:?set OPENNOTES_DOMAIN in .env}
+      OPENNOTES_REGISTRATION: ${OPENNOTES_REGISTRATION:-invite}
+      OPENNOTES_MAX_BLOB_BYTES: ${OPENNOTES_MAX_BLOB_BYTES:-104857600}
+      OPENNOTES_LOG: ${OPENNOTES_LOG:-info}
+    volumes:
+      - ./data:/data            # SQLite database + encrypted blobs: back this up
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    environment:
+      OPENNOTES_DOMAIN: ${OPENNOTES_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/data:/data      # certificates
+      - ./caddy/config:/config
+    depends_on:
+      - opennotes
+    restart: unless-stopped

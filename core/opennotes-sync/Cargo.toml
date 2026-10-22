@@ -1,6 +1,6 @@
 [package]
 name = "opennotes-sync"
-description = "Sync protocol of Open Notes (spec/SYNC.md): API types, envelope encryption, account key derivation, merging. No I/O; used by the server and all clients"
+description = "Sync protocol of Open Notes (spec/SYNC.md): API types, passphrase and device keys, pairing, envelope encryption and compression, merging. No I/O; used by the server and all clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

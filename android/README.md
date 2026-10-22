@@ -1,4 +1,4 @@
-# Open Notes
+# Open Notes for Android
 
 An offline-first note taking app for Android, modelled on Apple Notes and built with
 Material You (Material 3, dynamic color) and Jetpack Compose.
@@ -54,6 +54,23 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   that export, or a plain `.zip` (documented formats)
 - Light/dark/system theme, dynamic color
 - Two-pane layout (list + note side by side) on tablets and unfolded foldables
+
+## How it is built
+
+```mermaid
+flowchart LR
+    ui["Jetpack Compose UI<br/>screens, block editor"] --> repo["repositories<br/>NotesRepository, SyncManager, …"]
+    repo --> room[("Room + SQLCipher<br/>encrypted attachments")]
+    repo --> ffi["opennotes-ffi (UniFFI, Kotlin)"]
+    ffi --> rust["Rust core: format, Markdown,<br/>crypto, backups, sync engine"]
+    rust -->|"SyncStore callbacks"| room
+    rust <-->|"HTTPS + WebSocket"| server["sync server"]
+    keystore["Android Keystore<br/>(wraps the data key)"] --> room
+```
+
+Kotlin keeps the UI, the editor's per-keystroke work and Android integration (Room, WorkManager,
+camera, sharing); everything that must match other platforms runs in the shared Rust core. Sync
+runs while the app is open (WebSocket) and every 15 minutes in the background (WorkManager).
 
 ## Not yet implemented
 

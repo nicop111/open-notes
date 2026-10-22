@@ -1,20 +1,22 @@
-# Open Notes sync server on one VPS: the server plus Caddy for HTTPS (spec/SYNC.md,
-# "Small setup: one VPS"). Setup: see server/README.md.
+# Open Notes sync server on one VPS, built from source on that machine: the server plus Caddy
+# for HTTPS (spec/SYNC.md, "Small setup: one VPS"). To build on your computer instead and copy a
+# ready image to the VPS, use server/package.sh and server/deploy/ (see server/README.md).
 #
 #   cp .env.example .env        # set OPENNOTES_DOMAIN
 #   mkdir -p data && sudo chown 10001:10001 data
-#   docker compose up -d
+#   docker compose up -d --build
 #   docker compose logs opennotes   # shows the invite code for the first account
 
 services:
   opennotes:
-    image: ghcr.io/nicop111/open-notes-server:1
+    image: open-notes-server:latest
     build:
       context: ..
       dockerfile: server/Dockerfile
     environment:
       OPENNOTES_PUBLIC_URL: https://${OPENNOTES_DOMAIN:?set OPENNOTES_DOMAIN in .env}
       OPENNOTES_REGISTRATION: ${OPENNOTES_REGISTRATION:-invite}
+      OPENNOTES_MAX_BLOB_BYTES: ${OPENNOTES_MAX_BLOB_BYTES:-104857600}
       OPENNOTES_LOG: ${OPENNOTES_LOG:-info}
     volumes:
       - ./data:/data            # SQLite database + encrypted blobs (back this up)
@@ -22,12 +24,14 @@ services:
 
   caddy:
     image: caddy:2
-    command: caddy reverse-proxy --from ${OPENNOTES_DOMAIN} --to opennotes:8080
+    environment:
+      OPENNOTES_DOMAIN: ${OPENNOTES_DOMAIN}
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy/data:/data      # certificates
       - ./caddy/config:/config
     depends_on:

@@ -5,6 +5,57 @@ The platform independent logic shared by every Open Notes client and the server
 [spec/FORMAT.md](../spec/FORMAT.md) and [spec/CRYPTO.md](../spec/CRYPTO.md) and is the reference
 implementation for [spec/test-vectors](../spec/test-vectors/).
 
+```mermaid
+flowchart TB
+    core["opennotes-core"]
+    math["opennotes-math"]
+    sync["opennotes-sync"]
+    client["opennotes-sync-client"]
+    store["opennotes-store"]
+    ffi["opennotes-ffi → Kotlin / Swift"]
+    wasm["opennotes-wasm → JavaScript"]
+    server["opennotes-server (server/)"]
+    desktop["opennotes-app (desktop/)"]
+    sync --> core
+    client --> sync
+    store --> sync
+    ffi --> client
+    ffi --> math
+    wasm --> core
+    desktop --> store
+    desktop --> client
+    server --> sync
+```
+
+## How the core and the server communicate
+
+The server links only `opennotes-sync`; clients run `opennotes-sync-client` on top of it. Both
+use the same request types and envelope format, so they can't drift apart. The engine encrypts
+before anything leaves the device:
+
+```mermaid
+sequenceDiagram
+    participant Store as App storage<br/>(opennotes-store / Room)
+    participant Eng as opennotes-sync-client
+    participant Proto as opennotes-sync
+    participant Srv as opennotes-server
+    Store->>Eng: dirty record (JSON)
+    Eng->>Proto: seal_snapshot(keyring, record)
+    Proto-->>Eng: envelope (compressed, AES-256-GCM)
+    Eng->>Srv: POST /v1/records [envelope, baseRevision]
+    Srv->>Proto: protocol types only – never a key
+    Srv-->>Eng: ok / conflict + current envelope
+    Eng->>Proto: open_envelope + merge on conflict
+    Eng->>Store: write merged record, mark synced
+```
+
+Pairing, account creation and key rotation are drawn in
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#how-a-client-talks-to-the-server).
+
+## Crates
+
+Each crate has its own README with its modules.
+
 | Crate | Purpose | Used by |
 | --- | --- | --- |
 | `opennotes-core` | Note model and JSON codec (forward compatible), derived values (title, preview, search text, tags, mentions, links, checklists), list numbering and collapsed sections, Markdown export, records, smart filters, folder trees, AES-256-GCM (one-shot and streaming), PBKDF2 and the password-wrapped key, backup archives and encrypted backups | everything below; the server directly |

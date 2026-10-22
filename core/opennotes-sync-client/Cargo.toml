@@ -1,6 +1,6 @@
 [package]
 name = "opennotes-sync-client"
-description = "Sync engine of Open Notes clients (spec/SYNC.md, \"Client sync engine\"): accounts, pull/merge/push on opennotes-store, blobs, WebSocket notifications"
+description = "Sync engine of Open Notes clients (spec/SYNC.md, \"Client sync engine\"): accounts, pairing, pull/merge/push over a storage trait, blobs, key rotation, WebSocket notifications"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
