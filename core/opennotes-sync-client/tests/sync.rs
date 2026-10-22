@@ -43,20 +43,18 @@ fn set_text(store: &mut Store, id: &str, index: usize, text: &str) {
     store.save_document(id, &doc).unwrap();
 }
 
+/// Registers "ann" with cheap Argon2id parameters and returns the passphrase.
+fn register(store: &mut Store, url: &str) -> String {
+    let (_, passphrase) =
+        account::register_with_params(store, url, "ann", None, "laptop", &FAST_KDF).unwrap();
+    passphrase.text().to_string()
+}
+
 fn joined_pair(server: &TestServer) -> (Device, Device) {
     let mut a = device();
-    account::register_with_params(
-        &mut a.store,
-        &server.url,
-        "ann",
-        "pw-1",
-        None,
-        "laptop",
-        &FAST_KDF,
-    )
-    .unwrap();
+    let passphrase = register(&mut a.store, &server.url);
     let mut b = device();
-    account::login(&mut b.store, &server.url, "Ann", "pw-1", "phone").unwrap();
+    account::login(&mut b.store, &server.url, "Ann", &passphrase, "phone").unwrap();
     (a, b)
 }
 
@@ -86,16 +84,7 @@ fn records_and_attachments_reach_the_other_device() {
     a.store
         .save_smart_folder(None, "Weekend", &Default::default())
         .unwrap();
-    account::register_with_params(
-        &mut a.store,
-        &server.url,
-        "ann",
-        "pw-1",
-        None,
-        "laptop",
-        &FAST_KDF,
-    )
-    .unwrap();
+    let passphrase = register(&mut a.store, &server.url);
     let report = sync_once(&mut a.store).unwrap();
     assert_eq!(report.pushed, 4, "{report:?}");
     assert_eq!(report.blobs_uploaded, 1);
@@ -106,10 +95,16 @@ fn records_and_attachments_reach_the_other_device() {
 
     let mut b = device();
     assert!(matches!(
-        account::login(&mut b.store, &server.url, "ann", "wrong", "phone"),
+        account::login(
+            &mut b.store,
+            &server.url,
+            "ann",
+            &opennotes_sync_client::opennotes_sync::keys::Passphrase::generate().text(),
+            "phone"
+        ),
         Err(SyncError::WrongCredentials)
     ));
-    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
     let report = sync_once(&mut b.store).unwrap();
     assert_eq!(report.blobs_downloaded, 1, "{report:?}");
     assert_eq!(texts(&b.store, &note), ["Groceries", "Milk", "Eggs"]);
@@ -263,16 +258,7 @@ fn a_joining_device_brings_its_own_notes() {
     a.store
         .create_note(None, &NoteDocument::from_plain_text("From laptop"))
         .unwrap();
-    account::register_with_params(
-        &mut a.store,
-        &server.url,
-        "ann",
-        "pw-1",
-        None,
-        "laptop",
-        &FAST_KDF,
-    )
-    .unwrap();
+    let passphrase = register(&mut a.store, &server.url);
     sync_once(&mut a.store).unwrap();
 
     let mut b = device();
@@ -280,7 +266,7 @@ fn a_joining_device_brings_its_own_notes() {
         .store
         .create_note(None, &NoteDocument::from_plain_text("From phone"))
         .unwrap();
-    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
     sync_once(&mut b.store).unwrap();
     sync_once(&mut a.store).unwrap();
     assert_eq!(a.store.notes(&NoteFilter::All).unwrap().len(), 2);
@@ -328,7 +314,7 @@ fn editor_saves_merge_with_changes_applied_meanwhile() {
 #[test]
 fn websocket_notifies_other_devices() {
     let (server, _dir) = server();
-    let (mut a, b) = joined_pair(&server);
+    let (mut a, mut b) = joined_pair(&server);
     let account = b.store.sync_account().unwrap().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -352,9 +338,10 @@ fn websocket_notifies_other_devices() {
     stop.store(true, Ordering::Relaxed);
     listener.join().unwrap();
 
-    // A revoked token ends the listener.
-    account::logout(&mut a.store).unwrap();
-    assert!(a.store.sync_account().unwrap().is_none());
+    // A revoked token ends the listener (the phone leaves; the admin device can't while others
+    // are there).
+    account::logout(&mut b.store).unwrap();
+    assert!(b.store.sync_account().unwrap().is_none());
     let (tx, rx) = mpsc::channel();
     let token = "not-a-token";
     events::listen(&server.url, token, &AtomicBool::new(false), |e| {
@@ -366,26 +353,38 @@ fn websocket_notifies_other_devices() {
 #[test]
 fn devices_can_be_listed_and_removed() {
     let (server, _dir) = server();
-    let (mut a, mut b) = joined_pair(&server);
+    let mut a = device();
+    let passphrase = register(&mut a.store, &server.url);
+    let mut b = device();
+    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
     let devices = account::devices(&a.store).unwrap();
     assert_eq!(devices.len(), 2);
     let me = devices.iter().find(|d| d.current).unwrap();
     assert_eq!(me.name, "laptop");
     let phone = devices.iter().find(|d| !d.current).unwrap();
     assert_eq!(phone.name, "phone");
+    assert!(me.admin && !phone.admin);
+    // Only the admin device removes devices; it can't leave while others are there.
+    assert!(matches!(
+        account::remove_device(&b.store, &me.id),
+        Err(SyncError::AdminDevice(_))
+    ));
+    assert!(matches!(
+        account::logout(&mut a.store),
+        Err(SyncError::AdminDevice(_))
+    ));
+    let note = b
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Still here"))
+        .unwrap();
     account::remove_device(&a.store, &phone.id).unwrap();
     assert_eq!(account::devices(&a.store).unwrap().len(), 1);
-    // The removed device is refused and has to log in again.
-    assert!(matches!(
-        sync_once(&mut b.store),
-        Err(SyncError::Unauthorized)
-    ));
-    assert!(matches!(
-        account::devices(&b.store),
-        Err(SyncError::Unauthorized)
-    ));
+    // The removed device learns it on its next pass and forgets its sync data, not its notes.
+    assert!(matches!(sync_once(&mut b.store), Err(SyncError::Removed)));
+    assert!(b.store.account().unwrap().is_none());
+    assert_eq!(texts(&b.store, &note), ["Still here"]);
     sync_once(&mut a.store).unwrap();
-    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
     sync_once(&mut b.store).unwrap();
     assert_eq!(account::devices(&a.store).unwrap().len(), 2);
 }
@@ -408,16 +407,7 @@ fn a_server_restored_from_a_backup_gets_everything_again() {
     let server = TestServer::start(testing::config(&data));
     let address = server.url.trim_start_matches("http://").to_owned();
     let mut a = device();
-    account::register_with_params(
-        &mut a.store,
-        &server.url,
-        "ann",
-        "pw-1",
-        None,
-        "laptop",
-        &FAST_KDF,
-    )
-    .unwrap();
+    let passphrase = register(&mut a.store, &server.url);
     let first = a
         .store
         .create_note(None, &NoteDocument::from_plain_text("First\noriginal"))
@@ -454,7 +444,7 @@ fn a_server_restored_from_a_backup_gets_everything_again() {
 
     // A new device gets everything from the restored server.
     let mut b = device();
-    account::login(&mut b.store, &server.url, "ann", "pw-1", "phone").unwrap();
+    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
     sync_once(&mut b.store).unwrap();
     assert_eq!(texts(&b.store, &first), texts(&a.store, &first));
     assert_eq!(texts(&b.store, &second), ["Second"]);
@@ -470,15 +460,8 @@ fn external_server() {
     let username = format!("test-{}", opennotes_core::new_id());
     let mut a = device();
     // Real parameters: the server enforces its minimum.
-    account::register(
-        &mut a.store,
-        &url,
-        &username,
-        "correct-horse-1",
-        invite.as_deref(),
-        "a",
-    )
-    .unwrap();
+    let (_, passphrase) =
+        account::register(&mut a.store, &url, &username, invite.as_deref(), "a").unwrap();
     let note = a
         .store
         .create_note(None, &NoteDocument::from_plain_text("Over Docker"))
@@ -489,7 +472,7 @@ fn external_server() {
     let report = sync_once(&mut a.store).unwrap();
     assert_eq!(report.blobs_uploaded, 1);
     let mut b = device();
-    account::login(&mut b.store, &url, &username, "correct-horse-1", "b").unwrap();
+    account::login(&mut b.store, &url, &username, &passphrase.text(), "b").unwrap();
     let report = sync_once(&mut b.store).unwrap();
     assert_eq!(report.blobs_downloaded, 1, "{report:?}");
     assert_eq!(texts(&b.store, &note), ["Over Docker"]);
@@ -575,4 +558,175 @@ fn clips_and_settings_sync_and_clips_expire() {
     let report = sync_once(&mut a.store).unwrap();
     assert_eq!(report.pushed, 0);
     assert_eq!(a.store.purge_expired_clips().unwrap(), 1);
+}
+
+#[test]
+fn pairing_adds_a_device_in_both_directions() {
+    use opennotes_sync_client::opennotes_sync::pairing::PairingInvite;
+    use opennotes_sync_client::pairing::{Cancel, Guest, Host};
+    let (server, _dir) = server();
+    let mut a = device();
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Paired"))
+        .unwrap();
+    register(&mut a.store, &server.url);
+    sync_once(&mut a.store).unwrap();
+
+    // The laptop shows a code (QR); the phone scans it.
+    let mut host = Host::offer(&a.store).unwrap();
+    let shown = host.shown().unwrap().clone();
+    assert_eq!(shown.code.len(), 9);
+    let invite = PairingInvite::parse(&shown.qr_payload).unwrap();
+    let url = server.url.clone();
+    let phone = std::thread::spawn(move || {
+        let mut b = device();
+        let guest = Guest::join(&invite.server_url, &invite.username, &invite.code).unwrap();
+        guest
+            .complete(&mut b.store, "Pixel 8", &Cancel::default())
+            .unwrap();
+        let _ = url;
+        b
+    });
+    let pending = host.wait_for_device(&Cancel::default()).unwrap();
+    assert_eq!(pending.name, "Pixel 8");
+    host.approve(&a.store).unwrap();
+    let mut b = phone.join().unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert_eq!(texts(&b.store, &note), ["Paired"]);
+    assert_eq!(account::devices(&a.store).unwrap().len(), 2);
+
+    // A PC without a camera shows its code; the phone types it.
+    let guest = Guest::offer(&server.url, "ann").unwrap();
+    let code = guest.shown().unwrap().code.clone();
+    let pc = std::thread::spawn(move || {
+        let mut c = device();
+        guest
+            .complete(&mut c.store, "Desktop", &Cancel::default())
+            .unwrap();
+        c
+    });
+    let mut host = Host::accept(&b.store, &code.to_lowercase()).unwrap();
+    assert_eq!(
+        host.wait_for_device(&Cancel::default()).unwrap().name,
+        "Desktop"
+    );
+    host.approve(&b.store).unwrap();
+    let mut c = pc.join().unwrap();
+    sync_once(&mut c.store).unwrap();
+    assert_eq!(texts(&c.store, &note), ["Paired"]);
+
+    // A wrong code ends the pairing on both sides.
+    let mut host = Host::offer(&a.store).unwrap();
+    let wrong = std::thread::spawn({
+        let url = server.url.clone();
+        move || {
+            let mut d = device();
+            Guest::join(&url, "ann", "0000-0000").unwrap().complete(
+                &mut d.store,
+                "Thief",
+                &Cancel::default(),
+            )
+        }
+    });
+    assert!(matches!(
+        host.wait_for_device(&Cancel::default()),
+        Err(SyncError::WrongCode)
+    ));
+    assert!(matches!(wrong.join().unwrap(), Err(SyncError::WrongCode)));
+    assert_eq!(account::devices(&a.store).unwrap().len(), 3);
+
+    // Cancelling stops a waiting device.
+    let host = Host::offer(&a.store).unwrap();
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let mut waiting = host;
+    assert!(matches!(
+        waiting.wait_for_device(&cancel),
+        Err(SyncError::Cancelled)
+    ));
+}
+
+#[test]
+fn regenerating_moves_everything_to_a_new_key() {
+    let (server, _dir) = server();
+    let mut a = device();
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Secret\nplan"))
+        .unwrap();
+    let attachment = a
+        .store
+        .add_attachment(&note, b"image bytes", "image/png", "p.png", None, None)
+        .unwrap();
+    let old_passphrase = register(&mut a.store, &server.url);
+    sync_once(&mut a.store).unwrap();
+    let mut b = device();
+    account::login(&mut b.store, &server.url, "ann", &old_passphrase, "phone").unwrap();
+    sync_once(&mut b.store).unwrap();
+    let mut c = device();
+    account::login(
+        &mut c.store,
+        &server.url,
+        "ann",
+        &old_passphrase,
+        "stolen tablet",
+    )
+    .unwrap();
+    sync_once(&mut c.store).unwrap();
+    let tablet = account::devices(&a.store)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "stolen tablet")
+        .unwrap();
+
+    // Only the admin device regenerates.
+    assert!(matches!(
+        account::regenerate_with_params(&mut b.store, &[], &FAST_KDF),
+        Err(SyncError::AdminDevice(_))
+    ));
+    let new_passphrase =
+        account::regenerate_with_params(&mut a.store, std::slice::from_ref(&tablet.id), &FAST_KDF).unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(
+        report.reencrypted, 3,
+        "note, attachment record and blob: {report:?}"
+    );
+    // Everything uses the new key, and old keys are dropped.
+    let a_keys = a.store.account().unwrap().unwrap().keyring().unwrap();
+    assert_eq!(a_keys.versions().collect::<Vec<_>>(), [2]);
+
+    // The phone picks up the new key; the tablet is out; the old passphrase no longer works.
+    set_text(&mut b.store, &note, 1, "plan B");
+    sync_once(&mut b.store).unwrap();
+    sync_once(&mut a.store).unwrap();
+    assert_eq!(texts(&a.store, &note), ["Secret", "plan B"]);
+    let b_keys = b.store.account().unwrap().unwrap().keyring().unwrap();
+    assert_eq!(b_keys.versions().collect::<Vec<_>>(), [2]);
+    assert!(matches!(sync_once(&mut c.store), Err(SyncError::Removed)));
+    let mut d = device();
+    assert!(matches!(
+        account::login(&mut d.store, &server.url, "ann", &old_passphrase, "new"),
+        Err(SyncError::WrongCredentials)
+    ));
+    account::login(
+        &mut d.store,
+        &server.url,
+        "ann",
+        &new_passphrase.text(),
+        "new",
+    )
+    .unwrap();
+    sync_once(&mut d.store).unwrap();
+    assert_eq!(texts(&d.store, &note), ["Secret", "plan B"]);
+    assert_eq!(
+        d.store.attachment_bytes(&attachment.id).unwrap().unwrap(),
+        b"image bytes"
+    );
+
+    // The phone takes the admin role over with the new passphrase.
+    assert!(account::take_over_admin(&b.store, &old_passphrase).is_err());
+    account::take_over_admin(&b.store, &new_passphrase.text()).unwrap();
+    let devices = account::devices(&b.store).unwrap();
+    assert!(devices.iter().find(|d| d.current).unwrap().admin);
 }

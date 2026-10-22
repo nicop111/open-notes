@@ -1,5 +1,5 @@
 {
-  "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\"). payload = encoding byte 0 + UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, associatedData) || tag). A reader decrypts ciphertext with the associated data built from type/id/kind/revision and must get payload; the wrong revision must fail. Other binary values hex.",
+  "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\", protocol 2). payload = encoding byte 0 + UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, associatedData) || tag). A reader decrypts ciphertext with the associated data built from type/id/kind/revision/keyVersion and must get payload; the wrong revision or key version must fail. blob = keyVersion (4 bytes big-endian) || nonce || AES-256-GCM(accountKey, bytes, associatedData) || tag. The same accountKey is used for every keyVersion here. Other binary values hex.",
   "accountKey": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
   "cases": [
     {
@@ -8,8 +8,9 @@
       "id": "5d1f8a8e-3c2b-4f7a-9e61-0b2d4c6e8f10",
       "kind": "snapshot",
       "revision": 1,
+      "keyVersion": 1,
       "nonce": "909192939495969798999a9b",
-      "associatedData": "6f70656e2d6e6f7465732f656e76656c6f70652f76310a6e6f74650a35643166386138652d336332622d346637612d396536312d3062326434633665386631300a736e617073686f740a31",
+      "associatedData": "6f70656e2d6e6f7465732f656e76656c6f70652f76320a6e6f74650a35643166386138652d336332622d346637612d396536312d3062326434633665386631300a736e617073686f740a310a31",
       "payload": "007b226964223a2235643166386138652d336332622d346637612d396536312d306232643463366538663130222c22666f6c6465724964223a6e756c6c2c22646f63756d656e74223a7b2276657273696f6e223a312c22626c6f636b73223a5b7b2274797065223a2274657874222c226964223a226231222c227374796c65223a227469746c65222c22636f6e74656e74223a7b2274657874223a2247726f636572696573222c227370616e73223a5b5d7d2c22636865636b6564223a66616c73652c22696e64656e74223a302c22636f6c6c6170736564223a66616c73657d5d7d2c2270696e6e6564223a66616c73652c22637265617465644174223a313736303030303030303030302c22757064617465644174223a313736303030303030303030302c227265766973696f6e223a337d",
       "record": {
         "id": "5d1f8a8e-3c2b-4f7a-9e61-0b2d4c6e8f10",
@@ -36,16 +37,17 @@
         "updatedAt": 1760000000000,
         "revision": 3
       },
-      "ciphertext": "kJGSk5SVlpeYmZqbtSR5tBKFrxBRlX+anxNsQq4sBeZ1pKxsXJ3yjKUDVcp7kXev1qOnYy+shq1MS2+1JvB/U+rN3B+y/e38YLiWbAQBPz+jaHgktqI89BXLHy0wems/pq8MM0kRZ8ApXVWfjgyVGQacdKixWuoRGSOkYz9AcW+EtuINoy0GVDsFTneuozyY3GEZRRFye47J/heueP3s2uLYHwMAQ53EhrdcC61UWkTRqMzDw+gGuXqnpXR6EuteH2K69Dx/GmrWRuwBuLrikfwHZMPCYpnO3YewNgahnxgJuZoYTLGGWfhxSm9lLuvjNvUAvGd5f4FBDIIMvhrEPsPLhKGwR8fegwpSpDqXjYt8TcQcXLtDT1cNCP9rzj2CAvQ7l+ReDoq5dg2MIcVETOcEOqoJXReTr/kiqpoZta4RB7UQ8vNiAztMAxW9tZo="
+      "ciphertext": "kJGSk5SVlpeYmZqbtSR5tBKFrxBRlX+anxNsQq4sBeZ1pKxsXJ3yjKUDVcp7kXev1qOnYy+shq1MS2+1JvB/U+rN3B+y/e38YLiWbAQBPz+jaHgktqI89BXLHy0wems/pq8MM0kRZ8ApXVWfjgyVGQacdKixWuoRGSOkYz9AcW+EtuINoy0GVDsFTneuozyY3GEZRRFye47J/heueP3s2uLYHwMAQ53EhrdcC61UWkTRqMzDw+gGuXqnpXR6EuteH2K69Dx/GmrWRuwBuLrikfwHZMPCYpnO3YewNgahnxgJuZoYTLGGWfhxSm9lLuvjNvUAvGd5f4FBDIIMvhrEPsPLhKGwR8fegwpSpDqXjYt8TcQcXLtDT1cNCP9rzj2CAvQ7l+ReDoq5dg2MIcVETOcEOqoJXReTr/kiqpoZtejKQRwpA+cZuWuL/msSDS8="
     },
     {
-      "name": "folder snapshot, later revision",
+      "name": "folder snapshot, later revision and key",
       "type": "folder",
       "id": "f-1",
       "kind": "snapshot",
       "revision": 17,
+      "keyVersion": 3,
       "nonce": "a0a1a2a3a4a5a6a7a8a9aaab",
-      "associatedData": "6f70656e2d6e6f7465732f656e76656c6f70652f76310a666f6c6465720a662d310a736e617073686f740a3137",
+      "associatedData": "6f70656e2d6e6f7465732f656e76656c6f70652f76320a666f6c6465720a662d310a736e617073686f740a31370a33",
       "payload": "007b226964223a22662d31222c226e616d65223a22576f726b20f09f9782222c22736f72744f72646572223a312c22637265617465644174223a312c22757064617465644174223a322c227265766973696f6e223a317d",
       "record": {
         "id": "f-1",
@@ -55,17 +57,18 @@
         "updatedAt": 2,
         "revision": 1
       },
-      "ciphertext": "oKGio6SlpqeoqaqrAHRSWTiCqRIYQjeUqCPk58BPJIsN3+1fq4B2pJdU8/DsC0GYqurjtfuL9LSy8xs2gFkmN4XTvZHQbbzgbYC39cbaWWVVvi0kj2KMbE0bN8fLp9l/EoMEObFzNmoerep8fwMFVJt0oA=="
+      "ciphertext": "oKGio6SlpqeoqaqrAHRSWTiCqRIYQjeUqCPk58BPJIsN3+1fq4B2pJdU8/DsC0GYqurjtfuL9LSy8xs2gFkmN4XTvZHQbbzgbYC39cbaWWVVvi0kj2KMbE0bN8fLp9l/EoME3aSPrS20QsztA65DyFFvHQ=="
     }
   ],
   "blobs": [
     {
       "name": "attachment blob",
       "id": "a-77",
+      "keyVersion": 2,
       "nonce": "b0b1b2b3b4b5b6b7b8b9babb",
-      "associatedData": "6f70656e2d6e6f7465732f626c6f622f76310a612d3737",
+      "associatedData": "6f70656e2d6e6f7465732f626c6f622f76320a612d37370a32",
       "bytes": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627",
-      "blob": "b0b1b2b3b4b5b6b7b8b9babb72205180e33536c07885b1f4abf5eda965224eec2e9b5c0d33a6ef82a80a01a5bbd469bd48b5add4c4bdb71fb0f3b249c3307693c22f9d9f"
+      "blob": "00000002b0b1b2b3b4b5b6b7b8b9babb72205180e33536c07885b1f4abf5eda965224eec2e9b5c0d33a6ef82a80a01a5bbd469bd48b5add4da48ec2f0392ae93cb97c82a943edd68"
     }
   ]
 }

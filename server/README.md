@@ -18,22 +18,27 @@ docker compose logs opennotes        # "Invite code for the first (admin) accoun
 ```
 
 Caddy gets a Let's Encrypt certificate automatically. In the Open Notes app, choose **Sync**,
-enter `https://notes.example.org`, a username, your encryption password and the invite code.
-The first account becomes the admin.
+enter `https://notes.example.org`, a username and the invite code, and choose “Create an Account”.
+The app shows a recovery passphrase of 12 words once – write it down. Other devices join with a
+one-time code from a device that already syncs. The first account becomes the server admin
+(may create invites).
 
 **More accounts:** `docker compose exec opennotes /opennotes-server invite` prints a new invite code
 (valid 7 days, `--days N` to change). Admins can also create invites from the app (API
 `POST /v1/invites`).
 
 **Updates:** `git pull && docker compose up -d --build`. Database migrations run on start.
+Protocol 2 (decision 0011) can't use protocol 1 accounts: a server upgraded from it starts empty
+(the log says so) and every device sets up sync again – their notes are all still local.
 
 **Backups:** `docker compose exec opennotes /opennotes-server backup /data/backup-$(date +%F)`
 writes a consistent copy of the database and the blobs into `data/backup-…`; copy that folder
-anywhere. Everything in it is already end-to-end encrypted – without the users' passwords nobody
-can read it. (Stopping the server and copying `data/` works too.)
+anywhere. Everything in it is already end-to-end encrypted – without the users' passphrases or
+devices nobody can read it. (Stopping the server and copying `data/` works too.)
 
-**Forgotten password:** the server cannot reset it – it never knew it. Any device that is still
-logged in keeps working and can set a new password.
+**Forgotten passphrase:** the server cannot reset it – it never knew it. The admin device can
+regenerate it (new passphrase and new key) as long as it is logged in; with all devices and the
+passphrase lost, the notes on the server can't be recovered.
 
 ## Configuration
 

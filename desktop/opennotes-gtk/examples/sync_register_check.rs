@@ -1,5 +1,7 @@
-//! Reproduces registering through the real sync dialog (fields typed, "Create Account" clicked)
-//! against an invite-mode server: `… -- target/debug/examples/sync_register_check <dir>`.
+//! Registers through the real sync dialog (server and username typed, "Create an Account",
+//! invite code, "Create Account") against an invite-mode server and shows the passphrase page:
+//! `… -- target/debug/examples/sync_register_check <dir>`. `STALE=1` starts with an account the
+//! server doesn't know (it must be dropped, not break the dialog).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -81,7 +83,7 @@ fn main() -> glib::ExitCode {
                     account_id: "old".into(),
                     device_id: "old".into(),
                     token: "stale-token".into(),
-                    account_key: Zeroizing::new(vec![7; 32]),
+                    secrets: Zeroizing::new(vec![7; 32]),
                     last_seq: 0,
                 })
                 .unwrap();
@@ -97,47 +99,35 @@ fn main() -> glib::ExitCode {
                     window.test_action("sync");
                 }
                 1 => {
+                    window
+                        .test_sync_dialog()
+                        .expect("dialog")
+                        .test_activate(Some((&url, "alice")), "Create an Account");
+                }
+                2 => {
                     let mut all = Vec::new();
                     descendants(window.window.upcast_ref(), &mut all);
                     for w in &all {
-                        if let Some(row) = w.downcast_ref::<adw::EntryRow>() {
-                            let value = match row.title().as_str() {
-                                "Server" => url.clone(),
-                                "Username" => "alice".into(),
-                                "Password" | "Repeat Password" => "test-password-1".into(),
-                                t if t.starts_with("Invite") => invite.clone(),
-                                _ => continue,
-                            };
-                            row.set_text(&value);
+                        if let Some(row) = w.downcast_ref::<adw::EntryRow>()
+                            && row.title().starts_with("Invite")
+                        {
+                            row.set_text(&invite);
                         }
                     }
-                    let login_only = std::env::var("LOGIN").is_ok();
-                    if !login_only {
-                        all.iter()
-                            .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
-                            .find(|b| b.label().as_deref() == Some("_New account"))
-                            .expect("mode switch")
-                            .set_active(true);
-                    }
-                    let wanted = if login_only {
-                        "Log In"
-                    } else {
-                        "Create Account"
-                    };
                     let button = all
                         .iter()
                         .filter_map(|w| w.downcast_ref::<gtk::Button>())
-                        .find(|b| b.label().as_deref() == Some(wanted) && b.is_mapped())
+                        .find(|b| b.label().as_deref() == Some("_Create Account") && b.is_mapped())
                         .unwrap_or_else(|| {
-                            println!("step 1: no {wanted} button");
+                            println!("step 2: no Create Account button");
                             std::process::exit(3)
                         })
                         .clone();
                     window.test_snapshot(&out.join("1-filled.png"));
-                    println!("step 1: clicking {wanted}");
+                    println!("step 2: clicking Create Account");
                     button.emit_clicked();
                 }
-                2..=6 => {}
+                3..=6 => {}
                 7 => {
                     println!(
                         "server responses: {}",

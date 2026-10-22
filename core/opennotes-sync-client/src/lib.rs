@@ -2,7 +2,9 @@
 //! `opennotes_sync::storage::SyncStorage` (decision 0009): `opennotes-store` on the desktop, Room
 //! on Android (through `opennotes-ffi`).
 //!
-//! - [`account`] – register, log in (join), log out.
+//! - [`account`] – register (with a new recovery passphrase), passphrase login, log out, devices,
+//!   the admin device, regenerating passphrase and key.
+//! - [`pairing`] – adding a device with a one-time code (spec/SYNC.md, "Pairing").
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
 //!   missing blobs.
 //! - [`http::HttpClient`] – the HTTPS API (ureq, rustls).
@@ -14,6 +16,7 @@ pub mod account;
 pub mod engine;
 pub mod events;
 pub mod http;
+pub mod pairing;
 
 pub use engine::{SyncReport, sync_once};
 pub use http::HttpClient;
@@ -25,8 +28,18 @@ pub enum SyncError {
     Network(String),
     /// The token is invalid or was revoked: log in again.
     Unauthorized,
-    /// Wrong username or password (login or registration).
+    /// Wrong username or passphrase (login, admin takeover).
     WrongCredentials,
+    /// Only the admin device may do this, or the admin device can't be removed or leave.
+    AdminDevice(String),
+    /// This device was removed from the account; its sync data was deleted, notes stay.
+    Removed,
+    /// Pairing: the code didn't match on both devices (the pairing has ended).
+    WrongCode,
+    /// Pairing: cancelled by the other device, expired, or no open pairing was found.
+    PairingGone,
+    /// Cancelled on this device.
+    Cancelled,
     /// Another error answered by the server (`code` from the error body).
     Server {
         status: u16,
@@ -44,7 +57,18 @@ impl std::fmt::Display for SyncError {
         match self {
             SyncError::Network(e) => write!(f, "cannot reach the server: {e}"),
             SyncError::Unauthorized => write!(f, "this device was logged out, please log in again"),
-            SyncError::WrongCredentials => write!(f, "wrong username or password"),
+            SyncError::WrongCredentials => write!(f, "wrong username or passphrase"),
+            SyncError::AdminDevice(message) if message.is_empty() => {
+                write!(f, "only the admin device can do this")
+            }
+            SyncError::AdminDevice(message) => write!(f, "{message}"),
+            SyncError::Removed => write!(
+                f,
+                "this device was removed from the sync account; your notes stay on it"
+            ),
+            SyncError::WrongCode => write!(f, "the code did not match, please start again"),
+            SyncError::PairingGone => write!(f, "the code was cancelled or has expired"),
+            SyncError::Cancelled => write!(f, "cancelled"),
             SyncError::Server { message, code, .. } if message.is_empty() => {
                 write!(f, "server error: {code}")
             }

@@ -1,0 +1,197 @@
+{
+  "description": "Accounts of protocol 2 (spec/CRYPTO.md, \"Accounts (protocol 2)\"). passphrases: entropy -> 12 BIP-39 words (spec/bip39-english.txt), typed -> the same entropy, masterKey = Argon2id(entropy, kdf.salt, kdf parameters), wrappingKey/authKey = HKDF-SHA256(masterKey, no salt, info). invalidPassphrases must be rejected. keyring: wrappedKeyring holds only the current key of keyring, wrapped with the wrapping key of entropy and its own salt/parameters (low to keep tests fast) and the given nonce. keyBox: the keyring sealed to devicePublicKey with the given ephemeral private key; a reader opens it with devicePrivateKey. pairing: codes normalize as listed (null = invalid); sessionKey = HKDF-SHA256(spakeKey, no salt, info \"open-notes/pairing/v2/\" + pairingId); request/response sealed with the given nonces. Binary values hex unless named Base64 by the spec.",
+  "passphrases": [
+    {
+      "name": "all zero",
+      "entropy": "00000000000000000000000000000000",
+      "words": [
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "abandon",
+        "about"
+      ],
+      "typed": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "kdf": {
+        "kdf": "argon2id",
+        "memoryKiB": 256,
+        "passes": 2,
+        "parallelism": 1,
+        "salt": "ICEiIyQlJicoKSorLC0uLw=="
+      },
+      "masterKey": "e1d35eb9a4e868f2079dab8acd044753f3da75cda192293f10729ff429e031b0",
+      "wrappingKey": "528c08e1add7e72ea20ea48d214acf52200dcaa58112fa0571e16666e61d0797",
+      "authKey": "12cc57f2588e7d6d7432483748564e639debc11ba18e7d03f2f9d77343cab965"
+    },
+    {
+      "name": "sequence, typed with 4-letter prefixes and odd spacing",
+      "entropy": "101112131415161718191a1b1c1d1e1f",
+      "words": [
+        "avoid",
+        "mass",
+        "luggage",
+        "choice",
+        "fabric",
+        "argue",
+        "gather",
+        "cash",
+        "brand",
+        "thought",
+        "elegant",
+        "divide"
+      ],
+      "typed": "  avoi,  mass,  lugg,  choi,  fabr,  argu,  gath,  cash,  bran,  thou,  eleg,  divi\n",
+      "kdf": {
+        "kdf": "argon2id",
+        "memoryKiB": 512,
+        "passes": 1,
+        "parallelism": 2,
+        "salt": "MDEyMzQ1Njc4OTo7PD0+Pw=="
+      },
+      "masterKey": "43c818f862ba5fd9074904b5e2d183edb6ac9b17cc5998c6ddd690e68e037afc",
+      "wrappingKey": "38da71b974b772c3179a620bcd061eb8e5d3cdd3b729029794c59b2d3282d7f8",
+      "authKey": "3fd698019308a511edf4f40149f084471082f4129fc2d0a53fb67d4c33979e04"
+    },
+    {
+      "name": "random-looking",
+      "entropy": "a6262d5fdae44671c61d9e45d823a76e",
+      "words": [
+        "plate",
+        "cousin",
+        "fitness",
+        "remind",
+        "dutch",
+        "decline",
+        "blur",
+        "record",
+        "easy",
+        "scissors",
+        "truth",
+        "tape"
+      ],
+      "typed": "PLATE-COUSIN-FITNESS-REMIND-DUTCH-DECLINE-BLUR-RECORD-EASY-SCISSORS-TRUTH-TAPE",
+      "kdf": {
+        "kdf": "argon2id",
+        "memoryKiB": 64,
+        "passes": 1,
+        "parallelism": 1,
+        "salt": "QEFCQ0RFRkdISUpLTE1OTw=="
+      },
+      "masterKey": "1d317a36eb2ece5fc1d961448f51154199d054593b685cd4f6862dd911379770",
+      "wrappingKey": "cf20239c17d71e0bd7af97bafdd7f304d9d41f4d484b107fcfe7912443ef049a",
+      "authKey": "3b4e38cf1aee1ec178e0458e21e2468b22c0105d95d6154bf44ac0c4aac29d8c"
+    }
+  ],
+  "invalidPassphrases": [
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword",
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon ab"
+  ],
+  "keyring": {
+    "keyring": {
+      "current": 2,
+      "keys": [
+        {
+          "version": 1,
+          "key": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8="
+        },
+        {
+          "version": 2,
+          "key": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8="
+        }
+      ]
+    },
+    "keyringJson": "{\"current\":2,\"keys\":[{\"version\":1,\"key\":\"YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8=\"},{\"version\":2,\"key\":\"gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=\"}]}",
+    "entropy": "101112131415161718191a1b1c1d1e1f",
+    "nonce": "404142434445464748494a4b",
+    "wrappedKeyring": {
+      "kdf": "argon2id",
+      "memoryKiB": 128,
+      "passes": 1,
+      "parallelism": 1,
+      "salt": "UFFSU1RVVldYWVpbXF1eXw==",
+      "keyring": "QEFCQ0RFRkdISUpLFE3KyE0y8C0Dmya0ekduVn1ls6pTPnnDguIEtpZHrFWB15jZz+6h4LLu8q8rppQsjdhDFBTs5kId/lwOwmE/gUu2dE4kI9X2eOBTVXuXbjiEknIYrsXWGdb/Kmd3hUhqnHwlre8d1fGy"
+    }
+  },
+  "keyBox": {
+    "devicePrivateKey": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "devicePublicKey": "3CzKMejkO72R3/fkdcyjNH60eBB9W9dlq6SuSjDDXUQ=",
+    "ephemeralPrivateKey": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "nonce": "505152535455565758595a5b",
+    "boxKey": "4b8819e59cbd892069728dc8aa22bf947e2833b3b87a6824df6873beb5624709",
+    "keyBox": {
+      "ephemeralKey": "c2hF1U6H3gnWuxFKpwQsUKSgFb2ZAdGgAm9ZVlM6FRk=",
+      "box": "UFFSU1RVVldYWVpbBVLsIUQTWoLDgz7Z1K+w+/0KPLSDCIaDTzZ1AZ4JyNcnKzJyICrI+tlXnab2fgOiG131DdVqPSW1+bP8xi3vu1KGArf1IF0gCK0ci0YoVkvrVxOOPxLZ44lMBEMHBcVZcgvn0vI0lCtr1SdHdc/eU/R/9BEd8cb0cdIfgQchRlLpnPg+FYfvzlKqVHkJeo0iJaWZxsfhrL/VyR0u2bp5baRGj+ggSRv4ntQpjQ=="
+    }
+  },
+  "pairing": {
+    "codes": [
+      [
+        "k7qm-4xpa",
+        "K7QM4XPA"
+      ],
+      [
+        "K7QM 4XPA",
+        "K7QM4XPA"
+      ],
+      [
+        "oil1-OIL1",
+        "01110111"
+      ],
+      [
+        "K7QM-4XP",
+        null
+      ],
+      [
+        "K7QM-4XPAA",
+        null
+      ],
+      [
+        "K7QM-4XPU",
+        null
+      ]
+    ],
+    "spakeKey": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "pairingId": "3f2a6c1e-8d4b-4c2a-9e1f-5b7d0a9c8e21",
+    "sessionKey": "3020a3ff852acff724a917d88bb03355dfccc5d4847c6834caa476119943f966",
+    "requestNonce": "0102030405060708090a0b0c",
+    "request": {
+      "publicKey": "3CzKMejkO72R3/fkdcyjNH60eBB9W9dlq6SuSjDDXUQ=",
+      "deviceName": "Pixel 8"
+    },
+    "sealedRequest": "AQIDBAUGBwgJCgsMkgP0j7kdTXz9lWkttJSqIJQpwVN5vXMvqKmmBTWoB5BdbRm6s6Zj+BKrZAgmnnxYx8LwmTBvd7N6l/nQPLqjWmQOfSK0oaqRoxMsr3nuKH4uphNG/gTVM63inzGHabphRNUG",
+    "responseNonce": "02030405060708090a0b0c0d",
+    "response": {
+      "accountId": "acc-1",
+      "username": "ann",
+      "keyring": {
+        "current": 2,
+        "keys": [
+          {
+            "version": 1,
+            "key": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8="
+          },
+          {
+            "version": 2,
+            "key": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8="
+          }
+        ]
+      }
+    },
+    "sealedResponse": "AgMEBQYHCAkKCwwNGFzoFbRG/ejJRYiUSPTLTPx2rz4gsFQQYnyqQF0OnOs7CX6nQAzkbKPi74rDByo3eP3FqBuosqdU2wFDelicFjyz7G/A4d/7e6+MFjmKkBEjQhoBUoLxqQSJeyGFnJ8YT5k+5mc2A2KbqxEgB9BiceU0AsOp18jpynaY4RWFKmiwrMCjxwsvaUsdlJETZO1VRGwPIOcyzNKnhNUJatKxM4dZxeCW8Slnh9mW81HDyWWsuijgVNi2uCBKAzGZq6kLi7L6cxguS+0/LzfuzYMsg/hpE1Nsq4QvbP/TuvM=",
+    "qr": {
+      "server": "https://notes.example.org",
+      "username": "ann b",
+      "code": "K7QM4XPA",
+      "payload": "opennotes-pair:2?server=https%3A%2F%2Fnotes.example.org&user=ann%20b&code=K7QM4XPA"
+    }
+  }
+}

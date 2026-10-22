@@ -1,5 +1,7 @@
 //! Sync through the real window, for visual checks: a local server runs in this process, a
-//! headless second device ("phone") writes notes, and the window logs in and shows them live.
+//! headless second device ("phone", the admin device) writes notes, the window joins by showing
+//! a pairing code the phone types, and shows the phone's notes live; at the end the phone
+//! removes the laptop.
 //! `dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
 //!     target/debug/examples/sync_tour <screenshot dir>`
 
@@ -8,10 +10,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gio, glib};
 use opennotes_app::opennotes_core::{Block, NoteDocument, RichText, crypto};
 use opennotes_app::opennotes_store::{NoteFilter, Store};
+use opennotes_app::opennotes_sync_client::pairing::{Cancel, Host};
 use opennotes_app::opennotes_sync_client::{account, sync_once};
 use opennotes_app::{AppPaths, KeyStore, Startup};
 use opennotes_gtk::window::Window;
@@ -57,16 +60,8 @@ fn main() -> glib::ExitCode {
             &NoteDocument::from_plain_text("Written on the phone\nBefore the laptop joined"),
         )
         .unwrap();
-    account::register_with_params(
-        &mut phone,
-        &server.url,
-        "ann",
-        "correct-horse-1",
-        None,
-        "phone",
-        &FAST_KDF,
-    )
-    .unwrap();
+    account::register_with_params(&mut phone, &server.url, "ann", None, "phone", &FAST_KDF)
+        .unwrap();
     sync_once(&mut phone).unwrap();
     let phone = Arc::new(Mutex::new(phone));
 
@@ -95,22 +90,36 @@ fn main() -> glib::ExitCode {
 
         let url = server_url.clone();
         let (phone1, phone2, phone3) = (phone.clone(), phone.clone(), phone.clone());
-        let phone_device = phone
-            .lock()
-            .unwrap()
-            .sync_account()
-            .unwrap()
-            .unwrap()
-            .device_id;
+        let (phone4, phone5) = (phone.clone(), phone.clone());
         let (live1, live2, live3) = (live_note.clone(), live_note.clone(), live_note.clone());
         let steps: Vec<Step> = vec![
             ("s01-sync-off", Box::new(|_| {})),
             ("s02-sync-dialog", Box::new(|w| w.test_action("sync"))),
             (
-                "s03-logged-in",
-                Box::new(move |w| w.sync_login(&url, "ann", "correct-horse-1")),
+                "s03a-show-code",
+                Box::new(move |w| {
+                    w.test_sync_dialog()
+                        .unwrap()
+                        .test_activate(Some((&url, "ann")), "Show a Code");
+                }),
             ),
-            ("s04-first-sync", Box::new(|_| {})),
+            ("s03b-code-shown", Box::new(|_| {})),
+            (
+                "s03c-phone-types-code",
+                Box::new(move |w| {
+                    let code = w
+                        .test_sync_dialog()
+                        .and_then(|d| d.test_code())
+                        .expect("code");
+                    on_phone(&phone4, move |p| {
+                        let mut host = Host::accept(p, &code).unwrap();
+                        let device = host.wait_for_device(&Cancel::default()).unwrap();
+                        println!("phone approves {}", device.name);
+                        host.approve(p).unwrap();
+                    });
+                }),
+            ),
+            ("s04-joined-and-synced", Box::new(|_| {})),
             (
                 "s05-live-from-phone",
                 Box::new(move |_| {
@@ -154,21 +163,47 @@ fn main() -> glib::ExitCode {
                     w.editor().type_text("\nthird line typed on the laptop");
                 }),
             ),
-            ("s08b-clipboard-open", Box::new(|w| w.test_select_sidebar("Clipboard"))),
+            (
+                "s08b-clipboard-open",
+                Box::new(|w| w.test_select_sidebar("Clipboard")),
+            ),
             (
                 "s08c-clip-from-phone",
                 Box::new(move |_| {
                     on_phone(&phone3, |p| {
-                        p.add_clip("https://example.org/sent-from-the-phone").unwrap();
+                        p.add_clip("https://example.org/sent-from-the-phone")
+                            .unwrap();
                         sync_once(p).unwrap();
                     });
                 }),
             ),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),
             (
-                "s10-phone-removed",
-                Box::new(move |w| w.sync_remove_device(&phone_device)),
+                "s10-add-device-code",
+                Box::new(|w| {
+                    w.test_sync_dialog()
+                        .unwrap()
+                        .test_activate(None, "Show a Code");
+                }),
             ),
+            (
+                "s11-laptop-removed",
+                Box::new(move |w| {
+                    if let Some(d) = w.test_sync_dialog() {
+                        d.dialog.close();
+                    }
+                    on_phone(&phone5, |p| {
+                        let laptop = account::devices(p)
+                            .unwrap()
+                            .into_iter()
+                            .find(|d| !d.current)
+                            .unwrap();
+                        account::remove_device(p, &laptop.id).unwrap();
+                    });
+                    w.sync_now();
+                }),
+            ),
+            ("s12-removed-status", Box::new(|w| w.sync_now())),
         ];
         let index = Rc::new(Cell::new(0usize));
         let app = app.clone();
@@ -190,8 +225,12 @@ fn main() -> glib::ExitCode {
                     .map(|n| n.title)
                     .collect();
                 println!("laptop notes: {laptop:?}");
+                println!(
+                    "laptop still syncing: {}",
+                    window.session().store.sync_account().unwrap().is_some()
+                );
                 let mut p = phone.lock().unwrap();
-                println!("phone after removal: {:?}", sync_once(&mut *p).err());
+                println!("phone pass: {:?}", sync_once(&mut *p).map(|r| r.pulled));
                 let titles: Vec<String> = p
                     .notes(&NoteFilter::All)
                     .unwrap()

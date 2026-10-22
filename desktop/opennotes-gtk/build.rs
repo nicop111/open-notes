@@ -65,13 +65,15 @@ fn main() {
         )
     };
 
-    // Colors needed outside CSS (text view tags).
+    // Colors needed outside CSS (text view tags, the pairing QR code).
     let hex = |scheme: &str, role: &str| palette[scheme][role].as_str().unwrap().to_owned();
     let mut rust = String::from("// Generated from design/palette.json. Do not edit.\n");
     for (name, role) in [
         ("PRIMARY", "primary"),
         ("ON_PRIMARY", "onPrimary"),
         ("PRIMARY_CONTAINER", "primaryContainer"),
+        ("ON_SURFACE", "onSurface"),
+        ("SURFACE_CONTAINER_LOWEST", "surfaceContainerLowest"),
     ] {
         for scheme in ["light", "dark"] {
             rust += &format!(

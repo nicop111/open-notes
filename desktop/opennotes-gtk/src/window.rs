@@ -3800,21 +3800,16 @@ impl Window {
         }
     }
 
-    pub fn sync_login(&self, server: &str, username: &str, password: &str) {
-        if let Some(sync) = self.sync.borrow().as_ref() {
-            sync.login(server, username, password);
-        }
+    /// The open sync dialog (for the tours).
+    #[doc(hidden)]
+    pub fn test_sync_dialog(&self) -> Option<Rc<crate::sync_dialog::SyncDialog>> {
+        self.sync_dialog.borrow().clone()
     }
 
-    pub fn sync_register(
-        &self,
-        server: &str,
-        username: &str,
-        password: &str,
-        invite: Option<&str>,
-    ) {
+    /// Runs `f` with the sync worker (account actions from the sync dialog).
+    pub fn with_sync(&self, f: impl FnOnce(&opennotes_app::sync::SyncWorker)) {
         if let Some(sync) = self.sync.borrow().as_ref() {
-            sync.register(server, username, password, invite);
+            f(sync);
         }
     }
 
@@ -3823,19 +3818,6 @@ impl Window {
         let dialog = self.sync_dialog.borrow_mut().take();
         if let Some(dialog) = dialog {
             dialog.dialog.close();
-        }
-    }
-
-    pub fn sync_remove_device(&self, device_id: &str) {
-        if let Some(sync) = self.sync.borrow().as_ref() {
-            sync.remove_device(device_id);
-        }
-    }
-
-    pub fn sync_logout(&self) {
-        self.close_sync_dialog();
-        if let Some(sync) = self.sync.borrow().as_ref() {
-            sync.logout();
         }
     }
 
@@ -3863,7 +3845,10 @@ impl Window {
         match event {
             SyncEvent::Status(status) => {
                 if status == SyncStatus::LoggedOut && *self.sync_status.borrow() != status {
-                    self.toast("Sync: this device was logged out – log in again");
+                    self.toast("Sync: this device was logged out – add it again");
+                }
+                if status == SyncStatus::Removed && *self.sync_status.borrow() != status {
+                    self.toast("This device was removed from sync – its notes stay here");
                 }
                 if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
                     dialog.set_status(&status);
@@ -3873,10 +3858,21 @@ impl Window {
             }
             SyncEvent::Account(account) => {
                 let joined = account.is_some() && self.sync_dialog.borrow().is_some();
-                self.close_sync_dialog();
+                // A new account's passphrase stays on screen until it was saved.
+                let keep = self
+                    .sync_dialog
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d.showing_passphrase());
+                if !keep {
+                    self.close_sync_dialog();
+                }
                 if joined {
                     self.toast("Sync is on");
-                } else if account.is_none() && self.sync_account.borrow().is_some() {
+                } else if account.is_none()
+                    && self.sync_account.borrow().is_some()
+                    && *self.sync_status.borrow() != SyncStatus::Removed
+                {
                     self.toast("Sync is off – notes stay on this device");
                 }
                 *self.sync_account.borrow_mut() = account;
@@ -3887,10 +3883,28 @@ impl Window {
                     dialog.set_devices(&devices);
                 }
             }
-            SyncEvent::AccountFailed(message) => match self.sync_dialog.borrow().as_ref() {
-                Some(dialog) => dialog.show_error(&message),
-                None => self.toast(&message),
+            SyncEvent::AccountFailed(message) | SyncEvent::ActionFailed(message) => {
+                match self.sync_dialog.borrow().as_ref() {
+                    Some(dialog) => dialog.show_error(&message),
+                    None => self.toast(&message),
+                }
+            }
+            SyncEvent::Registered(words) => {
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.show_passphrase(&words, false);
+                }
+            }
+            SyncEvent::Regenerated(result) => match (self.sync_dialog.borrow().as_ref(), result) {
+                (Some(dialog), Ok(words)) => dialog.show_passphrase(&words, true),
+                (Some(dialog), Err(e)) => dialog.show_error(&e),
+                (None, Err(e)) => self.toast(&e),
+                (None, Ok(_)) => {}
             },
+            SyncEvent::Pairing(event) => {
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.on_pairing(event);
+                }
+            }
             SyncEvent::Finished(report) => {
                 if report.changed.is_empty() {
                     return;
@@ -3974,8 +3988,12 @@ impl Window {
             ),
             SyncStatus::LoggedOut => (
                 "sync-offline-symbolic",
-                "Not syncing: this device was logged out. Log in again in the menu → Sync."
+                "Not syncing: this device was logged out. Add it again in the menu → Sync."
                     .to_owned(),
+            ),
+            SyncStatus::Removed => (
+                "sync-offline-symbolic",
+                "Not syncing: this device was removed from the account.".to_owned(),
             ),
             SyncStatus::Error(e) => ("sync-offline-symbolic", format!("Not syncing: {e}")),
         };

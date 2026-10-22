@@ -12,9 +12,15 @@ pub struct FileBlobStore {
 }
 
 pub enum PutOutcome {
-    Created(u64),
+    /// Stored (or replaced): size and the key version from the blob's first 4 bytes.
+    Created {
+        size: u64,
+        key_version: u32,
+    },
     Existed,
     TooLarge,
+    /// Shorter than its key version prefix.
+    Malformed,
 }
 
 impl FileBlobStore {
@@ -35,20 +41,22 @@ impl FileBlobStore {
             .unwrap_or(false)
     }
 
-    /// Streams `body` into the blob unless it exists already (blobs are immutable).
+    /// Streams `body` into the blob unless it exists already and `replace` is false (blobs only
+    /// change when key rotation re-encrypts them).
     pub async fn put<S, E>(
         &self,
         account_id: &str,
         id: &str,
         mut body: S,
         max_bytes: u64,
+        replace: bool,
     ) -> std::io::Result<PutOutcome>
     where
         S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
         let path = self.path(account_id, id);
-        if tokio::fs::try_exists(&path).await? {
+        if !replace && tokio::fs::try_exists(&path).await? {
             return Ok(PutOutcome::Existed);
         }
         let dir = path.parent().expect("blob paths have a parent");
@@ -57,22 +65,31 @@ impl FileBlobStore {
         let result = async {
             let mut file = tokio::fs::File::create(&temp).await?;
             let mut size = 0u64;
+            let mut prefix = Vec::with_capacity(4);
             while let Some(chunk) = body.next().await {
                 let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
                 size += chunk.len() as u64;
                 if size > max_bytes {
                     return Ok(PutOutcome::TooLarge);
                 }
+                let missing = 4 - prefix.len();
+                prefix.extend_from_slice(&chunk[..missing.min(chunk.len())]);
                 file.write_all(&chunk).await?;
             }
             file.sync_all().await?;
-            Ok(PutOutcome::Created(size))
+            match <[u8; 4]>::try_from(prefix.as_slice()) {
+                Ok(prefix) => Ok(PutOutcome::Created {
+                    size,
+                    key_version: u32::from_be_bytes(prefix),
+                }),
+                Err(_) => Ok(PutOutcome::Malformed),
+            }
         }
         .await;
         match result {
-            Ok(PutOutcome::Created(size)) => {
+            Ok(created @ PutOutcome::Created { .. }) => {
                 tokio::fs::rename(&temp, &path).await?;
-                Ok(PutOutcome::Created(size))
+                Ok(created)
             }
             other => {
                 let _ = tokio::fs::remove_file(&temp).await;
@@ -101,6 +118,19 @@ impl FileBlobStore {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+
+    /// Deletes every blob (the database was reset, see `SqliteStorage::was_reset`).
+    pub fn delete_all(&self) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
+        }
+        Ok(())
     }
 
     /// Copies all blobs to `target` (for `opennotes-server backup`). Blobs are immutable, so

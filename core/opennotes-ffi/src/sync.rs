@@ -22,8 +22,22 @@ pub enum SyncError {
     Network { details: String },
     #[error("this device was logged out")]
     Unauthorized,
-    #[error("wrong username or password")]
+    #[error("wrong username or passphrase")]
     WrongCredentials,
+    /// Only the admin device may do this, or the admin device can't be removed or leave.
+    #[error("{details}")]
+    AdminDevice { details: String },
+    /// This device was removed from the account; its sync data was deleted, notes stay.
+    #[error("this device was removed from the sync account")]
+    Removed,
+    /// Pairing: the codes didn't match.
+    #[error("the code did not match")]
+    WrongCode,
+    /// Pairing: cancelled by the other device, expired, or not found.
+    #[error("the code was cancelled or has expired")]
+    PairingGone,
+    #[error("cancelled")]
+    Cancelled,
     #[error("{details}")]
     Server {
         status: u16,
@@ -42,6 +56,13 @@ impl From<client::SyncError> for SyncError {
             client::SyncError::Network(details) => SyncError::Network { details },
             client::SyncError::Unauthorized => SyncError::Unauthorized,
             client::SyncError::WrongCredentials => SyncError::WrongCredentials,
+            e @ client::SyncError::AdminDevice(_) => SyncError::AdminDevice {
+                details: e.to_string(),
+            },
+            client::SyncError::Removed => SyncError::Removed,
+            client::SyncError::WrongCode => SyncError::WrongCode,
+            client::SyncError::PairingGone => SyncError::PairingGone,
+            client::SyncError::Cancelled => SyncError::Cancelled,
             client::SyncError::Server {
                 status,
                 code,
@@ -96,7 +117,8 @@ pub struct SyncAccount {
     pub account_id: String,
     pub device_id: String,
     pub token: String,
-    pub account_key: Vec<u8>,
+    /// Keyring and device key; opaque, store the bytes as they are (encrypted database).
+    pub secrets: Vec<u8>,
     pub last_seq: i64,
 }
 
@@ -231,7 +253,7 @@ impl s::SyncStorage for Adapter {
             account_id: a.account_id,
             device_id: a.device_id,
             token: a.token,
-            account_key: Zeroizing::new(a.account_key),
+            secrets: Zeroizing::new(a.secrets),
             last_seq: a.last_seq,
         }))
     }
@@ -244,7 +266,7 @@ impl s::SyncStorage for Adapter {
                 account_id: a.account_id.clone(),
                 device_id: a.device_id.clone(),
                 token: a.token.clone(),
-                account_key: a.account_key.to_vec(),
+                secrets: a.secrets.to_vec(),
                 last_seq: a.last_seq,
             })
             .map_err(err)
@@ -450,6 +472,8 @@ pub struct SyncDevice {
     pub last_seen_at: i64,
     /// This device.
     pub current: bool,
+    /// The account's admin device.
+    pub admin: bool,
 }
 
 /// `notes.example.org` → `https://notes.example.org`.
@@ -458,48 +482,73 @@ pub fn normalize_server_url(input: String) -> String {
     client::normalize_server_url(&input)
 }
 
-/// Creates an account and starts syncing this device with it.
+/// A new account: who this device is and the recovery passphrase to show once.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncRegistration {
+    pub account: SyncAccountInfo,
+    /// The 12 words.
+    pub passphrase: Vec<String>,
+}
+
+fn words(passphrase: &opennotes_sync::keys::Passphrase) -> Vec<String> {
+    passphrase.words().into_iter().map(str::to_owned).collect()
+}
+
+/// Creates an account with a new recovery passphrase and starts syncing this device with it (it
+/// becomes the admin device).
 #[uniffi::export]
 pub fn sync_register(
     store: Arc<dyn SyncStore>,
     server_url: String,
     username: String,
-    password: String,
     invite_code: Option<String>,
     device_name: String,
-) -> SyncResult<SyncAccountInfo> {
-    let password = Zeroizing::new(password);
+) -> SyncResult<SyncRegistration> {
     let mut adapter = Adapter(store);
-    Ok(client::account::register(
+    let (account, passphrase) = client::account::register(
         &mut adapter,
         &client::normalize_server_url(&server_url),
         &username,
-        &password,
         invite_code.as_deref(),
         &device_name,
-    )?
-    .into())
+    )?;
+    Ok(SyncRegistration {
+        account: account.into(),
+        passphrase: words(&passphrase),
+    })
 }
 
-/// Logs this device in to an existing account and starts syncing.
+/// Logs this device in with the recovery passphrase and starts syncing.
 #[uniffi::export]
 pub fn sync_login(
     store: Arc<dyn SyncStore>,
     server_url: String,
     username: String,
-    password: String,
+    passphrase: String,
     device_name: String,
 ) -> SyncResult<SyncAccountInfo> {
-    let password = Zeroizing::new(password);
+    let passphrase = Zeroizing::new(passphrase);
     let mut adapter = Adapter(store);
     Ok(client::account::login(
         &mut adapter,
         &client::normalize_server_url(&server_url),
         &username,
-        &password,
+        &passphrase,
         &device_name,
     )?
     .into())
+}
+
+/// `None` if `text` is a valid passphrase, otherwise why not (wrong count, unknown word, typo).
+#[uniffi::export]
+pub fn check_passphrase(text: String) -> Option<String> {
+    let text = Zeroizing::new(text);
+    opennotes_sync::keys::Passphrase::parse(&text)
+        .err()
+        .map(|e| match e {
+            core::Error::InvalidData(message) => message,
+            other => other.to_string(),
+        })
 }
 
 /// Stops syncing (local notes stay).
@@ -524,6 +573,7 @@ pub fn sync_devices(store: Arc<dyn SyncStore>) -> SyncResult<Vec<SyncDevice>> {
             created_at: d.created_at,
             last_seen_at: d.last_seen_at,
             current: d.current,
+            admin: d.admin,
         })
         .collect())
 }
@@ -534,18 +584,239 @@ pub fn sync_remove_device(store: Arc<dyn SyncStore>, device_id: String) -> SyncR
     Ok(client::account::remove_device(&Adapter(store), &device_id)?)
 }
 
-/// Changes the account's (encryption) password.
+/// Hands the admin role to another device (admin device only).
 #[uniffi::export]
-pub fn sync_change_password(
-    store: Arc<dyn SyncStore>,
-    old_password: String,
-    new_password: String,
-) -> SyncResult<()> {
-    Ok(client::account::change_password(
+pub fn sync_set_admin_device(store: Arc<dyn SyncStore>, device_id: String) -> SyncResult<()> {
+    Ok(client::account::set_admin_device(
         &Adapter(store),
-        &old_password,
-        &new_password,
+        &device_id,
     )?)
+}
+
+/// Makes this device the admin device with the recovery passphrase.
+#[uniffi::export]
+pub fn sync_take_over_admin(store: Arc<dyn SyncStore>, passphrase: String) -> SyncResult<()> {
+    let passphrase = Zeroizing::new(passphrase);
+    Ok(client::account::take_over_admin(
+        &Adapter(store),
+        &passphrase,
+    )?)
+}
+
+/// "Regenerate secret" (admin device only): a new passphrase and account key; the devices in
+/// `remove` are logged out. Returns the new passphrase to show once.
+#[uniffi::export]
+pub fn sync_regenerate(store: Arc<dyn SyncStore>, remove: Vec<String>) -> SyncResult<Vec<String>> {
+    let passphrase = client::account::regenerate(&mut Adapter(store), &remove)?;
+    Ok(words(&passphrase))
+}
+
+/// What a device shows while it waits for the other one to scan or type its code.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PairingCode {
+    /// `XXXX-XXXX`.
+    pub code: String,
+    pub qr_payload: String,
+    /// Unix ms; show a countdown.
+    pub expires_at: i64,
+}
+
+impl From<&client::pairing::Shown> for PairingCode {
+    fn from(s: &client::pairing::Shown) -> Self {
+        PairingCode {
+            code: s.code.clone(),
+            qr_payload: s.qr_payload.clone(),
+            expires_at: s.expires_at,
+        }
+    }
+}
+
+/// A scanned pairing QR code.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PairingInvite {
+    pub server_url: String,
+    pub username: String,
+    pub code: String,
+}
+
+/// `None` if `payload` is not an Open Notes pairing QR code.
+#[uniffi::export]
+pub fn parse_pairing_qr(payload: String) -> Option<PairingInvite> {
+    opennotes_sync::pairing::PairingInvite::parse(&payload).map(|i| PairingInvite {
+        server_url: i.server_url,
+        username: i.username,
+        code: i.code,
+    })
+}
+
+/// `None` unless `input` is 8 valid code characters (case and separators don't matter).
+#[uniffi::export]
+pub fn normalize_pairing_code(input: String) -> Option<String> {
+    opennotes_sync::pairing::normalize_code(&input)
+}
+
+/// A QR code's modules, row by row (`true` = dark).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct QrMatrix {
+    pub width: u32,
+    pub modules: Vec<bool>,
+}
+
+#[uniffi::export]
+pub fn qr_matrix(text: String) -> crate::Result<QrMatrix> {
+    let (width, modules) = opennotes_sync::pairing::qr_matrix(&text)?;
+    Ok(QrMatrix {
+        width: width as u32,
+        modules,
+    })
+}
+
+/// The new device a signed-in device is asked to approve.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PendingDevice {
+    pub name: String,
+}
+
+/// The signed-in side of a pairing. Blocking calls: run them off the main thread; `cancel` may
+/// be called from any thread.
+#[derive(uniffi::Object)]
+pub struct PairingHost {
+    host: std::sync::Mutex<Option<client::pairing::Host>>,
+    shown: Option<PairingCode>,
+    cancel: client::pairing::Cancel,
+}
+
+#[uniffi::export]
+impl PairingHost {
+    /// Opens a pairing; show [`PairingHost::code`].
+    #[uniffi::constructor]
+    pub fn offer(store: Arc<dyn SyncStore>) -> SyncResult<Arc<Self>> {
+        Ok(Self::new(client::pairing::Host::offer(&Adapter(store))?))
+    }
+
+    /// Joins the pairing a new device opened, with the code it shows.
+    #[uniffi::constructor]
+    pub fn accept(store: Arc<dyn SyncStore>, code: String) -> SyncResult<Arc<Self>> {
+        Ok(Self::new(client::pairing::Host::accept(
+            &Adapter(store),
+            &code,
+        )?))
+    }
+
+    pub fn code(&self) -> Option<PairingCode> {
+        self.shown.clone()
+    }
+
+    /// Blocks until the new device sent its request ([`SyncError::WrongCode`] if the codes
+    /// differ).
+    pub fn wait_for_device(&self) -> SyncResult<PendingDevice> {
+        let mut guard = self.host.lock().unwrap_or_else(|p| p.into_inner());
+        let host = guard.as_mut().ok_or(SyncError::PairingGone)?;
+        let pending = host.wait_for_device(&self.cancel)?;
+        Ok(PendingDevice { name: pending.name })
+    }
+
+    /// Lets the device in.
+    pub fn approve(&self, store: Arc<dyn SyncStore>) -> SyncResult<()> {
+        let host = self
+            .host
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .ok_or(SyncError::PairingGone)?;
+        Ok(host.approve(&Adapter(store))?)
+    }
+
+    /// Ends the pairing (also when the user said no); stops a waiting call.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+        if let Ok(mut guard) = self.host.try_lock()
+            && let Some(host) = guard.take()
+        {
+            host.cancel();
+        }
+    }
+}
+
+impl PairingHost {
+    fn new(host: client::pairing::Host) -> Arc<Self> {
+        Arc::new(PairingHost {
+            shown: host.shown().map(PairingCode::from),
+            host: std::sync::Mutex::new(Some(host)),
+            cancel: client::pairing::Cancel::default(),
+        })
+    }
+}
+
+/// The new device's side of a pairing.
+#[derive(uniffi::Object)]
+pub struct PairingGuest {
+    guest: std::sync::Mutex<Option<client::pairing::Guest>>,
+    shown: Option<PairingCode>,
+    cancel: client::pairing::Cancel,
+}
+
+#[uniffi::export]
+impl PairingGuest {
+    /// Opens a pairing for the account; show [`PairingGuest::code`] so a signed-in device can
+    /// type or scan it.
+    #[uniffi::constructor]
+    pub fn offer(server_url: String, username: String) -> SyncResult<Arc<Self>> {
+        Ok(Self::new(client::pairing::Guest::offer(
+            &client::normalize_server_url(&server_url),
+            &username,
+        )?))
+    }
+
+    /// Joins the pairing a signed-in device opened, with the code it shows.
+    #[uniffi::constructor]
+    pub fn join(server_url: String, username: String, code: String) -> SyncResult<Arc<Self>> {
+        Ok(Self::new(client::pairing::Guest::join(
+            &client::normalize_server_url(&server_url),
+            &username,
+            &code,
+        )?))
+    }
+
+    pub fn code(&self) -> Option<PairingCode> {
+        self.shown.clone()
+    }
+
+    /// Blocks until the signed-in device approved, then starts syncing.
+    pub fn complete(
+        &self,
+        store: Arc<dyn SyncStore>,
+        device_name: String,
+    ) -> SyncResult<SyncAccountInfo> {
+        let guest = self
+            .guest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .ok_or(SyncError::PairingGone)?;
+        Ok(guest
+            .complete(&mut Adapter(store), &device_name, &self.cancel)?
+            .into())
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+        if let Ok(mut guard) = self.guest.try_lock()
+            && let Some(guest) = guard.take()
+        {
+            guest.cancel();
+        }
+    }
+}
+
+impl PairingGuest {
+    fn new(guest: client::pairing::Guest) -> Arc<Self> {
+        Arc::new(PairingGuest {
+            shown: guest.shown().map(PairingCode::from),
+            guest: std::sync::Mutex::new(Some(guest)),
+            cancel: client::pairing::Cancel::default(),
+        })
+    }
 }
 
 /// Merges an editor's document with a version sync stored meanwhile (by block id); `loaded` is
@@ -895,16 +1166,17 @@ mod tests {
         let a = Arc::new(MemoryStore::default());
         let b = Arc::new(MemoryStore::default());
         // Cheap Argon2id for the test: register through the engine with test parameters.
-        client::account::register_with_params(
+        let (_, passphrase) = client::account::register_with_params(
             &mut Adapter(a.clone()),
             &server.url,
             "ann",
-            "pw-1",
             None,
             "a",
             &opennotes_server::testing::FAST_KDF,
         )
         .unwrap();
+        assert_eq!(check_passphrase(passphrase.text().to_string()), None);
+        assert!(check_passphrase("one two".into()).is_some());
         a.edit(note("n1", "Shopping\nmilk\neggs"));
         a.edit(SyncRecord::Attachment {
             attachment: Attachment {
@@ -929,7 +1201,7 @@ mod tests {
             b.clone(),
             server.url.clone(),
             "ann".into(),
-            "pw-1".into(),
+            passphrase.text().to_string(),
             "b".into(),
         )
         .unwrap();
@@ -968,7 +1240,9 @@ mod tests {
         assert_eq!(devices.len(), 2);
         let other = devices.iter().find(|d| !d.current).unwrap();
         sync_remove_device(a.clone(), other.id.clone()).unwrap();
-        assert!(matches!(sync_once(b.clone()), Err(SyncError::Unauthorized)));
+        assert!(matches!(sync_once(b.clone()), Err(SyncError::Removed)));
+        assert!(b.account().unwrap().is_none());
+        // The admin device leaves last.
         sync_logout(a.clone()).unwrap();
         assert!(a.account().unwrap().is_none());
         drop(server);

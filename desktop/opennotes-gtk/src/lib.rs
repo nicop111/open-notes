@@ -26,6 +26,22 @@ pub mod palette {
         if dark { DARK_PRIMARY } else { LIGHT_PRIMARY }
     }
 
+    pub fn on_surface(dark: bool) -> &'static str {
+        if dark {
+            DARK_ON_SURFACE
+        } else {
+            LIGHT_ON_SURFACE
+        }
+    }
+
+    pub fn surface_container_lowest(dark: bool) -> &'static str {
+        if dark {
+            DARK_SURFACE_CONTAINER_LOWEST
+        } else {
+            LIGHT_SURFACE_CONTAINER_LOWEST
+        }
+    }
+
     pub fn on_primary(dark: bool) -> &'static str {
         if dark {
             DARK_ON_PRIMARY
@@ -119,6 +135,7 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 .note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
 /* Clipboard snippets: cards like the notes; a click copies. */
 .clip-board flowboxchild { padding: 0; border-radius: 12px; }
+.pairing-code { font-family: monospace; font-size: 30px; font-weight: 700; letter-spacing: 3px; }
 .clip-card {
   padding: 12px 14px 8px;
   border-radius: 12px;

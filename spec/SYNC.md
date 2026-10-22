@@ -1,8 +1,11 @@
-# Open Notes sync (protocol v1)
+# Open Notes sync (protocol 2)
 
-> **Status:** v1 is decided ([decision 0008](decisions/0008-sync-v1.md)): accounts, the encrypted
+> **Status:** v1 is decided ([decision 0008](decisions/0008-sync-v1.md)): the encrypted
 > envelope, snapshot exchange with compare-and-swap, block-level merging, blobs and real-time
-> notifications. Sections marked **future** describe planned extensions; they are not part of v1
+> notifications. **Protocol 2** ([decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md))
+> replaced the account password: a generated recovery passphrase, device key pairs, pairing by
+> one-time code, regenerating passphrase and account key together, and an admin device. Protocol 1
+> servers and clients don't work together with protocol 2 ones. Sections marked **future** describe planned extensions; they are not part of v1
 > and v1 implementations need not support them. Open points are listed at the end.
 
 ## Goals
@@ -32,27 +35,42 @@
 
 ## Accounts and keys
 
-> **Decided replacement:** [decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md)
-> (generated recovery passphrase, one-time code / QR pairing, device key boxes, regenerating passphrase and account
-> key together, an admin device). Not built yet; this section describes v1.
+Protocol 2, [decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md); the crypto
+is in [CRYPTO.md](CRYPTO.md#accounts-protocol-2).
 
-- An account has a random 256 bit **account key**, created by the device that registers the
-  account. It encrypts everything the server stores for the account.
-- Every installation **keeps its own data key** for local storage. The account key is stored on
-  the device next to it, inside the encrypted local database (so it is protected by the data key),
-  and is used only for envelopes and blobs. Joining, logging out or (later) rotating the account
-  key never re-encrypts local data.
-- The **encryption password** protects the account key on the server. On register and join a
-  client also wraps its local data key with the same password, so one password works on every
-  device.
-- **Key derivation** ([CRYPTO.md](CRYPTO.md#account-keys-for-sync)): one Argon2id run on the
-  password gives a master key; HKDF splits it into the **wrapping key** (encrypts the account key)
-  and the **auth key** (proves knowledge of the password to the server). The server cannot derive
-  the wrapping key from the auth key.
-- The server stores the Argon2id-wrapped account key **without hint** and an Argon2id hash of the
-  auth key. Whoever copies the server's data can still guess passwords offline against the wrapped
-  key – Argon2id (64 MiB, 3 passes) makes each guess expensive; a strong password matters most and
-  clients show a strength indicator when it is set.
+- **Keyring.** An account has one or more 256 bit **account keys**, numbered by `keyVersion`
+  (1, 2, …). The newest is the *current* key: everything new is encrypted with it. Older ones
+  are only kept until everything on the server has been re-encrypted
+  ([Key rotation](#key-rotation)). The keyring is a small JSON object with all of them.
+- **Recovery passphrase.** When an account is created, the device generates 12 BIP-39 words
+  (128 random bits). It shows them **once**; the user confirms having saved them. No device
+  stores them. One Argon2id run plus HKDF turns it into two keys:
+  - the **wrapping key**, which encrypts the current account key the server keeps;
+  - the **auth key**, which proves knowledge of the passphrase to the server.
+
+  The passphrase has full key strength, so offline guessing is pointless already; Argon2id is
+  a second line of defence.
+- **Device keys.** Every device has an X25519 key pair. The server keeps the device's public key
+  and a **key box**: the keyring sealed to that public key. A device reads the keyring from its
+  own box, so a new keyring reaches exactly the devices that should keep access.
+- **Local storage.** Every installation **keeps its own data key** for local storage. The
+  keyring and the device's private key are stored inside the encrypted local database. Joining,
+  logging out or rotating never re-encrypts local data.
+- **Adding a device**:
+  - normally by [pairing](#pairing) with a one-time code (QR code or typed);
+  - otherwise by logging in with username and passphrase, after which the device fetches the
+    passphrase-wrapped keyring and stores its own key box.
+- **Admin device.** Exactly one device of the account (the one that created it) is the admin
+  device. Only it can:
+  - remove devices;
+  - [rotate](#key-rotation) (new passphrase + new key);
+  - hand the role to another device.
+
+  The admin device itself can't be removed, and may log out only as the last device. Any device
+  can take the role over with the passphrase. If an account has no device left, the next
+  passphrase login becomes the admin device.
+- **Removed devices** get `401` from then on. A client that gets `401` with a stored account
+  deletes its sync data (account, keyring, device key, sync state) and keeps its notes.
 
 ## Encrypted envelope
 
@@ -68,17 +86,18 @@ Everything the server stores for a record is an envelope:
 | `type` | Record type: `folder`, `note`, `attachment`, `smartFolder`, `clip`, `settings`. Clients keep envelopes of unknown types (don't apply, don't drop) and apply them after an update. 1–32 ASCII letters. |
 | `id` | The record id (FORMAT.md). 1–128 characters from `A–Z a–z 0–9 - _ .`. |
 | `kind` | `snapshot` = the whole record. v1 knows only `snapshot`; `delta` is reserved ([future](#future-block-deltas)). |
+| `keyVersion` | Which account key encrypted the ciphertext (≥ 1). Pushes must use the current one. |
 | `revision` | Server revision of this version: 1 for the first write, then +1 per accepted write. Unrelated to the record's local `revision` field. |
 | `baseRevision` | Only in push requests: the server revision the client changed (0 for a new record). |
 | `serverSeq` | Per-account counter assigned by the server on every accepted write. Only in responses. |
 | `deleted` | `true` if the record is a tombstone (`deletedAt` set). Lets the server delete blobs of deleted attachments; carries no content. |
 | `expiresAt` | Optional, Unix ms. Set by clients to the record's own `expiresAt` (clips); the server deletes the record at that time ([Expiring records](#expiring-records)). Omitted or `null` = never. |
-| `ciphertext` | Base64 of `nonce (12) ‖ AES-256-GCM(accountKey, payload, aad) ‖ tag (16)`. |
+| `ciphertext` | Base64 of `nonce (12) ‖ AES-256-GCM(accountKey[keyVersion], payload, aad) ‖ tag (16)`. |
 
 - **Associated data** binds the envelope to its place, so the server cannot swap envelopes
-  between records, kinds or revisions: the UTF-8 bytes of
-  `"open-notes/envelope/v1\n" + type + "\n" + id + "\n" + kind + "\n" + revision` with
-  `revision` in decimal (e.g. `open-notes/envelope/v1\nnote\n4f1…\nsnapshot\n5`).
+  between records, kinds, revisions or keys: the UTF-8 bytes of
+  `"open-notes/envelope/v2\n" + type + "\n" + id + "\n" + kind + "\n" + revision + "\n" + keyVersion`
+  with numbers in decimal (e.g. `open-notes/envelope/v2\nnote\n4f1…\nsnapshot\n5\n1`).
 - **Payload** = one encoding byte followed by the content: `0` = UTF-8 JSON of the record exactly
   as in FORMAT.md (the record's own `revision` field is meaningless to other devices and ignored).
   `1` is reserved for zstd-compressed JSON ([future](#future-compression)). Unknown encodings:
@@ -87,10 +106,12 @@ Everything the server stores for a record is an envelope:
 
 ### Blobs
 
-- The bytes of an attachment are one immutable blob per attachment id:
-  `nonce (12) ‖ AES-256-GCM(accountKey, bytes, aad) ‖ tag (16)` with associated data
-  `"open-notes/blob/v1\n" + attachmentId` (UTF-8). This is the local attachment layout with the
-  account key instead of the data key, so devices re-encrypt when uploading and downloading.
+- The bytes of an attachment are one blob per attachment id:
+  `keyVersion (4 bytes, big-endian) ‖ nonce (12) ‖ AES-256-GCM(accountKey[keyVersion], bytes, aad) ‖ tag (16)`
+  with associated data `"open-notes/blob/v2\n" + attachmentId + "\n" + keyVersion` (UTF-8).
+  Devices re-encrypt with their local data key when uploading and downloading. A blob's content
+  never changes; only [key rotation](#key-rotation) replaces it with the same bytes under a new
+  key.
 - A client uploads the blob **before** pushing the attachment record, so a record never refers to
   a blob that is missing for long. Blobs are not on the real-time path: the record arrives first,
   the blob is downloaded in the background, and clients show a placeholder until it is there.
@@ -113,22 +134,33 @@ response fields.
 
 | Request | Body → response |
 | --- | --- |
-| `GET /v1/info` | → `{ "protocol": 1, "server": "opennotes-server 0.1.0", "registration": "open" \| "invite" \| "closed" }` |
-| `POST /v1/prelogin` | `{ "username" }` → `{ "kdf": "argon2id", "memoryKiB", "passes", "parallelism", "salt" }`: the parameters of the account's wrapped key. For unknown usernames the server answers with default parameters and a salt derived from a server secret and the username, so the answer does not reveal whether an account exists. |
-| `POST /v1/accounts` | `{ "username", "authKey", "accountKey": <wrapped key>, "inviteCode"?, "deviceName" }` → session. Registers an account and logs this device in. `authKey` is Base64 (32 bytes). `accountKey` must use `argon2id` with at least the server's minimum parameters and must not contain `hint`. |
-| `POST /v1/sessions` | `{ "username", "authKey", "deviceName" }` → session. Logs a device in. |
-| `DELETE /v1/sessions/current` | → 204. Logs this device out (revokes its token). |
-| `GET /v1/account` | → `{ "accountId", "username", "admin", "seq", "devices": [ { "id", "name", "createdAt", "lastSeenAt", "current" } ] }` |
-| `GET /v1/account/key` | → the wrapped account key. |
-| `PUT /v1/account/password` | `{ "authKey", "newAuthKey", "accountKey": <new wrapped key> }` → 204. Changes the encryption password: the account key stays the same, only its wrapping and the auth key change. Other devices keep working; they use the new password on their next unlock or login. |
-| `DELETE /v1/devices/{id}` | → 204. Revokes another device of the account. |
-| `POST /v1/invites` | admin only, `{ "expiresInDays"? }` → `{ "code", "expiresAt" }` |
+| `GET /v1/info` | → `{ "protocol": 2, "server": "opennotes-server 0.2.0", "registration": "open" \| "invite" \| "closed" }` |
+| `POST /v1/prelogin` | `{ "username" }` → `{ "kdf": "argon2id", "memoryKiB", "passes", "parallelism", "salt" }`: the parameters of the account's wrapped keyring. For unknown usernames the server answers with default parameters and a salt derived from a server secret and the username, so the answer does not reveal whether an account exists. |
+| `POST /v1/accounts` | `{ "username", "authKey", "keyring", "keyVersion": 1, "inviteCode"?, "deviceName", "publicKey", "keyBox" }` → session. Registers an account; this device becomes its admin device. `keyring` = the wrapped keyring ([CRYPTO.md](CRYPTO.md#keyring)), `keyBox` = the keyring sealed to `publicKey`. `keyring` must use `argon2id` with at least the server's minimum parameters. |
+| `POST /v1/sessions` | `{ "username", "authKey", "deviceName", "publicKey" }` → session. Passphrase login of a new device; it then reads `GET /v1/account/keyring` and stores its own box with `PUT /v1/devices/current/key-box`. |
+| `DELETE /v1/sessions/current` | → 204. Logs this device out (revokes its token). The admin device gets `403 admin_device` unless it is the last device. |
+| `GET /v1/account` | → `{ "accountId", "username", "serverAdmin", "keyVersion", "adminDeviceId", "seq", "devices": [ { "id", "name", "createdAt", "lastSeenAt", "current", "admin", "publicKey" } ] }` |
+| `GET /v1/account/keyring` | → `{ "keyVersion", "keyring" }`: the wrapped keyring. |
+| `GET /v1/devices/current/key-box` | → `{ "keyVersion", "keyBox" }`, 404 if this device has none yet. |
+| `PUT /v1/devices/current/key-box` | `{ "keyVersion", "keyBox" }` → 204. Only for the current `keyVersion`. |
+| `DELETE /v1/devices/{id}` | → 204. Admin device only; not the admin device itself (`403 admin_device`). |
+| `PUT /v1/account/admin` | `{ "deviceId" }` → 204. Admin device only: hands the role to another device of the account. |
+| `POST /v1/account/admin/takeover` | `{ "authKey" }` → 204. Any device that knows the passphrase becomes the admin device. |
+| `POST /v1/account/rotate` | `{ "authKey", "keyring", "keyVersion", "keyBoxes": { deviceId: keyBox } }` → 204. Admin device only, see [Key rotation](#key-rotation). |
+| `PUT /v1/account/key-boxes` | `{ "keyVersion", "keyBoxes": { deviceId: keyBox } }` → 204. Admin device only: replaces every device's box without a new key (drops old keys after re-encryption). `keyVersion` must be the current one, and every device needs a box. |
+| `GET /v1/account/stale` | → `{ "envelopes": [ … ], "blobs": [ id … ], "more" }`: up to 100 envelopes and 100 blob ids still encrypted with an older key. |
+| `POST /v1/invites` | server admin only, `{ "expiresInDays"? }` → `{ "code", "expiresAt" }` |
 
-A **session** response is `{ "accountId", "deviceId", "token", "admin" }`. Tokens are opaque
-strings; the server stores only their SHA-256.
+A **session** response is `{ "accountId", "deviceId", "token", "adminDevice", "serverAdmin" }`.
+Tokens are opaque strings; the server stores only their SHA-256. The server stores an Argon2id
+hash of the auth key, the wrapped keyring, and per device its public key and key box. `serverAdmin` (the
+first account of a server: may create invites) has nothing to do with the admin device.
 
 **Usernames** are trimmed and lower-cased, 1–64 characters, no control characters.
-Failed logins are rate limited per username (HTTP 429).
+Failed logins are rate limited per username (HTTP 429). Error codes added in protocol 2:
+`admin_device` (403: only the admin device may do this, or the admin device can't be removed),
+`stale_key` (push result: the envelope does not use the current `keyVersion`; fetch the key box
+and retry), `upgrade_required` (protocol 1 client).
 
 ### Records
 
@@ -160,14 +192,18 @@ Failed logins are rate limited per username (HTTP 429).
   restored from an older backup), the result is `conflict` **without** `current`: the client
   pushes its version again as a new record (`baseRevision` 0).
 - `rejected`: the envelope is invalid (bad id/type, unknown `kind`, too large); retrying the same
-  envelope will not help.
+  envelope will not help. Exception: `error: "stale_key"` – the envelope was sealed with an older
+  `keyVersion` than the account's current one. The client reads its key box and seals again.
 - `seq` is the account's sequence number after the request.
 
 **Pull** – `GET /v1/records?after=<seq>&limit=<n>` (limit default and maximum 500):
 
 ```json
-{ "envelopes": [ <envelope with serverSeq> … ], "seq": 1240, "more": false }
+{ "envelopes": [ <envelope with serverSeq> … ], "seq": 1240, "more": false, "keyVersion": 2 }
 ```
+
+- `keyVersion` is the account's current key. A client whose keyring is older reads its key box
+  first.
 
 - Returns the current version of every record written after `after`, ordered by `serverSeq`
   (a record written several times appears once, with its latest version). A page also ends
@@ -193,9 +229,89 @@ Failed logins are rate limited per username (HTTP 429).
 
 | Request | Meaning |
 | --- | --- |
-| `PUT /v1/blobs/{id}` | Body: the encrypted blob (`application/octet-stream`). 201 = stored, 200 = existed already (blobs are immutable; the body is ignored). 413 if larger than the server's limit (default 100 MiB). |
+| `PUT /v1/blobs/{id}` | Body: the encrypted blob (`application/octet-stream`). 201 = stored, 200 = existed already (the body is ignored). With `?replace=true` an existing blob is overwritten (key rotation only). 413 if larger than the server's limit (default 100 MiB). The server reads the blob's `keyVersion` from its first 4 bytes. |
 | `GET /v1/blobs/{id}` | 200 with the blob, 404 if missing (not uploaded yet, or deleted). |
 | `HEAD /v1/blobs/{id}` | 200 / 404. |
+
+### Pairing
+
+Adding a device with a **one-time code**, without typing the passphrase. Two devices:
+
+- the **signed-in device** (has a token);
+- the **new device** (has nothing yet).
+
+Either one creates the pairing and shows the code; the other scans or types it. The code never
+reaches the server.
+
+1. **Create.** The creating side makes the code (8 random Crockford Base32 characters, see
+   [CRYPTO.md](CRYPTO.md#pairing)) and calls:
+   - signed-in: `POST /v1/pairings` (authenticated) → `{ "pairingId", "expiresAt" }`;
+   - new: `POST /v1/pairings/new` `{ "username" }` → `{ "pairingId", "expiresAt", "ticket" }`.
+
+   An account has at most one open pairing; creating one replaces it. A pairing lives
+   **5 minutes**.
+2. **Show.** The creating side shows the code as text `XXXX-XXXX` and as a QR code
+   `opennotes-pair:2?server=<url>&user=<username>&code=<8 characters>` (query values
+   percent-encoded), with a countdown of the time left.
+3. **Join.** The other side finds the pairing:
+   - new: `POST /v1/pairings/join` `{ "username" }` → `{ "pairingId", "expiresAt", "ticket" }`,
+     404 if the account has no open pairing created by a signed-in device;
+   - signed-in: `GET /v1/pairings/current` → `{ "pairingId", "expiresAt" }`, 404 if there is no
+     open pairing created by a new device.
+4. **Exchange.** Both sides post their SPAKE2 message once with
+   `PUT /v1/pairings/{id}/pake { "message" }` and poll `GET /v1/pairings/{id}` (about once a
+   second) until the other one is there.
+   - **Credentials:** the signed-in side authenticates with its token. The new side sends
+     `X-Pairing-Ticket: <ticket>`.
+   - **Poll answer:** `{ "pairingId", "expiresAt", "device"?, "new"?, "request"?, "response"?,
+     "session"? }`. `device` and `new` are the two SPAKE2 messages; `session` goes only to the
+     ticket holder.
+5. **Request.** The new device sends `PUT /v1/pairings/{id}/request { "request" }`: its public
+   key and device name, encrypted with the session key.
+6. **Approve.** The signed-in device decrypts the request. A wrong code fails here: it deletes
+   the pairing, and the new side sees 404. On success it asks the user "Add *name*?". On yes it
+   sends `POST /v1/pairings/{id}/approve`
+   `{ "publicKey", "deviceName", "keyBox", "response" }`, where `response` is the keyring
+   encrypted with the session key. The server then:
+   - creates the device with that public key and box;
+   - issues its token;
+   - hands the new side `session: { "accountId", "deviceId", "token" }` in its next poll.
+7. **Finish.** The new device decrypts `response`, stores account and keyring, and the pairing is
+   deleted. `DELETE /v1/pairings/{id}` cancels a pairing from either side.
+
+One guess per pairing: a wrong code ends it. The server can't learn the code or test guesses
+offline, and it can't slip in its own key: the request and the response are authenticated by the
+session key.
+
+### Key rotation
+
+"Regenerate secret" on the admin device always replaces the passphrase **and** the account key:
+
+1. **New secrets.** The admin device generates a new passphrase and a new key with
+   `keyVersion = current + 1`. The new keyring holds the old keys and the new one, `current` =
+   the new version.
+2. **Rotate.** It calls `POST /v1/account/rotate` with:
+   - the new `authKey` and the new wrapped keyring (the new key only);
+   - `keyBoxes` for every device that stays (it must include itself).
+
+   The server removes every device without a box. The old passphrase stops working at once.
+   Pushes must use the new key from then on; older ones get `stale_key`.
+3. **Pick up.** Other devices notice the new `keyVersion` (pull response, `stale_key`, or an
+   envelope with an unknown key version) and read their key box.
+4. **Re-encrypt.** The admin device works through `GET /v1/account/stale` until it is empty:
+   - **envelopes:** open with the old key, seal unchanged with the new key and push with
+     compare-and-swap (`baseRevision` = their revision; a conflict means another device wrote a
+     newer version, which already uses the new key);
+   - **blobs:** download, decrypt, encrypt with the new key, upload with `?replace=true`.
+
+   It resumes on every sync pass until nothing is left.
+5. **Drop old keys.** When nothing stale is left, the admin device gives every device a box with
+   only the current key (`PUT /v1/account/key-boxes`), and devices forget older keys when they
+   read it.
+
+Removing a device on its own (`DELETE /v1/devices/{id}`) only revokes its token. Clients offer to
+regenerate right after, so a device that may have kept the keyring can't read anything that is
+stored on the server from then on.
 
 ### Real-time notifications
 
@@ -237,6 +353,10 @@ Every client follows the same loop (the Rust implementation is `core/opennotes-s
 
 Records that were never synced and are deleted locally simply disappear; once synced, a deletion
 is a tombstone.
+
+**Keys**: a pass first compares the pull's `keyVersion` with the local keyring and reads the key
+box if the server is ahead. Pushes use the current key. The admin device also re-encrypts stale
+envelopes and blobs ([Key rotation](#key-rotation)).
 
 **Server restored from an older backup**: a pull answering a `seq` lower than the client's means
 the server went back in time. The client then forgets all server revisions and bases (everything
@@ -298,8 +418,9 @@ produce the paragraph plus a conflict copy. Character-level merging needs a text
 ## Metadata the server sees
 
 Usernames, device names, record ids and types, envelope and blob sizes, kinds, tombstone flags,
-the expiry time of clips and the timing of writes, plus the Argon2id-wrapped account key (without hint) and a hash of the
-auth key. Real-time sync makes the timing fine-grained (the server can tell when someone is
+the expiry time of clips and the timing of writes, plus the passphrase-wrapped current key, an Argon2id
+hash of the auth key, the key version of every envelope and blob, device public keys and key boxes,
+which device is the admin device, and when pairings and rotations happen. Real-time sync makes the timing fine-grained (the server can tell when someone is
 typing in some note, not what). Padding sizes or batching on a timer would hide more at the cost
 of latency – see the open questions.
 
@@ -364,7 +485,7 @@ services:
 - Backups: `opennotes-server backup <dir>` writes a consistent SQLite snapshot and copies the
   blobs (or stop the server and copy `./data`). Everything in it is already end-to-end encrypted,
   so backups can go to any storage provider without extra encryption. Without the users'
-  passwords nobody can read them.
+  passphrases or devices nobody can read them.
 
 ### Large setup: hosted platform (future)
 
@@ -450,13 +571,12 @@ blocks (typically 50–500 bytes).
 
 ## Open questions
 
-1. Key rotation of the account key (e.g. after removing a stolen device) – decided in
-   [decision 0011](decisions/0011-passphrase-device-pairing-admin-device.md).
-2. Argon2id parameters (64 MiB / 3 passes chosen) – lower for old phones, or higher?
-3. When to introduce deltas, compression and a CRDT for text blocks.
-4. How much metadata the server may see (record types? sizes? write timing?) – padding and
+1. Rate limits for the unauthenticated pairing endpoints (someone who knows a username can keep
+   replacing its open pairing).
+2. When to introduce deltas, compression and a CRDT for text blocks.
+3. How much metadata the server may see (record types? sizes? write timing?) – padding and
    batching vs. latency.
-5. Background sync on Android: periodic only, or UnifiedPush as an optional add-on?
-6. An official hosted instance (and who runs/pays for it); admin web UI.
-7. Default quotas (storage, attachment size) and whether self-hosters can change them per user.
-8. Tombstone garbage collection (after all devices have seen them).
+4. Background sync on Android: periodic only, or UnifiedPush as an optional add-on?
+5. An official hosted instance (and who runs/pays for it); admin web UI.
+6. Default quotas (storage, attachment size) and whether self-hosters can change them per user.
+7. Tombstone garbage collection (after all devices have seen them).

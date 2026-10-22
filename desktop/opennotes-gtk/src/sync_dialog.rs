@@ -1,27 +1,20 @@
-//! The sync dialog: set up sync (log in or create an account on a server) or, once set up, show
-//! the account and its status with "Sync Now" and "Log Out".
+//! The sync dialog (spec/SYNC.md, decision 0011). Without sync: add this device to an account
+//! (type the code a synced device shows, show a code for it to type, or use the recovery
+//! passphrase) or create an account. With sync: the account and its status, the devices (the
+//! admin device removes them and hands the role on), adding a device, regenerating the
+//! passphrase and key, and logging out.
+//!
+//! Pages live in an `adw::NavigationView`; the worker's answers come in through
+//! [`SyncDialog::on_pairing`], [`SyncDialog::show_passphrase`] and friends.
 
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use opennotes_app::sync::{AccountInfo, DeviceInfo, SyncStatus};
+use opennotes_app::sync::{AccountInfo, DeviceInfo, PairingCode, PairingEvent, SyncStatus};
 
 use crate::window::Window;
-
-pub struct SyncDialog {
-    pub dialog: adw::Dialog,
-    error: gtk::Label,
-    spinner: adw::Spinner,
-    inputs: Vec<gtk::Widget>,
-    status_row: Option<adw::ActionRow>,
-    /// The last action was "Create Account" (for the error hint).
-    creating: std::cell::Cell<bool>,
-    /// The account's devices (only when sync is set up).
-    devices: Option<adw::PreferencesGroup>,
-    device_rows: std::cell::RefCell<Vec<adw::ActionRow>>,
-    window: std::rc::Weak<Window>,
-}
 
 /// Human readable status, shared with the sidebar button's tooltip.
 pub fn status_text(status: &SyncStatus) -> String {
@@ -37,9 +30,165 @@ pub fn status_text(status: &SyncStatus) -> String {
             format!("Up to date (last sync {time})")
         }
         SyncStatus::Offline(_) => "Offline – changes are kept and sent later".into(),
-        SyncStatus::LoggedOut => "This device was logged out – log in again".into(),
+        SyncStatus::LoggedOut => "This device was logged out – add it again".into(),
+        SyncStatus::Removed => "This device was removed from sync – its notes stay here".into(),
         SyncStatus::Error(e) => format!("Sync failed: {e}"),
     }
+}
+
+/// "4:12" for the time left until `expires_at` (Unix ms).
+pub fn time_left(expires_at: i64) -> String {
+    let now = glib::real_time() / 1000;
+    let seconds = ((expires_at - now).max(0) + 999) / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub struct SyncDialog {
+    pub dialog: adw::Dialog,
+    nav: adw::NavigationView,
+    error: gtk::Label,
+    spinner: adw::Spinner,
+    inputs: RefCell<Vec<gtk::Widget>>,
+    status_row: Option<adw::ActionRow>,
+    devices: Option<adw::PreferencesGroup>,
+    device_rows: RefCell<Vec<adw::ActionRow>>,
+    /// This device is the admin device (from the last device list).
+    admin: Cell<bool>,
+    admin_group: Option<adw::PreferencesGroup>,
+    admin_rows: RefCell<Vec<adw::ActionRow>>,
+    /// The page showing a pairing code, while one runs.
+    pairing: RefCell<Option<PairingPage>>,
+    /// A passphrase is on screen: the dialog must not close until it was confirmed.
+    showing_passphrase: Cell<bool>,
+    /// Server and username typed on the first page (not signed in).
+    fields: Option<(adw::EntryRow, adw::EntryRow)>,
+    /// The code shown last (for the tours).
+    last_code: RefCell<Option<String>>,
+    window: Weak<Window>,
+    this: RefCell<Weak<SyncDialog>>,
+}
+
+/// A page waiting for the other device, with the code (if this device shows one).
+struct PairingPage {
+    page: adw::NavigationPage,
+    status: gtk::Label,
+    countdown: gtk::Label,
+    code_box: gtk::Box,
+    timer: Option<glib::SourceId>,
+}
+
+impl Drop for PairingPage {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+    }
+}
+
+fn page(title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
+    page_with(title, content, true)
+}
+
+/// `closable` = false hides the close button (the passphrase page).
+fn page_with(title: &str, content: &impl IsA<gtk::Widget>, closable: bool) -> adw::NavigationPage {
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(
+        &adw::HeaderBar::builder()
+            .show_end_title_buttons(closable)
+            .build(),
+    );
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(content)
+        .build();
+    toolbar.set_content(Some(&scroller));
+    adw::NavigationPage::builder()
+        .title(title)
+        .child(&toolbar)
+        .build()
+}
+
+fn column() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(24)
+        .margin_end(24)
+        .build()
+}
+
+fn nav_row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .activatable(true)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row
+}
+
+fn button(label: &str, suggested: bool) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(label)
+        .use_underline(true)
+        .halign(gtk::Align::End)
+        .build();
+    if suggested {
+        button.add_css_class("suggested-action");
+    }
+    button
+}
+
+/// A QR code drawn in the palette's darkest and lightest colors, with a quiet zone.
+fn qr_widget(payload: &str) -> gtk::Widget {
+    let Ok(matrix) =
+        opennotes_app::opennotes_sync_client::opennotes_sync::pairing::qr_matrix(payload)
+    else {
+        return gtk::Label::new(Some("(no QR code)")).upcast();
+    };
+    let (width, modules) = matrix;
+    let area = gtk::DrawingArea::builder()
+        .content_width(220)
+        .content_height(220)
+        .halign(gtk::Align::Center)
+        .build();
+    let dark =
+        gtk::gdk::RGBA::parse(crate::palette::on_surface(false)).unwrap_or(gtk::gdk::RGBA::BLACK);
+    let light = gtk::gdk::RGBA::parse(crate::palette::surface_container_lowest(false))
+        .unwrap_or(gtk::gdk::RGBA::WHITE);
+    area.set_draw_func(move |_, cr, w, h| {
+        let quiet = 4.0;
+        let cells = width as f64 + 2.0 * quiet;
+        let size = (w.min(h) as f64 / cells).floor().max(1.0);
+        let offset_x = ((w as f64 - size * cells) / 2.0).floor();
+        let offset_y = ((h as f64 - size * cells) / 2.0).floor();
+        cr.set_source_rgba(
+            light.red().into(),
+            light.green().into(),
+            light.blue().into(),
+            1.0,
+        );
+        cr.rectangle(offset_x, offset_y, size * cells, size * cells);
+        let _ = cr.fill();
+        cr.set_source_rgba(
+            dark.red().into(),
+            dark.green().into(),
+            dark.blue().into(),
+            1.0,
+        );
+        for (i, dark) in modules.iter().enumerate() {
+            if *dark {
+                let (x, y) = ((i % width) as f64 + quiet, (i / width) as f64 + quiet);
+                cr.rectangle(offset_x + x * size, offset_y + y * size, size, size);
+            }
+        }
+        let _ = cr.fill();
+    });
+    area.upcast()
 }
 
 impl SyncDialog {
@@ -48,14 +197,6 @@ impl SyncDialog {
         account: Option<&AccountInfo>,
         status: &SyncStatus,
     ) -> Rc<SyncDialog> {
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(24)
-            .margin_end(24)
-            .build();
         let error = gtk::Label::builder()
             .css_classes(["error"])
             .wrap(true)
@@ -63,240 +204,745 @@ impl SyncDialog {
             .visible(false)
             .build();
         let spinner = adw::Spinner::builder().visible(false).build();
+        let nav = adw::NavigationView::new();
+        let dialog = adw::Dialog::builder()
+            .title("Sync")
+            .content_width(480)
+            .child(&nav)
+            .build();
+        let signed_in = account.is_some() && *status != SyncStatus::LoggedOut;
+        let content = column();
+        let mut status_row = None;
+        let mut devices = None;
+        let mut admin_group = None;
+        let mut fields = None;
+        if signed_in {
+            let account = account.expect("signed in");
+            let group = adw::PreferencesGroup::builder()
+                .title("Account")
+                .description("Notes are encrypted on this device before they are sent; the server cannot read them.")
+                .build();
+            group.add(
+                &adw::ActionRow::builder()
+                    .title(&account.username)
+                    .subtitle(&account.server_url)
+                    .css_classes(["property"])
+                    .build(),
+            );
+            let row = adw::ActionRow::builder()
+                .title("Status")
+                .subtitle(status_text(status))
+                .css_classes(["property"])
+                .build();
+            group.add(&row);
+            status_row = Some(row);
+            content.append(&group);
+            content.append(&error);
+            devices = Some(
+                adw::PreferencesGroup::builder()
+                    .title("Devices")
+                    .description(
+                        "The admin device can remove devices and hand its role to another one.",
+                    )
+                    .build(),
+            );
+            content.append(devices.as_ref().unwrap());
+            admin_group = Some(adw::PreferencesGroup::builder().title("Security").build());
+        } else {
+            let group = adw::PreferencesGroup::builder()
+                .title(if account.is_some() { "Add This Device Again" } else { "Sync Your Notes" })
+                .description(
+                    "Your notes are encrypted on this device before they leave it – the server cannot read them.",
+                )
+                .build();
+            let server = adw::EntryRow::builder().title("Server").build();
+            let username = adw::EntryRow::builder().title("Username").build();
+            if let Some(account) = account {
+                server.set_text(&account.server_url);
+                username.set_text(&account.username);
+            }
+            group.add(&server);
+            group.add(&username);
+            content.append(&group);
+            content.append(&error);
+            fields = Some((server, username));
+        }
         let buttons = gtk::Box::builder()
             .spacing(12)
             .halign(gtk::Align::End)
             .build();
         buttons.append(&spinner);
-        let mut inputs: Vec<gtk::Widget> = Vec::new();
-        let mut status_row = None;
-        let mut devices = None;
-        let dialog = adw::Dialog::builder()
-            .title("Sync")
-            .content_width(460)
-            .build();
-        let this_weak: Rc<std::cell::RefCell<Option<std::rc::Weak<SyncDialog>>>> = Rc::default();
 
-        match (account, status) {
-            (Some(account), status) if *status != SyncStatus::LoggedOut => {
-                let group = adw::PreferencesGroup::builder()
-                    .title("Account")
-                    .description("Notes are encrypted on this device before they are sent; the server cannot read them.")
-                    .build();
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title(&account.username)
-                        .subtitle(&account.server_url)
-                        .css_classes(["property"])
-                        .build(),
-                );
-                let row = adw::ActionRow::builder()
-                    .title("Status")
-                    .subtitle(status_text(status))
-                    .css_classes(["property"])
-                    .build();
-                group.add(&row);
-                status_row = Some(row);
-                content.append(&group);
-                content.append(&error);
-                devices = Some(
-                    adw::PreferencesGroup::builder()
-                        .title("Devices")
-                        .description("Removing a device logs it out; its notes stay on it.")
-                        .build(),
-                );
-
-                let sync_now = gtk::Button::with_mnemonic("_Sync Now");
-                let w = Rc::downgrade(window);
-                sync_now.connect_clicked(move |_| {
-                    if let Some(w) = w.upgrade() {
-                        w.sync_now();
-                    }
-                });
-                let logout = gtk::Button::builder()
-                    .label("_Log Out")
-                    .use_underline(true)
-                    .css_classes(["destructive-action"])
-                    .build();
-                let w = Rc::downgrade(window);
-                logout.connect_clicked(move |button| {
-                    let Some(w) = w.upgrade() else { return };
-                    let confirm = adw::AlertDialog::new(
-                        Some("Log Out of Sync?"),
-                        Some("This device stops syncing. Its notes stay here; the other devices keep theirs."),
-                    );
-                    confirm.add_responses(&[("cancel", "_Cancel"), ("logout", "_Log Out")]);
-                    confirm.set_response_appearance("logout", adw::ResponseAppearance::Destructive);
-                    let w2 = Rc::downgrade(&w);
-                    confirm.connect_response(Some("logout"), move |_, _| {
-                        if let Some(w) = w2.upgrade() {
-                            w.sync_logout();
-                        }
-                    });
-                    confirm.present(Some(button));
-                });
-                buttons.append(&logout);
-                buttons.append(&sync_now);
-            }
-            (account, _) => {
-                let group = adw::PreferencesGroup::builder()
-                    .title(if account.is_some() { "Log In Again" } else { "Sync Your Notes" })
-                    .description(
-                        "Your notes are encrypted on this device before they leave it – the server cannot read them. \
-                         Use the same password on all your devices; it also becomes this device's encryption password.",
-                    )
-                    .build();
-                let server = adw::EntryRow::builder().title("Server").build();
-                let username = adw::EntryRow::builder().title("Username").build();
-                if let Some(account) = account {
-                    server.set_text(&account.server_url);
-                    username.set_text(&account.username);
-                }
-                let password = adw::PasswordEntryRow::builder().title("Password").build();
-                group.add(&server);
-                group.add(&username);
-                group.add(&password);
-                content.append(&group);
-
-                let new_group = adw::PreferencesGroup::builder()
-                    .description(
-                        "If you forget the password, notes cannot be recovered on new devices.",
-                    )
-                    .visible(false)
-                    .build();
-                let repeat = adw::PasswordEntryRow::builder()
-                    .title("Repeat Password")
-                    .build();
-                let invite = adw::EntryRow::builder()
-                    .title("Invite Code (if the server asks for one)")
-                    .build();
-                new_group.add(&repeat);
-                new_group.add(&invite);
-                content.append(&new_group);
-                content.append(&error);
-
-                // One mode at a time, one action button: logging in and creating an account must
-                // never be confused (a login to a server without the account fails confusingly).
-                let login_mode = gtk::ToggleButton::with_mnemonic("_Log in");
-                login_mode.set_active(true);
-                let create_mode = gtk::ToggleButton::with_mnemonic("_New account");
-                create_mode.set_group(Some(&login_mode));
-                let modes = gtk::Box::builder()
-                    .css_classes(["linked"])
-                    .halign(gtk::Align::Center)
-                    .homogeneous(true)
-                    .build();
-                modes.append(&login_mode);
-                modes.append(&create_mode);
-                content.prepend(&modes);
-                let action = gtk::Button::builder()
-                    .label("Log In")
-                    .css_classes(["suggested-action"])
-                    .build();
-                {
-                    let (action, new_group, error) =
-                        (action.clone(), new_group.clone(), error.clone());
-                    create_mode.connect_toggled(move |button| {
-                        let creating = button.is_active();
-                        new_group.set_visible(creating);
-                        action.set_label(if creating { "Create Account" } else { "Log In" });
-                        error.set_visible(false);
-                    });
-                }
-                for widget in [
-                    server.upcast_ref::<gtk::Widget>(),
-                    username.upcast_ref(),
-                    password.upcast_ref(),
-                    repeat.upcast_ref(),
-                    invite.upcast_ref(),
-                    login_mode.upcast_ref(),
-                    create_mode.upcast_ref(),
-                    action.upcast_ref(),
-                ] {
-                    inputs.push(widget.clone());
-                }
-                // Enter in any field runs the action of the current mode.
-                for row in [&server, &username, &invite] {
-                    let action = action.clone();
-                    row.connect_entry_activated(move |_| action.emit_clicked());
-                }
-                for row in [&password, &repeat] {
-                    let action = action.clone();
-                    row.connect_entry_activated(move |_| action.emit_clicked());
-                }
-                let fields = (server, username, password, repeat, invite, create_mode);
-                let (w, handle) = (Rc::downgrade(window), this_weak.clone());
-                action.connect_clicked(move |_| {
-                    let (Some(w), Some(this)) = (
-                        w.upgrade(),
-                        handle.borrow().as_ref().and_then(|h| h.upgrade()),
-                    ) else {
-                        return;
-                    };
-                    let (server, username, password, repeat, invite, create_mode) = &fields;
-                    if let Some(problem) = check(&server.text(), &username.text(), &password.text())
-                    {
-                        return this.show_error(problem);
-                    }
-                    if !create_mode.is_active() {
-                        this.creating.set(false);
-                        this.set_busy(true);
-                        return w.sync_login(&server.text(), &username.text(), &password.text());
-                    }
-                    if password.text().chars().count() < 8 {
-                        return this.show_error(
-                            "Use a password with at least 8 characters for a new account.",
-                        );
-                    }
-                    if password.text() != repeat.text() {
-                        return this.show_error("The passwords do not match.");
-                    }
-                    this.creating.set(true);
-                    this.set_busy(true);
-                    let invite = invite.text();
-                    w.sync_register(
-                        &server.text(),
-                        &username.text(),
-                        &password.text(),
-                        Some(invite.as_str()).filter(|i| !i.trim().is_empty()),
-                    );
-                });
-                buttons.append(&action);
-            }
-        }
-        content.append(&buttons);
-        if let Some(group) = &devices {
-            content.append(group);
-        }
-
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        toolbar.set_content(Some(&content));
-        dialog.set_child(Some(&toolbar));
         let this = Rc::new(SyncDialog {
             dialog,
+            nav,
             error,
             spinner,
-            inputs,
+            inputs: RefCell::default(),
             status_row,
-            creating: Default::default(),
             devices,
-            device_rows: Default::default(),
+            device_rows: RefCell::default(),
+            admin: Cell::new(false),
+            admin_group,
+            admin_rows: RefCell::default(),
+            pairing: RefCell::default(),
+            showing_passphrase: Cell::new(false),
+            fields,
+            last_code: RefCell::default(),
             window: Rc::downgrade(window),
+            this: RefCell::default(),
         });
+        *this.this.borrow_mut() = Rc::downgrade(&this);
+        if signed_in {
+            this.build_signed_in(&content, &buttons);
+        } else {
+            this.build_join(&content);
+        }
+        content.append(&buttons);
+        this.nav.add(&page("Sync", &content));
         this.set_devices(&Ok(Vec::new()));
-        *this_weak.borrow_mut() = Some(Rc::downgrade(&this));
+        let weak = Rc::downgrade(&this);
+        this.nav.connect_popped(move |_, popped| {
+            // Leaving a waiting page cancels its pairing.
+            let Some(this) = weak.upgrade() else { return };
+            let running = this
+                .pairing
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.page == *popped);
+            if running {
+                this.pairing.borrow_mut().take();
+                this.with_sync(|s| s.cancel_pairing());
+                this.set_busy(false);
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.dialog.connect_closed(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.pairing.borrow_mut().take().is_some()
+            {
+                this.with_sync(|s| s.cancel_pairing());
+            }
+        });
         this.dialog.present(Some(&window.window));
         this
     }
 
+    fn with_sync(&self, f: impl FnOnce(&opennotes_app::sync::SyncWorker)) {
+        if let Some(window) = self.window.upgrade() {
+            window.with_sync(f);
+        }
+    }
+
+    fn weak(&self) -> Weak<SyncDialog> {
+        self.this.borrow().clone()
+    }
+
+    /// Server and username from the first page, or why they are missing.
+    fn server_and_user(&self) -> Option<(String, String)> {
+        let (server, username) = self.fields.as_ref()?;
+        let (server, username) = (
+            server.text().trim().to_owned(),
+            username.text().trim().to_owned(),
+        );
+        if server.is_empty() {
+            self.show_error("Enter the address of your sync server, e.g. notes.example.org.");
+            None
+        } else if username.is_empty() {
+            self.show_error("Enter the username of the account.");
+            None
+        } else {
+            self.error.set_visible(false);
+            Some((server, username))
+        }
+    }
+
+    /// First page without sync: ways to add this device, or create an account.
+    fn build_join(&self, content: &gtk::Box) {
+        let add = adw::PreferencesGroup::builder()
+            .title("Add This Device to an Account")
+            .build();
+        let enter = nav_row(
+            "Enter a Code",
+            "Open Sync on a device that already syncs and choose “Add Device”",
+            "input-keyboard-symbolic",
+        );
+        let show = nav_row(
+            "Show a Code",
+            "For a phone that already syncs to scan or type",
+            "view-grid-symbolic",
+        );
+        let passphrase = nav_row(
+            "Use the Recovery Passphrase",
+            "If no other device is at hand",
+            "dialog-password-symbolic",
+        );
+        add.add(&enter);
+        add.add(&show);
+        add.add(&passphrase);
+        content.append(&add);
+        let create = adw::PreferencesGroup::builder()
+            .title("New Account")
+            .build();
+        let new = nav_row(
+            "Create an Account",
+            "This device becomes its admin device",
+            "list-add-symbolic",
+        );
+        create.add(&new);
+        content.append(&create);
+
+        let weak = self.weak();
+        enter.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.server_and_user().is_some()
+            {
+                this.push_code_entry(false);
+            }
+        });
+        let weak = self.weak();
+        show.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade()
+                && let Some((server, username)) = this.server_and_user()
+            {
+                this.push_pairing_page("Show a Code", "Waiting for the other device…");
+                this.with_sync(|s| s.pair_show_code(&server, &username));
+            }
+        });
+        let weak = self.weak();
+        passphrase.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.server_and_user().is_some()
+            {
+                this.push_passphrase_entry(false);
+            }
+        });
+        let weak = self.weak();
+        new.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.server_and_user().is_some()
+            {
+                this.push_create();
+            }
+        });
+    }
+
+    /// First page with sync: add a device, security, log out.
+    fn build_signed_in(&self, content: &gtk::Box, buttons: &gtk::Box) {
+        let add = adw::PreferencesGroup::builder()
+            .title("Add a Device")
+            .build();
+        let show = nav_row(
+            "Show a Code",
+            "The new device scans the QR code or types the code",
+            "view-grid-symbolic",
+        );
+        let enter = nav_row(
+            "Enter the New Device’s Code",
+            "If the new device shows a code (e.g. a computer without a camera)",
+            "input-keyboard-symbolic",
+        );
+        add.add(&show);
+        add.add(&enter);
+        content.append(&add);
+        if let Some(group) = &self.admin_group {
+            content.append(group);
+        }
+        let weak = self.weak();
+        show.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.push_pairing_page("Add a Device", "Waiting for the new device…");
+                this.with_sync(|s| s.pair_offer());
+            }
+        });
+        let weak = self.weak();
+        enter.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.push_code_entry(true);
+            }
+        });
+
+        let sync_now = gtk::Button::with_mnemonic("_Sync Now");
+        let weak = self.weak();
+        sync_now.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade()
+                && let Some(w) = this.window.upgrade()
+            {
+                w.sync_now();
+            }
+        });
+        let logout = gtk::Button::builder()
+            .label("_Log Out")
+            .use_underline(true)
+            .css_classes(["destructive-action"])
+            .build();
+        let weak = self.weak();
+        logout.connect_clicked(move |button| {
+            let Some(this) = weak.upgrade() else { return };
+            let confirm = adw::AlertDialog::new(
+                Some("Log Out of Sync?"),
+                Some("This device stops syncing. Its notes stay here; the other devices keep theirs."),
+            );
+            confirm.add_responses(&[("cancel", "_Cancel"), ("logout", "_Log Out")]);
+            confirm.set_response_appearance("logout", adw::ResponseAppearance::Destructive);
+            let window = this.window.clone();
+            confirm.connect_response(Some("logout"), move |_, _| {
+                if let Some(w) = window.upgrade() {
+                    w.with_sync(|s| s.logout());
+                }
+            });
+            confirm.present(Some(button));
+        });
+        buttons.append(&logout);
+        buttons.append(&sync_now);
+    }
+
+    /// The security rows depend on whether this is the admin device.
+    fn update_admin_rows(&self) {
+        let Some(group) = &self.admin_group else {
+            return;
+        };
+        for row in self.admin_rows.borrow_mut().drain(..) {
+            group.remove(&row);
+        }
+        let row = if self.admin.get() {
+            let row = nav_row(
+                "Regenerate Passphrase and Key",
+                "If the passphrase is lost or someone else may know it",
+                "view-refresh-symbolic",
+            );
+            let weak = self.weak();
+            row.connect_activated(move |row| {
+                if let Some(this) = weak.upgrade() {
+                    this.confirm_regenerate(row);
+                }
+            });
+            row
+        } else {
+            let row = nav_row(
+                "Become the Admin Device",
+                "With the recovery passphrase, e.g. if the admin device is lost",
+                "security-high-symbolic",
+            );
+            let weak = self.weak();
+            row.connect_activated(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.push_passphrase_entry(true);
+                }
+            });
+            row
+        };
+        group.add(&row);
+        self.admin_rows.borrow_mut().push(row);
+    }
+
+    fn confirm_regenerate(&self, anchor: &impl IsA<gtk::Widget>) {
+        let confirm = adw::AlertDialog::new(
+            Some("Regenerate Passphrase and Key?"),
+            Some(
+                "You get a new recovery passphrase; the old one stops working. Everything on the server is \
+                 encrypted again with a new key, which your devices pick up on their own.",
+            ),
+        );
+        confirm.add_responses(&[("cancel", "_Cancel"), ("regenerate", "_Regenerate")]);
+        confirm.set_response_appearance("regenerate", adw::ResponseAppearance::Destructive);
+        let weak = self.weak();
+        confirm.connect_response(Some("regenerate"), move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                this.set_busy(true);
+                this.with_sync(|s| s.regenerate());
+            }
+        });
+        confirm.present(Some(anchor));
+    }
+
+    /// Type a pairing code: the one a synced device shows (`signed_in` = false) or the one a new
+    /// device shows.
+    fn push_code_entry(&self, signed_in: bool) {
+        let content = column();
+        let group = adw::PreferencesGroup::builder()
+            .description(if signed_in {
+                "Enter the 8 characters the new device shows under its QR code."
+            } else {
+                "On a device that already syncs, open Sync and choose “Add Device”, then type the 8 characters shown under the QR code."
+            })
+            .build();
+        let code = adw::EntryRow::builder()
+            .title("Code, e.g. K7QM-4XPA")
+            .build();
+        group.add(&code);
+        content.append(&group);
+        let go = button(if signed_in { "_Continue" } else { "_Join" }, true);
+        content.append(&go);
+        let page = page("Enter a Code", &content);
+        self.nav.push(&page);
+        code.grab_focus();
+        let weak = self.weak();
+        let submit = move |code: &adw::EntryRow| {
+            let Some(this) = weak.upgrade() else { return };
+            let text = code.text();
+            if opennotes_app::opennotes_sync_client::opennotes_sync::pairing::normalize_code(&text)
+                .is_none()
+            {
+                return this.toast("The code has 8 letters and digits, e.g. K7QM-4XPA.");
+            }
+            if signed_in {
+                this.push_pairing_page("Add a Device", "Connecting…");
+                this.with_sync(|s| s.pair_accept(&text));
+            } else if let Some((server, username)) = this.server_and_user() {
+                this.push_pairing_page("Join", "Connecting…");
+                this.with_sync(|s| s.pair_join(&server, &username, &text));
+            }
+        };
+        let (submit2, code2) = (submit.clone(), code.clone());
+        go.connect_clicked(move |_| submit2(&code2));
+        code.connect_entry_activated(move |c| submit(c));
+    }
+
+    /// Type the recovery passphrase: to log in (`takeover` = false) or to become the admin
+    /// device.
+    fn push_passphrase_entry(&self, takeover: bool) {
+        let content = column();
+        content.append(
+            &gtk::Label::builder()
+                .label(if takeover {
+                    "Type the 12 words of the recovery passphrase to make this the admin device."
+                } else {
+                    "Type the 12 words of the account’s recovery passphrase. The first 4 letters of each word are enough."
+                })
+                .wrap(true)
+                .xalign(0.0)
+                .build(),
+        );
+        let text = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::Word)
+            .accepts_tab(false)
+            .top_margin(10)
+            .bottom_margin(10)
+            .left_margin(10)
+            .right_margin(10)
+            .css_classes(["card"])
+            .height_request(96)
+            .build();
+        content.append(&text);
+        let error = gtk::Label::builder()
+            .css_classes(["error"])
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .build();
+        content.append(&error);
+        let go = button(
+            if takeover {
+                "_Become Admin Device"
+            } else {
+                "_Log In"
+            },
+            true,
+        );
+        content.append(&go);
+        self.nav.push(&page("Recovery Passphrase", &content));
+        text.grab_focus();
+        let weak = self.weak();
+        go.connect_clicked(move |go| {
+            let Some(this) = weak.upgrade() else { return };
+            let buffer = text.buffer();
+            let words = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            if let Err(e) =
+                opennotes_app::opennotes_sync_client::opennotes_sync::keys::Passphrase::parse(
+                    &words,
+                )
+            {
+                let message = match e {
+                    opennotes_app::opennotes_core::Error::InvalidData(m) => m,
+                    other => other.to_string(),
+                };
+                error.set_label(&message);
+                error.set_visible(true);
+                return;
+            }
+            error.set_visible(false);
+            go.set_sensitive(false);
+            this.nav.pop();
+            this.set_busy(true);
+            if takeover {
+                this.with_sync(|s| s.take_over_admin(&words));
+            } else if let Some((server, username)) = this.server_and_user() {
+                this.with_sync(|s| s.login(&server, &username, &words));
+            }
+        });
+    }
+
+    fn push_create(&self) {
+        let content = column();
+        let group = adw::PreferencesGroup::builder()
+            .description(
+                "You’ll get a recovery passphrase of 12 words. It is shown only once: write it down. \
+                 Other devices join with a code, so you need it only if all your devices are lost.",
+            )
+            .build();
+        let invite = adw::EntryRow::builder()
+            .title("Invite Code (if the server asks for one)")
+            .build();
+        group.add(&invite);
+        content.append(&group);
+        let go = button("_Create Account", true);
+        content.append(&go);
+        self.nav.push(&page("New Account", &content));
+        let weak = self.weak();
+        let create = move |invite: &adw::EntryRow| {
+            let Some(this) = weak.upgrade() else { return };
+            let Some((server, username)) = this.server_and_user() else {
+                return;
+            };
+            let invite = invite.text();
+            this.nav.pop();
+            this.set_busy(true);
+            this.with_sync(|s| {
+                s.register(
+                    &server,
+                    &username,
+                    Some(invite.as_str()).filter(|i| !i.trim().is_empty()),
+                )
+            });
+        };
+        let (create2, invite2) = (create.clone(), invite.clone());
+        go.connect_clicked(move |_| create2(&invite2));
+        invite.connect_entry_activated(move |i| create(i));
+    }
+
+    /// A page waiting for the other device; the code appears with [`PairingEvent::Code`].
+    fn push_pairing_page(&self, title: &str, status: &str) {
+        let content = column();
+        let code_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .visible(false)
+            .build();
+        content.append(&code_box);
+        let countdown = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .visible(false)
+            .build();
+        content.append(&countdown);
+        let status_label = gtk::Label::builder()
+            .label(status)
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .build();
+        let waiting = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .build();
+        waiting.append(&adw::Spinner::new());
+        waiting.append(&status_label);
+        content.append(&waiting);
+        let page = page(title, &content);
+        self.nav.push(&page);
+        self.set_busy(true);
+        *self.pairing.borrow_mut() = Some(PairingPage {
+            page,
+            status: status_label,
+            countdown,
+            code_box,
+            timer: None,
+        });
+    }
+
+    fn show_code(&self, code: &PairingCode) {
+        *self.last_code.borrow_mut() = Some(code.code.clone());
+        let mut pairing = self.pairing.borrow_mut();
+        let Some(page) = pairing.as_mut() else { return };
+        while let Some(child) = page.code_box.first_child() {
+            page.code_box.remove(&child);
+        }
+        page.code_box.append(&qr_widget(&code.qr_payload));
+        page.code_box.append(
+            &gtk::Label::builder()
+                .label(&code.code)
+                .selectable(true)
+                .css_classes(["pairing-code"])
+                .build(),
+        );
+        page.code_box.append(
+            &gtk::Label::builder()
+                .label("Scan the QR code with the other device, or type the code there.")
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        page.code_box.set_visible(true);
+        page.countdown.set_visible(true);
+        let expires = code.expires_at;
+        let (countdown, status) = (page.countdown.clone(), page.status.clone());
+        let weak = self.weak();
+        let tick = move || {
+            countdown.set_label(&format!("Valid for {}", time_left(expires)));
+            if glib::real_time() / 1000 >= expires {
+                countdown.set_label("The code has expired.");
+                status.set_label("Go back and start again for a new code.");
+                if let Some(this) = weak.upgrade() {
+                    this.with_sync(|s| s.cancel_pairing());
+                }
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        };
+        tick();
+        if let Some(timer) = page.timer.take() {
+            timer.remove();
+        }
+        page.timer = Some(glib::timeout_add_seconds_local(1, tick));
+    }
+
+    /// Answers of a running pairing.
+    pub fn on_pairing(&self, event: PairingEvent) {
+        match event {
+            PairingEvent::Code(code) => self.show_code(&code),
+            PairingEvent::Request(name) => {
+                if let Some(page) = self.pairing.borrow().as_ref() {
+                    page.status.set_label(&format!("“{name}” asks to join…"));
+                }
+                let confirm = adw::AlertDialog::new(
+                    Some(&format!("Add “{name}”?")),
+                    Some("It will sync all your notes. Only continue if this is your device."),
+                );
+                confirm.add_responses(&[("cancel", "_Cancel"), ("add", "_Add Device")]);
+                confirm.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+                let weak = self.weak();
+                confirm.connect_response(None, move |_, response| {
+                    if let Some(this) = weak.upgrade() {
+                        let approve = response == "add";
+                        this.with_sync(|s| s.answer_pairing(approve));
+                        if !approve {
+                            this.pairing.borrow_mut().take();
+                            while this.nav.navigation_stack().n_items() > 1 {
+                                this.nav.pop();
+                            }
+                            this.set_busy(false);
+                        }
+                    }
+                });
+                confirm.present(Some(&self.dialog));
+            }
+            PairingEvent::Done => {
+                self.pairing.borrow_mut().take();
+                self.set_busy(false);
+                // The new side closes with the account event; the signed-in side goes back.
+                while self.nav.navigation_stack().n_items() > 1 {
+                    self.nav.pop();
+                }
+                self.toast("The device was added");
+            }
+            PairingEvent::Failed(message) => {
+                self.pairing.borrow_mut().take();
+                while self.nav.navigation_stack().n_items() > 1 {
+                    self.nav.pop();
+                }
+                self.show_error(&message);
+            }
+        }
+    }
+
+    pub fn showing_passphrase(&self) -> bool {
+        self.showing_passphrase.get()
+    }
+
+    /// Shows a recovery passphrase once; the dialog stays until the user confirms saving it.
+    pub fn show_passphrase(&self, words: &[String], regenerated: bool) {
+        self.set_busy(false);
+        self.showing_passphrase.set(true);
+        self.dialog.set_can_close(false);
+        let content = column();
+        content.append(
+            &gtk::Label::builder()
+                .label(
+                    "Write these 12 words down and keep them in a safe place. They are shown only now. \
+                     You need them only if all your devices are lost – other devices join with a code.",
+                )
+                .wrap(true)
+                .xalign(0.0)
+                .build(),
+        );
+        if regenerated {
+            content.append(
+                &gtk::Label::builder()
+                    .label("The old passphrase no longer works.")
+                    .wrap(true)
+                    .xalign(0.0)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+        let grid = gtk::Grid::builder()
+            .column_spacing(24)
+            .row_spacing(10)
+            .column_homogeneous(true)
+            .css_classes(["card"])
+            .margin_top(6)
+            .build();
+        for (i, word) in words.iter().enumerate() {
+            let label = gtk::Label::builder()
+                .label(format!("{:>2}  {word}", i + 1))
+                .xalign(0.0)
+                .css_classes(["monospace"])
+                .margin_top(if i % 4 == 0 { 14 } else { 0 })
+                .margin_bottom(if i % 4 == 3 { 14 } else { 0 })
+                .margin_start(16)
+                .build();
+            grid.attach(&label, (i / 4) as i32, (i % 4) as i32, 1, 1);
+        }
+        content.append(&grid);
+        let copy = gtk::Button::builder()
+            .label("_Copy")
+            .use_underline(true)
+            .halign(gtk::Align::Start)
+            .build();
+        let text = words.join(" ");
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&text);
+            button.set_label("Copied");
+        });
+        content.append(&copy);
+        let saved = gtk::CheckButton::with_mnemonic("I have _saved my passphrase in a safe place");
+        content.append(&saved);
+        let done = button("_Done", true);
+        done.set_sensitive(false);
+        saved.connect_toggled({
+            let done = done.clone();
+            move |check| done.set_sensitive(check.is_active())
+        });
+        content.append(&done);
+        let page = page_with("Recovery Passphrase", &content, false);
+        page.set_can_pop(false);
+        self.nav.push(&page);
+        let weak = self.weak();
+        done.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.showing_passphrase.set(false);
+                this.dialog.set_can_close(true);
+                this.dialog.close();
+            }
+        });
+    }
+
+    fn toast(&self, message: &str) {
+        if let Some(w) = self.window.upgrade() {
+            w.toast(message);
+        }
+    }
+
     pub fn show_error(&self, message: &str) {
         self.set_busy(false);
-        let message = if !self.creating.get() && message == "wrong username or password" {
-            "Wrong username or password. No account on this server yet? Choose “New account” above."
-                .to_owned()
+        let message = if message == "wrong username or passphrase" {
+            "Wrong username or passphrase.".to_owned()
         } else {
-            message.to_owned()
+            let mut message = message.to_owned();
+            if let Some(first) = message.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            message
         };
         self.error.set_label(&message);
         self.error.set_visible(true);
@@ -307,12 +953,12 @@ impl SyncDialog {
         if busy {
             self.error.set_visible(false);
         }
-        for input in &self.inputs {
+        for input in self.inputs.borrow().iter() {
             input.set_sensitive(!busy);
         }
     }
 
-    /// Shows the account's devices, each other device with a button to remove it.
+    /// Shows the account's devices; the admin device gets a menu on the others.
     pub fn set_devices(&self, devices: &Result<Vec<DeviceInfo>, String>) {
         let Some(group) = &self.devices else { return };
         for row in self.device_rows.borrow_mut().drain(..) {
@@ -329,8 +975,10 @@ impl SyncDialog {
                 vec![adw::ActionRow::builder().title("Loading…").build()]
             }
             Ok(list) => {
+                self.admin.set(list.iter().any(|d| d.current && d.admin));
+                self.update_admin_rows();
                 let mut list = list.clone();
-                list.sort_by_key(|d| (!d.current, -d.last_seen_at));
+                list.sort_by_key(|d| (!d.current, !d.admin, -d.last_seen_at));
                 list.iter().map(|d| self.device_row(d)).collect()
             }
         };
@@ -338,10 +986,11 @@ impl SyncDialog {
             group.add(&row);
             self.device_rows.borrow_mut().push(row);
         }
+        self.set_busy(false);
     }
 
     fn device_row(&self, device: &DeviceInfo) -> adw::ActionRow {
-        let subtitle = if device.current {
+        let mut subtitle = if device.current {
             "This device".to_owned()
         } else {
             let seen = glib::DateTime::from_unix_local(device.last_seen_at / 1000)
@@ -351,6 +1000,9 @@ impl SyncDialog {
                 .unwrap_or_default();
             format!("Last seen {seen}")
         };
+        if device.admin {
+            subtitle.push_str(" · Admin device");
+        }
         // Desktop clients call themselves "Open Notes on <host>".
         let icon = if device.name.starts_with("Open Notes on") {
             "computer-symbolic"
@@ -362,49 +1014,127 @@ impl SyncDialog {
             .subtitle(subtitle)
             .build();
         row.add_prefix(&gtk::Image::from_icon_name(icon));
-        if !device.current {
-            let remove = gtk::Button::builder()
-                .icon_name("list-remove-symbolic")
-                .tooltip_text("Remove Device")
+        if device.admin {
+            let badge = gtk::Image::from_icon_name("security-high-symbolic");
+            badge.set_tooltip_text(Some("Admin device"));
+            row.add_suffix(&badge);
+        }
+        if self.admin.get() && !device.current {
+            let menu = gtk::gio::Menu::new();
+            menu.append(Some("Make Admin Device"), Some("device.admin"));
+            menu.append(Some("Remove…"), Some("device.remove"));
+            let more = gtk::MenuButton::builder()
+                .icon_name("view-more-symbolic")
+                .menu_model(&menu)
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
+                .tooltip_text("Device Options")
                 .build();
-            let (id, name, window) = (device.id.clone(), device.name.clone(), self.window.clone());
-            remove.connect_clicked(move |button| {
-                let confirm = adw::AlertDialog::new(
-                    Some(&format!("Remove “{name}”?")),
-                    Some("The device is logged out and stops syncing. Its notes stay on it; it can join again with the account password."),
-                );
-                confirm.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
-                confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-                let (id, window) = (id.clone(), window.clone());
-                confirm.connect_response(Some("remove"), move |_, _| {
-                    if let Some(w) = window.upgrade() {
-                        w.sync_remove_device(&id);
-                    }
-                });
-                confirm.present(Some(button));
+            let actions = gtk::gio::SimpleActionGroup::new();
+            let admin = gtk::gio::SimpleAction::new("admin", None);
+            let (id, name, weak) = (device.id.clone(), device.name.clone(), self.weak());
+            admin.connect_activate({
+                let (id, weak, name, more) = (id.clone(), weak.clone(), name.clone(), more.clone());
+                move |_, _| {
+                    let Some(this) = weak.upgrade() else { return };
+                    let confirm = adw::AlertDialog::new(
+                        Some(&format!("Make “{name}” the Admin Device?")),
+                        Some("Only the admin device can remove devices and regenerate the passphrase. This device can take the role back with the passphrase."),
+                    );
+                    confirm.add_responses(&[("cancel", "_Cancel"), ("admin", "_Make Admin")]);
+                    let (id, weak) = (id.clone(), Rc::downgrade(&this));
+                    confirm.connect_response(Some("admin"), move |_, _| {
+                        if let Some(this) = weak.upgrade() {
+                            this.set_busy(true);
+                            this.with_sync(|s| s.set_admin(&id));
+                        }
+                    });
+                    confirm.present(Some(&more));
+                }
             });
-            row.add_suffix(&remove);
+            let remove = gtk::gio::SimpleAction::new("remove", None);
+            remove.connect_activate({
+                let more = more.clone();
+                move |_, _| {
+                    let Some(this) = weak.upgrade() else { return };
+                    let confirm = adw::AlertDialog::new(
+                        Some(&format!("Remove “{name}”?")),
+                        Some(
+                            "It stops syncing; its notes stay on it. If it may have been lost or stolen, also \
+                             regenerate the passphrase and key so it can’t read what is on the server.",
+                        ),
+                    );
+                    confirm.add_responses(&[
+                        ("cancel", "_Cancel"),
+                        ("remove", "_Remove"),
+                        ("both", "Remove and _Regenerate"),
+                    ]);
+                    confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                    confirm.set_response_appearance("both", adw::ResponseAppearance::Destructive);
+                    let (id, weak) = (id.clone(), Rc::downgrade(&this));
+                    confirm.connect_response(None, move |_, response| {
+                        let Some(this) = weak.upgrade() else { return };
+                        if response == "cancel" {
+                            return;
+                        }
+                        this.set_busy(true);
+                        this.with_sync(|s| {
+                            s.remove_device(&id);
+                            if response == "both" {
+                                s.regenerate();
+                            }
+                        });
+                    });
+                    confirm.present(Some(&more));
+                }
+            });
+            actions.add_action(&admin);
+            actions.add_action(&remove);
+            more.insert_action_group("device", Some(&actions));
+            row.add_suffix(&more);
         }
         row
+    }
+
+    /// For the tours: types server and username (if given) and activates the row titled `row`
+    /// on the visible page.
+    #[doc(hidden)]
+    pub fn test_activate(&self, server: Option<(&str, &str)>, row: &str) {
+        if let (Some((url, user)), Some((s, u))) = (server, &self.fields) {
+            s.set_text(url);
+            u.set_text(user);
+        }
+        fn find(widget: &gtk::Widget, title: &str) -> Option<adw::ActionRow> {
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(row) = c.downcast_ref::<adw::ActionRow>()
+                    && row.title() == title
+                {
+                    return Some(row.clone());
+                }
+                if let Some(found) = find(&c, title) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        if let Some(page) = self.nav.visible_page()
+            && let Some(row) = find(page.upcast_ref(), row)
+        {
+            row.emit_activate();
+        }
+    }
+
+    /// For the tours: the pairing code on screen.
+    #[doc(hidden)]
+    pub fn test_code(&self) -> Option<String> {
+        self.last_code.borrow().clone()
     }
 
     pub fn set_status(&self, status: &SyncStatus) {
         if let Some(row) = &self.status_row {
             row.set_subtitle(&status_text(status));
         }
-    }
-}
-
-fn check(server: &str, username: &str, password: &str) -> Option<&'static str> {
-    if server.trim().is_empty() {
-        Some("Enter the address of your sync server, e.g. notes.example.org.")
-    } else if username.trim().is_empty() {
-        Some("Enter a username.")
-    } else if password.is_empty() {
-        Some("Enter your password.")
-    } else {
-        None
     }
 }

@@ -1,4 +1,4 @@
-//! The Open Notes sync server (spec/SYNC.md, decision 0005/0008): stores end-to-end encrypted
+//! The Open Notes sync server (spec/SYNC.md, decisions 0005, 0008 and 0011): stores end-to-end encrypted
 //! envelopes and blobs per account, orders them with compare-and-swap and notifies devices over
 //! WebSockets. It never sees note content.
 //!
@@ -51,6 +51,15 @@ impl AppState {
         })?;
         let blobs = blobs::FileBlobStore::new(&config.blob_dir)
             .map_err(|e| format!("cannot open {}: {e}", config.blob_dir.display()))?;
+        if storage.was_reset() {
+            // Protocol 1 data can't be read with protocol 2 keys (decision 0011).
+            tracing::warn!(
+                "the database held protocol 1 accounts; they were removed, devices have to set up sync again"
+            );
+            blobs
+                .delete_all()
+                .map_err(|e| format!("cannot delete old blobs: {e}"))?;
+        }
         let secret = storage.server_secret().map_err(|e| e.to_string())?;
         let (sender, receiver) = watch::channel(false);
         let dummy_hash = auth::hash_auth_key(&[0; 32], &config.auth_hash);

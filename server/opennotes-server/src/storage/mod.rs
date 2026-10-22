@@ -6,7 +6,7 @@ mod sqlite;
 
 pub use sqlite::SqliteStorage;
 
-use opennotes_sync::protocol::{Envelope, PullResponse, PushResult};
+use opennotes_sync::protocol::{Envelope, PullResponse, PushResult, StaleResponse};
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
@@ -33,11 +33,14 @@ impl std::error::Error for StorageError {}
 pub struct Account {
     pub id: String,
     pub username: String,
-    /// Argon2id PHC string of the auth key.
+    /// Argon2id PHC string of the auth key (derived from the recovery passphrase).
     pub auth_hash: String,
-    /// The wrapped account key as JSON.
-    pub wrapped_key: String,
-    pub admin: bool,
+    /// The wrapped keyring as JSON.
+    pub keyring: String,
+    pub key_version: u32,
+    pub admin_device_id: Option<String>,
+    /// May create invites (the first account of the server).
+    pub server_admin: bool,
     pub seq: i64,
     pub created_at: i64,
 }
@@ -47,19 +50,35 @@ pub struct Device {
     pub id: String,
     pub account_id: String,
     pub name: String,
+    /// X25519 public key (Base64).
+    pub public_key: String,
     pub created_at: i64,
     pub last_seen_at: i64,
+}
+
+/// A device's key box as JSON, and the key version it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredKeyBox {
+    pub key_box: String,
+    pub key_version: u32,
 }
 
 pub struct NewAccount<'a> {
     pub username: &'a str,
     pub auth_hash: &'a str,
-    pub wrapped_key: &'a str,
+    pub keyring: &'a str,
+    pub key_version: u32,
     /// SHA-256 of the normalized invite code, if one is needed.
     pub invite_hash: Option<&'a [u8]>,
-    pub device_name: &'a str,
-    pub token_hash: &'a [u8],
+    pub device: NewDevice<'a>,
     pub now: i64,
+}
+
+pub struct NewDevice<'a> {
+    pub name: &'a str,
+    pub public_key: &'a str,
+    pub key_box: Option<StoredKeyBox>,
+    pub token_hash: &'a [u8],
 }
 
 /// Validated envelope to store (ciphertext decoded).
@@ -68,11 +87,61 @@ pub struct IncomingEnvelope {
     pub id: String,
     pub kind: String,
     pub revision: i64,
+    pub key_version: u32,
     pub base_revision: i64,
     pub deleted: bool,
     /// Unix ms after which the record is deleted for good (clips).
     pub expires_at: Option<i64>,
     pub ciphertext: Vec<u8>,
+}
+
+/// Which side created a pairing (spec/SYNC.md, "Pairing").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingSide {
+    SignedIn,
+    New,
+}
+
+impl PairingSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PairingSide::SignedIn => "device",
+            PairingSide::New => "new",
+        }
+    }
+
+    pub fn parse(value: &str) -> PairingSide {
+        if value == "new" {
+            PairingSide::New
+        } else {
+            PairingSide::SignedIn
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pairing {
+    pub id: String,
+    pub account_id: String,
+    /// Who created it.
+    pub created_by: Option<PairingSide>,
+    /// SHA-256 of the new device's ticket, once it created or joined.
+    pub ticket_hash: Option<Vec<u8>>,
+    pub expires_at: i64,
+    pub pake_device: Option<String>,
+    pub pake_new: Option<String>,
+    pub request: Option<String>,
+    pub response: Option<String>,
+    pub session_device_id: Option<String>,
+    pub session_token: Option<String>,
+}
+
+/// A pairing field written once by one side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingField {
+    PakeDevice,
+    PakeNew,
+    Request,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,30 +159,48 @@ pub trait Storage: Send + Sync + 'static {
     fn server_secret(&self) -> StorageResult<Vec<u8>>;
 
     fn account_count(&self) -> StorageResult<i64>;
-    /// Creates the account (admin if it is the first one) and its first device, consuming the
-    /// invite if given. Returns the account and device.
+    /// Creates the account (server admin if it is the first one) and its first device, which
+    /// becomes the admin device, consuming the invite if given.
     fn create_account(&self, new: &NewAccount) -> StorageResult<(Account, Device)>;
     fn account_by_username(&self, username: &str) -> StorageResult<Option<Account>>;
-    fn set_credentials(
-        &self,
-        account_id: &str,
-        auth_hash: &str,
-        wrapped_key: &str,
-    ) -> StorageResult<()>;
+    fn account(&self, account_id: &str) -> StorageResult<Option<Account>>;
 
+    /// Adds a device; it becomes the admin device if the account has none.
     fn create_device(
         &self,
         account_id: &str,
-        name: &str,
-        token_hash: &[u8],
+        device: &NewDevice,
         now: i64,
     ) -> StorageResult<Device>;
     /// The device and account of a token; updates `last_seen_at` (at most once a minute).
     fn authenticate(&self, token_hash: &[u8], now: i64)
     -> StorageResult<Option<(Account, Device)>>;
     fn devices(&self, account_id: &str) -> StorageResult<Vec<Device>>;
-    /// Returns whether the device existed.
+    /// Returns whether the device existed. Removing the admin device leaves the account without
+    /// one.
     fn delete_device(&self, account_id: &str, device_id: &str) -> StorageResult<bool>;
+    /// Returns whether the device belongs to the account.
+    fn set_admin_device(&self, account_id: &str, device_id: &str) -> StorageResult<bool>;
+    fn key_box(&self, device_id: &str) -> StorageResult<Option<StoredKeyBox>>;
+    fn set_key_box(&self, device_id: &str, key_box: &StoredKeyBox) -> StorageResult<()>;
+    /// New passphrase and key version: stores the keyring and auth hash, gives every device in
+    /// `boxes` its new box and removes all other devices of the account.
+    fn rotate(
+        &self,
+        account_id: &str,
+        auth_hash: &str,
+        keyring: &str,
+        key_version: u32,
+        boxes: &[(String, String)],
+    ) -> StorageResult<()>;
+    /// Same key version, new boxes. Returns `false` (and changes nothing) unless `boxes` has one
+    /// for every device of the account.
+    fn replace_key_boxes(
+        &self,
+        account_id: &str,
+        key_version: u32,
+        boxes: &[(String, String)],
+    ) -> StorageResult<bool>;
 
     fn create_invite(
         &self,
@@ -124,7 +211,8 @@ pub trait Storage: Send + Sync + 'static {
     ) -> StorageResult<()>;
 
     /// Compare-and-swap writes in one transaction. Invalid envelopes arrive as `Err` with their
-    /// rejection and are passed through. Returns one result per envelope and the account's seq.
+    /// rejection and are passed through; envelopes of an older key version are rejected with
+    /// `stale_key`. Returns one result per envelope and the account's seq.
     fn push(
         &self,
         account_id: &str,
@@ -139,12 +227,56 @@ pub trait Storage: Send + Sync + 'static {
         limit: u32,
         now: i64,
     ) -> StorageResult<PullResponse>;
-    /// Deletes every record whose `expires_at` has passed (all accounts); returns how many.
+    /// Envelopes and blob ids still encrypted with a key older than `key_version`.
+    fn stale(&self, account_id: &str, key_version: u32, limit: u32)
+    -> StorageResult<StaleResponse>;
+    /// Deletes every record whose `expires_at` has passed and expired pairings (all accounts);
+    /// returns how many records.
     fn sweep_expired(&self, now: i64) -> StorageResult<usize>;
     fn account_seq(&self, account_id: &str) -> StorageResult<i64>;
 
-    fn add_blob(&self, account_id: &str, id: &str, size: i64, now: i64) -> StorageResult<()>;
+    /// Records a stored blob (replacing an earlier one with the same id).
+    fn add_blob(
+        &self,
+        account_id: &str,
+        id: &str,
+        size: i64,
+        key_version: u32,
+        now: i64,
+    ) -> StorageResult<()>;
     fn remove_blob(&self, account_id: &str, id: &str) -> StorageResult<()>;
+
+    /// Opens a pairing (replacing any other of the account) and returns it.
+    fn create_pairing(
+        &self,
+        account_id: &str,
+        created_by: PairingSide,
+        ticket_hash: Option<&[u8]>,
+        now: i64,
+        expires_at: i64,
+    ) -> StorageResult<Pairing>;
+    /// The account's open pairing created by `created_by`.
+    fn open_pairing(
+        &self,
+        account_id: &str,
+        created_by: PairingSide,
+        now: i64,
+    ) -> StorageResult<Option<Pairing>>;
+    fn pairing(&self, id: &str, now: i64) -> StorageResult<Option<Pairing>>;
+    /// Sets the ticket of the new side if none is set yet; returns whether it did.
+    fn join_pairing(&self, id: &str, ticket_hash: &[u8]) -> StorageResult<bool>;
+    /// Writes a field once; returns `false` if it was already set or the pairing is gone.
+    fn set_pairing_field(&self, id: &str, field: PairingField, value: &str) -> StorageResult<bool>;
+    /// Creates the new device and stores its session and the response, in one transaction.
+    fn approve_pairing(
+        &self,
+        pairing: &Pairing,
+        device: &NewDevice,
+        session_token: &str,
+        response: &str,
+        now: i64,
+    ) -> StorageResult<Device>;
+    fn delete_pairing(&self, id: &str) -> StorageResult<()>;
 
     fn stats(&self) -> StorageResult<Stats>;
     /// Writes a consistent copy of the database to `target`.
@@ -158,6 +290,7 @@ pub fn envelope_from_row(
     id: String,
     kind: String,
     revision: i64,
+    key_version: u32,
     server_seq: i64,
     deleted: bool,
     expires_at: Option<i64>,
@@ -169,6 +302,7 @@ pub fn envelope_from_row(
         id,
         kind,
         revision,
+        key_version,
         base_revision: None,
         server_seq: Some(server_seq),
         deleted,

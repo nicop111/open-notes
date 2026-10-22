@@ -2,12 +2,16 @@
 //! (decision 0009). Implemented by `opennotes-store` (desktop) and, through `opennotes-ffi`, by
 //! the Android app on Room. Records travel as FORMAT.md JSON.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::Result;
+use crate::keys::{DeviceKey, Keyring, decode_base64};
+use crate::{Error, Result};
 
 /// The server account this device syncs with. Implementations store it encrypted (inside the
-/// encrypted database), so the account key is protected by the device's data key.
+/// encrypted database), so the keys are protected by the device's data key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncAccount {
     pub server_url: String,
@@ -15,8 +19,50 @@ pub struct SyncAccount {
     pub account_id: String,
     pub device_id: String,
     pub token: String,
-    pub account_key: Zeroizing<Vec<u8>>,
+    /// The keyring and this device's private key ([`AccountSecrets`] as JSON); storage keeps
+    /// the bytes as they are.
+    pub secrets: Zeroizing<Vec<u8>>,
     pub last_seq: i64,
+}
+
+/// What [`SyncAccount::secrets`] holds.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountSecrets {
+    keyring: Keyring,
+    /// Base64 of the X25519 private key.
+    device_key: String,
+}
+
+impl SyncAccount {
+    pub fn encode_secrets(keyring: &Keyring, device_key: &DeviceKey) -> Zeroizing<Vec<u8>> {
+        let secrets = AccountSecrets {
+            keyring: keyring.clone(),
+            device_key: BASE64.encode(device_key.secret_bytes().as_ref()),
+        };
+        Zeroizing::new(serde_json::to_vec(&secrets).expect("serializable"))
+    }
+
+    fn decode(&self) -> Result<AccountSecrets> {
+        serde_json::from_slice(&self.secrets)
+            .map_err(|e| Error::InvalidData(format!("sync account secrets: {e}")))
+    }
+
+    pub fn keyring(&self) -> Result<Keyring> {
+        Ok(self.decode()?.keyring)
+    }
+
+    pub fn device_key(&self) -> Result<DeviceKey> {
+        let bytes = Zeroizing::new(decode_base64(&self.decode()?.device_key, "deviceKey")?);
+        DeviceKey::from_slice(&bytes)
+    }
+
+    /// Replaces the keyring, keeping the device key.
+    pub fn set_keyring(&mut self, keyring: &Keyring) -> Result<()> {
+        let device = self.device_key()?;
+        self.secrets = Self::encode_secrets(keyring, &device);
+        Ok(())
+    }
 }
 
 /// A local record with its revisions.

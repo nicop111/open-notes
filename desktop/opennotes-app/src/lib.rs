@@ -193,13 +193,6 @@ fn write_password(paths: &AppPaths, key: &[u8], password: &str, hint: Option<&st
     write_key_file(paths, &file)
 }
 
-/// Sets the encryption password keeping the current hint (used when joining a sync account,
-/// whose password becomes the device's password too).
-pub(crate) fn store_password(paths: &AppPaths, key: &[u8], password: &str) -> Result<()> {
-    let hint = read_key_file(paths)?.password.and_then(|p| p.hint);
-    write_password(paths, key, password, hint.as_deref())
-}
-
 /// Preferences of this desktop installation only (plain JSON in the data directory). Settings
 /// that follow the user to every device (sorting, grouping, clip lifetime …) are the synced
 /// settings record in the store (`Store::settings`).
@@ -330,7 +323,7 @@ impl Session {
     /// Starts the sync worker (spec/SYNC.md). `on_event` is called on the worker thread.
     pub fn start_sync(
         &self,
-        on_event: impl Fn(sync::SyncEvent) + Send + 'static,
+        on_event: impl Fn(sync::SyncEvent) + Send + Sync + 'static,
     ) -> Result<sync::SyncWorker> {
         sync::SyncWorker::start(&self.paths, &self.key, on_event)
     }
@@ -486,13 +479,18 @@ mod tests {
 
         let (a, a_sync, a_events) = open("sync-a");
         let (b, b_sync, b_events) = open("sync-b");
-        a_sync.register(&server.url, "ann", "correct-horse-1", None);
+        a_sync.register(&server.url, "ann", None);
+        let passphrase = loop {
+            match a_events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                SyncEvent::Registered(words) => break words.join(" "),
+                SyncEvent::AccountFailed(e) => panic!("registration: {e}"),
+                _ => {}
+            }
+        };
         wait(&a_events, "registration", &|e| {
             matches!(e, SyncEvent::Account(Some(_)))
         });
-        // The sync password became the local encryption password.
-        assert!(a.has_password());
-        b_sync.login(&server.url, "ann", "correct-horse-1");
+        b_sync.login(&server.url, "ann", &passphrase);
         wait(&b_events, "login", &|e| {
             matches!(e, SyncEvent::Account(Some(_)))
         });

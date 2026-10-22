@@ -17,13 +17,16 @@ use axum::routing::{delete, get, post, put};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use opennotes_sync::envelope::KIND_SNAPSHOT;
-use opennotes_sync::keys::{KDF_ARGON2ID, WrappedAccountKey};
+use opennotes_sync::keys::{self, KDF_ARGON2ID, KeyBox, WrappedKeyring};
 use opennotes_sync::names::{self, record_type};
 use opennotes_sync::protocol::{
-    AccountResponse, ChangePasswordRequest, DeviceInfo, InfoResponse, InviteRequest,
-    InviteResponse, LoginRequest, MAX_ENVELOPE_BYTES, MAX_PULL_LIMIT, MAX_PUSH_BYTES,
-    MAX_PUSH_ENVELOPES, PreloginRequest, PullResponse, PushRequest, PushResponse, PushResult,
-    RegisterRequest, ServerMessage, SessionResponse, error_code,
+    AccountResponse, ApproveRequest, DeviceInfo, InfoResponse, InviteRequest, InviteResponse,
+    KeyBoxBody, KeyringResponse, LoginRequest, MAX_ENVELOPE_BYTES, MAX_PULL_LIMIT, MAX_PUSH_BYTES,
+    MAX_PUSH_ENVELOPES, MAX_STALE, PAIRING_LIFETIME_MS, PAIRING_TICKET_HEADER, PairingCreated,
+    PairingRequestBody, PairingSession, PairingState, PairingUsername, PakeBody, PreloginRequest,
+    PullResponse, PushRequest, PushResponse, PushResult, RegisterRequest, ReplaceKeyBoxesRequest,
+    RotateRequest, ServerMessage, SessionResponse, SetAdminRequest, StaleResponse, TakeoverRequest,
+    error_code,
 };
 use serde::Deserialize;
 
@@ -33,7 +36,8 @@ use crate::blobs::PutOutcome;
 use crate::config::Registration;
 use crate::error::{ApiError, ApiResult};
 use crate::storage::{
-    Account, Device, IncomingEnvelope, NewAccount, Storage, StorageError, StorageResult,
+    Account, Device, IncomingEnvelope, NewAccount, NewDevice, Pairing, PairingField, PairingSide,
+    Storage, StorageError, StorageResult, StoredKeyBox,
 };
 
 type AppStateRef = State<Arc<AppState>>;
@@ -51,10 +55,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/sessions", post(login))
         .route("/sessions/current", delete(logout))
         .route("/account", get(account))
-        .route("/account/key", get(account_key))
-        .route("/account/password", put(change_password))
+        .route("/account/keyring", get(account_keyring))
+        .route("/account/admin", put(set_admin))
+        .route("/account/admin/takeover", post(take_over_admin))
+        .route("/account/rotate", post(rotate))
+        .route("/account/key-boxes", put(replace_key_boxes))
+        .route("/account/stale", get(stale))
+        .route(
+            "/devices/current/key-box",
+            get(own_key_box).put(set_own_key_box),
+        )
         .route("/devices/{id}", delete(delete_device))
         .route("/invites", post(create_invite))
+        .route("/pairings", post(create_pairing))
+        .route("/pairings/new", post(create_pairing_new))
+        .route("/pairings/join", post(join_pairing))
+        .route("/pairings/current", get(current_pairing))
+        .route("/pairings/{id}", get(pairing_state).delete(cancel_pairing))
+        .route("/pairings/{id}/pake", put(pairing_pake))
+        .route("/pairings/{id}/request", put(pairing_request))
+        .route("/pairings/{id}/approve", post(approve_pairing))
         .route(
             "/records",
             post(push)
@@ -128,6 +148,47 @@ pub struct Authed {
     pub device: Device,
 }
 
+impl Authed {
+    pub fn is_admin_device(&self) -> bool {
+        self.account.admin_device_id.as_deref() == Some(self.device.id.as_str())
+    }
+
+    fn require_admin_device(&self) -> ApiResult<()> {
+        if self.is_admin_device() {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(
+                error_code::ADMIN_DEVICE,
+                "only the admin device can do this",
+            ))
+        }
+    }
+}
+
+fn bearer_token(parts: &Parts) -> Option<String> {
+    let header_token = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_owned);
+    header_token.or_else(|| {
+        parts.uri.query().and_then(|q| {
+            q.split('&')
+                .find_map(|pair| pair.strip_prefix("token="))
+                .map(str::to_owned)
+        })
+    })
+}
+
+async fn authenticate(state: &Arc<AppState>, token: &str) -> ApiResult<Option<Authed>> {
+    let hash = auth::sha256(token.trim().as_bytes());
+    let now = now_ms();
+    Ok(storage(state, move |s| s.authenticate(&hash, now))
+        .await?
+        .map(|(account, device)| Authed { account, device }))
+}
+
 impl FromRequestParts<Arc<AppState>> for Authed {
     type Rejection = ApiError;
 
@@ -135,28 +196,40 @@ impl FromRequestParts<Arc<AppState>> for Authed {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
-        let header_token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_owned);
-        let query_token = || {
-            parts.uri.query().and_then(|q| {
-                q.split('&')
-                    .find_map(|pair| pair.strip_prefix("token="))
-                    .map(str::to_owned)
-            })
-        };
-        let token = header_token
-            .or_else(query_token)
-            .ok_or_else(|| ApiError::unauthorized("missing token"))?;
-        let hash = auth::sha256(token.trim().as_bytes());
-        let now = now_ms();
-        match storage(state, move |s| s.authenticate(&hash, now)).await? {
-            Some((account, device)) => Ok(Authed { account, device }),
-            None => Err(ApiError::unauthorized("invalid or revoked token")),
+        let token = bearer_token(parts).ok_or_else(|| ApiError::unauthorized("missing token"))?;
+        authenticate(state, &token)
+            .await?
+            .ok_or_else(|| ApiError::unauthorized("invalid or revoked token"))
+    }
+}
+
+/// A pairing endpoint's caller: a signed-in device (token) or a new device (pairing ticket).
+pub enum PairingCaller {
+    SignedIn(Box<Authed>),
+    New { ticket_hash: Vec<u8> },
+}
+
+impl FromRequestParts<Arc<AppState>> for PairingCaller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(token) = bearer_token(parts) {
+            return authenticate(state, &token)
+                .await?
+                .map(|authed| PairingCaller::SignedIn(Box::new(authed)))
+                .ok_or_else(|| ApiError::unauthorized("invalid or revoked token"));
         }
+        let ticket = parts
+            .headers
+            .get(PAIRING_TICKET_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| ApiError::unauthorized("missing token or pairing ticket"))?;
+        Ok(PairingCaller::New {
+            ticket_hash: auth::sha256(ticket.trim().as_bytes()),
+        })
     }
 }
 
@@ -203,32 +276,48 @@ fn device_name(raw: &str) -> String {
     }
 }
 
-/// Checks an uploaded wrapped account key (CRYPTO.md: Argon2id, no hint, minimum parameters).
-fn check_wrapped_key(state: &AppState, key: &WrappedAccountKey) -> ApiResult<String> {
+/// Checks an uploaded wrapped keyring (CRYPTO.md: Argon2id with minimum parameters) and returns
+/// it as JSON for storing.
+fn check_keyring(state: &AppState, key: &WrappedKeyring) -> ApiResult<String> {
     if key.kdf != KDF_ARGON2ID {
-        return Err(ApiError::bad_request("accountKey must use argon2id"));
-    }
-    if key.hint.is_some() {
-        return Err(ApiError::bad_request(
-            "accountKey must not contain a password hint",
-        ));
+        return Err(ApiError::bad_request("keyring must use argon2id"));
     }
     if !key.params().at_least(&state.config.min_kdf) || key.parallelism == 0 {
         return Err(ApiError::bad_request(format!(
-            "accountKey parameters are too weak (minimum {} KiB, {} passes)",
+            "keyring parameters are too weak (minimum {} KiB, {} passes)",
             state.config.min_kdf.memory_kib, state.config.min_kdf.passes
         )));
     }
     let salt_ok = BASE64.decode(&key.salt).is_ok_and(|s| s.len() >= 16);
-    let wrapped_ok = BASE64
-        .decode(&key.wrapped_key)
-        .is_ok_and(|w| w.len() == 12 + 32 + 16);
-    if !salt_ok || !wrapped_ok {
+    let sealed_ok = BASE64
+        .decode(&key.keyring)
+        .is_ok_and(|w| w.len() > 28 && w.len() < 64 * 1024);
+    if !salt_ok || !sealed_ok {
         return Err(ApiError::bad_request(
-            "accountKey salt or wrappedKey is malformed",
+            "keyring salt or keyring is malformed",
         ));
     }
     serde_json::to_string(key).map_err(ApiError::internal)
+}
+
+fn check_public_key(public_key: &str) -> ApiResult<String> {
+    keys::public_key_bytes(public_key)
+        .map(|_| public_key.trim().to_owned())
+        .map_err(|_| ApiError::bad_request("publicKey must be 32 bytes in Base64"))
+}
+
+fn check_key_box(key_box: &KeyBox) -> ApiResult<String> {
+    if !key_box.is_well_formed() {
+        return Err(ApiError::bad_request("keyBox is malformed"));
+    }
+    serde_json::to_string(key_box).map_err(ApiError::internal)
+}
+
+fn check_key_version(version: u32) -> ApiResult<()> {
+    if version == 0 {
+        return Err(ApiError::bad_request("keyVersion starts at 1"));
+    }
+    Ok(())
 }
 
 async fn prelogin(
@@ -238,12 +327,11 @@ async fn prelogin(
     let name = username(&request.username)?;
     let lookup = name.clone();
     let account = storage(&state, move |s| s.account_by_username(&lookup)).await?;
-    let response = match account
-        .and_then(|a| serde_json::from_str::<WrappedAccountKey>(&a.wrapped_key).ok())
-    {
-        Some(key) => key.prelogin(),
-        None => auth::fake_prelogin(&state.secret, &name),
-    };
+    let response =
+        match account.and_then(|a| serde_json::from_str::<WrappedKeyring>(&a.keyring).ok()) {
+            Some(key) => key.prelogin(),
+            None => auth::fake_prelogin(&state.secret, &name),
+        };
     Ok(Json(response).into_response())
 }
 
@@ -271,7 +359,11 @@ async fn register(
     };
     let name = username(&request.username)?;
     let auth_key = auth_key_bytes(&request.auth_key)?;
-    let wrapped_key = check_wrapped_key(&state, &request.account_key)?;
+    let keyring = check_keyring(&state, &request.keyring)?;
+    check_key_version(request.key_version)?;
+    let public_key = check_public_key(&request.public_key)?;
+    let key_box = check_key_box(&request.key_box)?;
+    let key_version = request.key_version;
     let params = state.config.auth_hash;
     let auth_hash = cpu(move || auth::hash_auth_key(&auth_key, &params)).await?;
     let (token, token_hash) = auth::new_token();
@@ -280,20 +372,29 @@ async fn register(
         s.create_account(&NewAccount {
             username: &name,
             auth_hash: &auth_hash,
-            wrapped_key: &wrapped_key,
+            keyring: &keyring,
+            key_version,
             invite_hash: invite_hash.as_deref(),
-            device_name: &device,
-            token_hash: &token_hash,
+            device: NewDevice {
+                name: &device,
+                public_key: &public_key,
+                key_box: Some(StoredKeyBox {
+                    key_box,
+                    key_version,
+                }),
+                token_hash: &token_hash,
+            },
             now: now_ms(),
         })
     })
     .await?;
-    tracing::info!(account = %account.id, admin = account.admin, "account registered");
+    tracing::info!(account = %account.id, server_admin = account.server_admin, "account registered");
     Ok(Json(SessionResponse {
         account_id: account.id,
         device_id: device.id,
         token,
-        admin: account.admin,
+        admin_device: true,
+        server_admin: account.server_admin,
     }))
 }
 
@@ -323,7 +424,7 @@ async fn check_credentials(
         }
         _ => {
             state.limiter.failed(&name);
-            Err(ApiError::unauthorized("wrong username or password"))
+            Err(ApiError::unauthorized("wrong username or passphrase"))
         }
     }
 }
@@ -333,22 +434,45 @@ async fn login(
     Json(request): Json<LoginRequest>,
 ) -> ApiResult<Json<SessionResponse>> {
     let account = check_credentials(&state, &request.username, &request.auth_key).await?;
+    let public_key = check_public_key(&request.public_key)?;
     let (token, token_hash) = auth::new_token();
     let name = device_name(&request.device_name);
     let account_id = account.id.clone();
-    let device = storage(&state, move |s| {
-        s.create_device(&account_id, &name, &token_hash, now_ms())
+    let (device, account) = storage(&state, move |s| {
+        let device = s.create_device(
+            &account_id,
+            &NewDevice {
+                name: &name,
+                public_key: &public_key,
+                key_box: None,
+                token_hash: &token_hash,
+            },
+            now_ms(),
+        )?;
+        Ok((device, s.account(&account_id)?))
     })
     .await?;
+    let account = account.ok_or_else(|| ApiError::not_found("no such account"))?;
     Ok(Json(SessionResponse {
+        admin_device: account.admin_device_id.as_deref() == Some(device.id.as_str()),
         account_id: account.id,
         device_id: device.id,
         token,
-        admin: account.admin,
+        server_admin: account.server_admin,
     }))
 }
 
 async fn logout(State(state): AppStateRef, authed: Authed) -> ApiResult<StatusCode> {
+    if authed.is_admin_device() {
+        let account_id = authed.account.id.clone();
+        let devices = storage(&state, move |s| s.devices(&account_id)).await?;
+        if devices.len() > 1 {
+            return Err(ApiError::forbidden(
+                error_code::ADMIN_DEVICE,
+                "hand the admin role to another device before logging out",
+            ));
+        }
+    }
     storage(&state, move |s| {
         s.delete_device(&authed.account.id, &authed.device.id)
     })
@@ -359,47 +483,178 @@ async fn logout(State(state): AppStateRef, authed: Authed) -> ApiResult<StatusCo
 async fn account(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<AccountResponse>> {
     let account_id = authed.account.id.clone();
     let devices = storage(&state, move |s| s.devices(&account_id)).await?;
+    let admin = authed.account.admin_device_id.clone();
     Ok(Json(AccountResponse {
         account_id: authed.account.id,
         username: authed.account.username,
-        admin: authed.account.admin,
+        server_admin: authed.account.server_admin,
+        key_version: authed.account.key_version,
+        admin_device_id: admin.clone(),
         seq: authed.account.seq,
         devices: devices
             .into_iter()
             .map(|d| DeviceInfo {
                 current: d.id == authed.device.id,
+                admin: admin.as_deref() == Some(d.id.as_str()),
                 id: d.id,
                 name: d.name,
                 created_at: d.created_at,
                 last_seen_at: d.last_seen_at,
+                public_key: d.public_key,
             })
             .collect(),
     }))
 }
 
-async fn account_key(authed: Authed) -> ApiResult<Response> {
-    Ok((
-        [(header::CONTENT_TYPE, "application/json")],
-        authed.account.wrapped_key,
-    )
-        .into_response())
+async fn account_keyring(authed: Authed) -> ApiResult<Json<KeyringResponse>> {
+    let keyring = serde_json::from_str(&authed.account.keyring).map_err(ApiError::internal)?;
+    Ok(Json(KeyringResponse {
+        key_version: authed.account.key_version,
+        keyring,
+    }))
 }
 
-async fn change_password(
+async fn own_key_box(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<KeyBoxBody>> {
+    let stored = storage(&state, move |s| s.key_box(&authed.device.id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("this device has no key box yet"))?;
+    Ok(Json(KeyBoxBody {
+        key_version: stored.key_version,
+        key_box: serde_json::from_str(&stored.key_box).map_err(ApiError::internal)?,
+    }))
+}
+
+async fn set_own_key_box(
     State(state): AppStateRef,
     authed: Authed,
-    Json(request): Json<ChangePasswordRequest>,
+    Json(request): Json<KeyBoxBody>,
 ) -> ApiResult<StatusCode> {
-    check_credentials(&state, &authed.account.username, &request.auth_key).await?;
-    let new_key = auth_key_bytes(&request.new_auth_key)?;
-    let wrapped_key = check_wrapped_key(&state, &request.account_key)?;
-    let params = state.config.auth_hash;
-    let auth_hash = cpu(move || auth::hash_auth_key(&new_key, &params)).await?;
+    if request.key_version != authed.account.key_version {
+        return Err(ApiError::bad_request(
+            "a device can only store a box for the current key version",
+        ));
+    }
+    let key_box = check_key_box(&request.key_box)?;
     storage(&state, move |s| {
-        s.set_credentials(&authed.account.id, &auth_hash, &wrapped_key)
+        s.set_key_box(
+            &authed.device.id,
+            &StoredKeyBox {
+                key_box,
+                key_version: request.key_version,
+            },
+        )
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_admin(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<SetAdminRequest>,
+) -> ApiResult<StatusCode> {
+    authed.require_admin_device()?;
+    let found = storage(&state, move |s| {
+        s.set_admin_device(&authed.account.id, &request.device_id)
+    })
+    .await?;
+    if found {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("no such device"))
+    }
+}
+
+async fn take_over_admin(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<TakeoverRequest>,
+) -> ApiResult<StatusCode> {
+    check_credentials(&state, &authed.account.username, &request.auth_key).await?;
+    let account_id = authed.account.id.clone();
+    storage(&state, move |s| {
+        s.set_admin_device(&account_id, &authed.device.id)
+    })
+    .await?;
+    tracing::info!(account = %authed.account.id, "admin device taken over with the passphrase");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn check_boxes(
+    boxes: std::collections::BTreeMap<String, KeyBox>,
+) -> ApiResult<Vec<(String, String)>> {
+    boxes
+        .into_iter()
+        .map(|(device, key_box)| Ok((device, check_key_box(&key_box)?)))
+        .collect()
+}
+
+async fn rotate(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<RotateRequest>,
+) -> ApiResult<StatusCode> {
+    authed.require_admin_device()?;
+    if request.key_version != authed.account.key_version + 1 {
+        return Err(ApiError::bad_request(format!(
+            "the next key version is {}",
+            authed.account.key_version + 1
+        )));
+    }
+    if !request.key_boxes.contains_key(&authed.device.id) {
+        return Err(ApiError::bad_request("the admin device needs a key box"));
+    }
+    let auth_key = auth_key_bytes(&request.auth_key)?;
+    let keyring = check_keyring(&state, &request.keyring)?;
+    let boxes = check_boxes(request.key_boxes)?;
+    let params = state.config.auth_hash;
+    let auth_hash = cpu(move || auth::hash_auth_key(&auth_key, &params)).await?;
+    let account_id = authed.account.id.clone();
+    let key_version = request.key_version;
+    let seq = storage(&state, move |s| {
+        s.rotate(&account_id, &auth_hash, &keyring, key_version, &boxes)?;
+        s.account_seq(&account_id)
+    })
+    .await?;
+    tracing::info!(account = %authed.account.id, key_version, "account key rotated");
+    // Other devices pull and notice the new key version.
+    state
+        .hub
+        .publish(&authed.account.id, seq, &authed.device.id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn replace_key_boxes(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<ReplaceKeyBoxesRequest>,
+) -> ApiResult<StatusCode> {
+    authed.require_admin_device()?;
+    let boxes = check_boxes(request.key_boxes)?;
+    let account_id = authed.account.id.clone();
+    let replaced = storage(&state, move |s| {
+        s.replace_key_boxes(&account_id, request.key_version, &boxes)
+    })
+    .await?;
+    if replaced {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::bad_request(
+            "every device needs a box for the current key version",
+        ))
+    }
+}
+
+async fn stale(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<StaleResponse>> {
+    let response = storage(&state, move |s| {
+        s.stale(
+            &authed.account.id,
+            authed.account.key_version,
+            MAX_STALE as u32,
+        )
+    })
+    .await?;
+    Ok(Json(response))
 }
 
 async fn delete_device(
@@ -407,6 +662,13 @@ async fn delete_device(
     authed: Authed,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    authed.require_admin_device()?;
+    if id == authed.device.id {
+        return Err(ApiError::forbidden(
+            error_code::ADMIN_DEVICE,
+            "the admin device can't be removed",
+        ));
+    }
     let found = storage(&state, move |s| s.delete_device(&authed.account.id, &id)).await?;
     if found {
         Ok(StatusCode::NO_CONTENT)
@@ -433,10 +695,10 @@ async fn create_invite(
     authed: Authed,
     request: Option<Json<InviteRequest>>,
 ) -> ApiResult<Json<InviteResponse>> {
-    if !authed.account.admin {
+    if !authed.account.server_admin {
         return Err(ApiError::forbidden(
             error_code::FORBIDDEN,
-            "only admins can create invites",
+            "only server admins can create invites",
         ));
     }
     let days = request
@@ -489,11 +751,15 @@ fn validate(envelope: opennotes_sync::protocol::Envelope) -> Result<IncomingEnve
             message: format!("envelopes may have at most {MAX_ENVELOPE_BYTES} bytes"),
         });
     }
+    if envelope.key_version == 0 {
+        return Err(rejected("keyVersion starts at 1"));
+    }
     Ok(IncomingEnvelope {
         record_type: envelope.record_type,
         id: envelope.id,
         kind: envelope.kind,
         revision: envelope.revision,
+        key_version: envelope.key_version,
         base_revision,
         deleted: envelope.deleted,
         expires_at: envelope.expires_at,
@@ -573,15 +839,22 @@ fn blob_id(id: &str) -> ApiResult<()> {
     }
 }
 
+#[derive(Deserialize)]
+struct PutBlobQuery {
+    #[serde(default)]
+    replace: bool,
+}
+
 async fn put_blob(
     State(state): AppStateRef,
     authed: Authed,
     Path(id): Path<String>,
+    Query(query): Query<PutBlobQuery>,
     request: Request,
 ) -> ApiResult<StatusCode> {
     blob_id(&id)?;
-    // nonce + tag on top of the plain size.
-    let max = state.config.max_blob_bytes + 28;
+    // key version + nonce + tag on top of the plain size.
+    let max = state.config.max_blob_bytes + 32;
     let too_large = || ApiError::too_large(format!("blobs may have at most {max} bytes"));
     let declared = request
         .headers()
@@ -594,15 +867,16 @@ async fn put_blob(
     let stream = request.into_body().into_data_stream();
     match state
         .blobs
-        .put(&authed.account.id, &id, stream, max)
+        .put(&authed.account.id, &id, stream, max, query.replace)
         .await?
     {
         PutOutcome::Existed => Ok(StatusCode::OK),
         PutOutcome::TooLarge => Err(too_large()),
-        PutOutcome::Created(size) => {
+        PutOutcome::Malformed => Err(ApiError::bad_request("a blob starts with its key version")),
+        PutOutcome::Created { size, key_version } => {
             let account_id = authed.account.id.clone();
             storage(&state, move |s| {
-                s.add_blob(&account_id, &id, size as i64, now_ms())
+                s.add_blob(&account_id, &id, size as i64, key_version, now_ms())
             })
             .await?;
             Ok(StatusCode::CREATED)
@@ -641,6 +915,250 @@ async fn head_blob(
     } else {
         Err(ApiError::not_found("no such blob"))
     }
+}
+
+fn pairing_gone() -> ApiError {
+    ApiError::not_found("the pairing was cancelled or has expired")
+}
+
+fn created(pairing: &Pairing, ticket: Option<String>) -> Json<PairingCreated> {
+    Json(PairingCreated {
+        pairing_id: pairing.id.clone(),
+        expires_at: pairing.expires_at,
+        ticket,
+    })
+}
+
+/// The account of a username for the unauthenticated pairing endpoints.
+async fn pairing_account(state: &Arc<AppState>, raw: &str) -> ApiResult<Account> {
+    let name = username(raw)?;
+    storage(state, move |s| s.account_by_username(&name))
+        .await?
+        .ok_or_else(|| ApiError::not_found("no such account"))
+}
+
+async fn create_pairing(
+    State(state): AppStateRef,
+    authed: Authed,
+) -> ApiResult<Json<PairingCreated>> {
+    let now = now_ms();
+    let pairing = storage(&state, move |s| {
+        s.create_pairing(
+            &authed.account.id,
+            PairingSide::SignedIn,
+            None,
+            now,
+            now + PAIRING_LIFETIME_MS,
+        )
+    })
+    .await?;
+    Ok(created(&pairing, None))
+}
+
+async fn create_pairing_new(
+    State(state): AppStateRef,
+    Json(request): Json<PairingUsername>,
+) -> ApiResult<Json<PairingCreated>> {
+    let account = pairing_account(&state, &request.username).await?;
+    let (ticket, ticket_hash) = auth::new_token();
+    let now = now_ms();
+    let pairing = storage(&state, move |s| {
+        s.create_pairing(
+            &account.id,
+            PairingSide::New,
+            Some(&ticket_hash),
+            now,
+            now + PAIRING_LIFETIME_MS,
+        )
+    })
+    .await?;
+    Ok(created(&pairing, Some(ticket)))
+}
+
+async fn join_pairing(
+    State(state): AppStateRef,
+    Json(request): Json<PairingUsername>,
+) -> ApiResult<Json<PairingCreated>> {
+    let account = pairing_account(&state, &request.username).await?;
+    let pairing = storage(&state, move |s| {
+        s.open_pairing(&account.id, PairingSide::SignedIn, now_ms())
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("there is no open pairing for this account"))?;
+    let (ticket, ticket_hash) = auth::new_token();
+    let id = pairing.id.clone();
+    if !storage(&state, move |s| s.join_pairing(&id, &ticket_hash)).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            error_code::FORBIDDEN,
+            "another device already joined this pairing",
+        ));
+    }
+    Ok(created(&pairing, Some(ticket)))
+}
+
+async fn current_pairing(
+    State(state): AppStateRef,
+    authed: Authed,
+) -> ApiResult<Json<PairingCreated>> {
+    let pairing = storage(&state, move |s| {
+        s.open_pairing(&authed.account.id, PairingSide::New, now_ms())
+    })
+    .await?
+    .ok_or_else(|| ApiError::not_found("no new device is waiting"))?;
+    Ok(created(&pairing, None))
+}
+
+/// The pairing if `caller` may use it, and which side the caller is.
+async fn caller_pairing(
+    state: &Arc<AppState>,
+    caller: &PairingCaller,
+    id: String,
+) -> ApiResult<(Pairing, PairingSide)> {
+    let pairing = storage(state, move |s| s.pairing(&id, now_ms()))
+        .await?
+        .ok_or_else(pairing_gone)?;
+    let side = match caller {
+        PairingCaller::SignedIn(authed) if authed.account.id == pairing.account_id => {
+            PairingSide::SignedIn
+        }
+        PairingCaller::New { ticket_hash } if pairing.ticket_hash.as_ref() == Some(ticket_hash) => {
+            PairingSide::New
+        }
+        _ => return Err(pairing_gone()),
+    };
+    Ok((pairing, side))
+}
+
+async fn pairing_state(
+    State(state): AppStateRef,
+    caller: PairingCaller,
+    Path(id): Path<String>,
+) -> ApiResult<Json<PairingState>> {
+    let (pairing, side) = caller_pairing(&state, &caller, id).await?;
+    let session = match (side, &pairing.session_device_id, &pairing.session_token) {
+        (PairingSide::New, Some(device_id), Some(token)) => Some(PairingSession {
+            account_id: pairing.account_id.clone(),
+            device_id: device_id.clone(),
+            token: token.clone(),
+        }),
+        _ => None,
+    };
+    Ok(Json(PairingState {
+        pairing_id: pairing.id,
+        expires_at: pairing.expires_at,
+        device: pairing.pake_device,
+        new_device: pairing.pake_new,
+        request: pairing.request,
+        response: pairing.response,
+        session,
+    }))
+}
+
+fn small(value: &str, what: &str) -> ApiResult<()> {
+    if value.is_empty() || value.len() > 16 * 1024 {
+        return Err(ApiError::bad_request(format!(
+            "{what} is empty or too large"
+        )));
+    }
+    Ok(())
+}
+
+async fn pairing_pake(
+    State(state): AppStateRef,
+    caller: PairingCaller,
+    Path(id): Path<String>,
+    Json(body): Json<PakeBody>,
+) -> ApiResult<StatusCode> {
+    small(&body.message, "message")?;
+    let (pairing, side) = caller_pairing(&state, &caller, id).await?;
+    let field = match side {
+        PairingSide::SignedIn => PairingField::PakeDevice,
+        PairingSide::New => PairingField::PakeNew,
+    };
+    if !storage(&state, move |s| {
+        s.set_pairing_field(&pairing.id, field, &body.message)
+    })
+    .await?
+    {
+        return Err(ApiError::bad_request("the message was already sent"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn pairing_request(
+    State(state): AppStateRef,
+    caller: PairingCaller,
+    Path(id): Path<String>,
+    Json(body): Json<PairingRequestBody>,
+) -> ApiResult<StatusCode> {
+    small(&body.request, "request")?;
+    let (pairing, side) = caller_pairing(&state, &caller, id).await?;
+    if side != PairingSide::New {
+        return Err(ApiError::bad_request(
+            "only the new device sends the request",
+        ));
+    }
+    if !storage(&state, move |s| {
+        s.set_pairing_field(&pairing.id, PairingField::Request, &body.request)
+    })
+    .await?
+    {
+        return Err(ApiError::bad_request("the request was already sent"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn approve_pairing(
+    State(state): AppStateRef,
+    authed: Authed,
+    Path(id): Path<String>,
+    Json(body): Json<ApproveRequest>,
+) -> ApiResult<StatusCode> {
+    small(&body.response, "response")?;
+    let caller = PairingCaller::SignedIn(Box::new(authed));
+    let (pairing, _) = caller_pairing(&state, &caller, id).await?;
+    if pairing.request.is_none() || pairing.session_device_id.is_some() {
+        return Err(ApiError::bad_request("nothing to approve"));
+    }
+    let public_key = check_public_key(&body.public_key)?;
+    let key_box = check_key_box(&body.key_box)?;
+    let PairingCaller::SignedIn(authed) = caller else {
+        unreachable!()
+    };
+    let name = device_name(&body.device_name);
+    let (token, token_hash) = auth::new_token();
+    let key_version = authed.account.key_version;
+    let device = storage(&state, move |s| {
+        s.approve_pairing(
+            &pairing,
+            &NewDevice {
+                name: &name,
+                public_key: &public_key,
+                key_box: Some(StoredKeyBox {
+                    key_box,
+                    key_version,
+                }),
+                token_hash: &token_hash,
+            },
+            &token,
+            &body.response,
+            now_ms(),
+        )
+    })
+    .await?;
+    tracing::info!(account = %authed.account.id, device = %device.id, "device added by pairing");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_pairing(
+    State(state): AppStateRef,
+    caller: PairingCaller,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let (pairing, _) = caller_pairing(&state, &caller, id).await?;
+    storage(&state, move |s| s.delete_pairing(&pairing.id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn events(State(state): AppStateRef, authed: Authed, ws: WebSocketUpgrade) -> Response {

@@ -5,7 +5,7 @@ side by side, collapsing to one column on narrow windows.
 
 | Crate | Purpose |
 | --- | --- |
-| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups, the sync worker |
+| `opennotes-app` | Toolkit independent layer: data key in the system keyring, `encryption.json` (password-wrapped key), data paths, sessions, backups, the sync worker (incl. pairing) |
 | `opennotes-gtk` | The GTK 4 / libadwaita interface (binary `open-notes`) |
 
 ## Build and run
@@ -43,8 +43,12 @@ or delete them together (right click or the Delete key). Find in note with Ctrl+
 button in the bottom bar. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
-**Sync** (main menu → Sync…): log in to or create an account on an Open Notes server
-([server/README.md](../server/README.md)); the password also becomes the encryption password.
+**Sync** (main menu → Sync…): create an account on an Open Notes server
+([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
+once – or add this computer to an account: type the code a synced device shows, show a code
+(and QR code) for a phone to type or scan, or use the passphrase. Synced devices add others
+with “Add a Device”; the admin device removes devices, hands its role on and regenerates the
+passphrase and key; any device becomes the admin device with the passphrase.
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);
 offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
 devices change the same paragraph, both versions are kept one below the other. The button next

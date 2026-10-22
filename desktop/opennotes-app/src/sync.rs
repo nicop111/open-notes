@@ -1,16 +1,19 @@
 //! Sync for the desktop (spec/SYNC.md): a worker thread with its own store connection runs
 //! account actions and sync passes from `opennotes-sync-client`; a second thread keeps the
-//! notification WebSocket open. The UI sends commands and receives [`SyncEvent`]s through a
-//! callback (called on the worker thread – forward it to the UI thread).
+//! notification WebSocket open, and pairing a device runs on a third one (it waits for the other
+//! device and for the user's approval). The UI sends commands and receives [`SyncEvent`]s through
+//! a callback (called on those threads – forward it to the UI thread).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use opennotes_store::Store;
+use opennotes_sync_client::pairing::{Cancel, Guest, Host, Shown};
 use opennotes_sync_client::{SyncError, SyncReport, account, events, sync_once};
 
+pub use opennotes_sync_client::opennotes_sync::pairing::PairingInvite;
 pub use opennotes_sync_client::opennotes_sync::protocol::DeviceInfo;
 use zeroize::Zeroizing;
 
@@ -38,7 +41,40 @@ pub enum SyncStatus {
     Offline(String),
     /// The server refused this device (token revoked): log in again.
     LoggedOut,
+    /// This device was removed from the account; its sync data is gone, the notes stay.
+    Removed,
     Error(String),
+}
+
+/// What a device shows while the other one scans or types its code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingCode {
+    /// `XXXX-XXXX`.
+    pub code: String,
+    pub qr_payload: String,
+    /// Unix ms, for the countdown.
+    pub expires_at: i64,
+}
+
+impl From<&Shown> for PairingCode {
+    fn from(s: &Shown) -> Self {
+        PairingCode {
+            code: s.code.clone(),
+            qr_payload: s.qr_payload.clone(),
+            expires_at: s.expires_at,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingEvent {
+    /// Show this code.
+    Code(PairingCode),
+    /// A new device asks to join; answer with [`SyncWorker::answer_pairing`].
+    Request(String),
+    /// The device was added (signed-in side) or this device joined (new side).
+    Done,
+    Failed(String),
 }
 
 #[derive(Debug)]
@@ -50,8 +86,19 @@ pub enum SyncEvent {
     Account(Option<AccountInfo>),
     /// Registering or logging in failed.
     AccountFailed(String),
-    /// The account's devices (answer to [`SyncWorker::list_devices`] and after removing one).
+    /// The account's devices (answer to [`SyncWorker::list_devices`] and after changing them).
     Devices(Result<Vec<DeviceInfo>, String>),
+    /// A new account: show its recovery passphrase (12 words) once.
+    Registered(Vec<String>),
+    Pairing(PairingEvent),
+    /// Regenerating: the new passphrase to show once, or why it failed.
+    Regenerated(Result<Vec<String>, String>),
+    /// An account action (admin role, removing a device, logging out) failed.
+    ActionFailed(String),
+}
+
+fn words(passphrase: &opennotes_sync_client::opennotes_sync::keys::Passphrase) -> Vec<String> {
+    passphrase.words().into_iter().map(str::to_owned).collect()
 }
 
 enum Command {
@@ -59,40 +106,56 @@ enum Command {
     Register {
         server_url: String,
         username: String,
-        password: Zeroizing<String>,
         invite: Option<String>,
     },
     Login {
         server_url: String,
         username: String,
-        password: Zeroizing<String>,
+        passphrase: Zeroizing<String>,
     },
+    /// A pairing thread joined this device to an account.
+    Joined,
     Logout,
     ListDevices,
     RemoveDevice(String),
+    SetAdmin(String),
+    TakeOverAdmin(Zeroizing<String>),
+    Regenerate,
     Stop,
+}
+
+type EventSink = Arc<dyn Fn(SyncEvent) + Send + Sync>;
+
+/// The running pairing: stops it, and carries the user's answer to a request.
+struct PairingControl {
+    cancel: Cancel,
+    answer: Option<mpsc::Sender<bool>>,
 }
 
 /// Handle to the sync worker; dropping it stops the worker.
 pub struct SyncWorker {
     commands: mpsc::Sender<Command>,
+    paths: AppPaths,
+    key: Zeroizing<Vec<u8>>,
+    on_event: EventSink,
+    pairing: Arc<Mutex<Option<PairingControl>>>,
+    device_name: String,
 }
 
 impl SyncWorker {
     pub(crate) fn start(
         paths: &AppPaths,
         key: &[u8],
-        on_event: impl Fn(SyncEvent) + Send + 'static,
+        on_event: impl Fn(SyncEvent) + Send + Sync + 'static,
     ) -> crate::Result<SyncWorker> {
         let store = Store::open(&paths.data_dir, key)?;
         let (commands, receiver) = mpsc::channel();
+        let on_event: EventSink = Arc::new(on_event);
         let worker = Worker {
             store,
-            paths: paths.clone(),
-            key: Zeroizing::new(key.to_vec()),
             commands: commands.clone(),
             receiver,
-            on_event: Box::new(on_event),
+            on_event: on_event.clone(),
             listener: None,
             device_name: device_name(),
         };
@@ -100,7 +163,14 @@ impl SyncWorker {
             .name("opennotes-sync".into())
             .spawn(move || worker.run())
             .map_err(|e| crate::AppError::Io(e.to_string()))?;
-        Ok(SyncWorker { commands })
+        Ok(SyncWorker {
+            commands,
+            paths: paths.clone(),
+            key: Zeroizing::new(key.to_vec()),
+            on_event,
+            pairing: Arc::default(),
+            device_name: device_name(),
+        })
     }
 
     /// Runs a pass soon (e.g. after a local change).
@@ -108,23 +178,166 @@ impl SyncWorker {
         let _ = self.commands.send(Command::SyncNow);
     }
 
-    /// Creates an account on `server_url` and syncs this device with it. The password also
-    /// becomes this device's encryption password.
-    pub fn register(&self, server_url: &str, username: &str, password: &str, invite: Option<&str>) {
+    /// Creates an account on `server_url` (this device becomes its admin device) and syncs with
+    /// it; answered with [`SyncEvent::Registered`] (the passphrase) and [`SyncEvent::Account`].
+    pub fn register(&self, server_url: &str, username: &str, invite: Option<&str>) {
         let _ = self.commands.send(Command::Register {
             server_url: opennotes_sync_client::normalize_server_url(server_url),
             username: username.into(),
-            password: Zeroizing::new(password.into()),
             invite: invite.map(str::to_owned),
         });
     }
 
-    /// Joins an existing account. The password also becomes this device's encryption password.
-    pub fn login(&self, server_url: &str, username: &str, password: &str) {
+    /// Joins an existing account with its recovery passphrase.
+    pub fn login(&self, server_url: &str, username: &str, passphrase: &str) {
         let _ = self.commands.send(Command::Login {
             server_url: opennotes_sync_client::normalize_server_url(server_url),
             username: username.into(),
-            password: Zeroizing::new(password.into()),
+            passphrase: Zeroizing::new(passphrase.into()),
+        });
+    }
+
+    /// Hands the admin role to another device (admin device only).
+    pub fn set_admin(&self, device_id: &str) {
+        let _ = self.commands.send(Command::SetAdmin(device_id.to_owned()));
+    }
+
+    /// Makes this device the admin device with the passphrase.
+    pub fn take_over_admin(&self, passphrase: &str) {
+        let _ = self
+            .commands
+            .send(Command::TakeOverAdmin(Zeroizing::new(passphrase.into())));
+    }
+
+    /// New passphrase and account key (admin device only); answered with
+    /// [`SyncEvent::Regenerated`].
+    pub fn regenerate(&self) {
+        let _ = self.commands.send(Command::Regenerate);
+    }
+
+    /// Signed-in: show a code for a new device.
+    pub fn pair_offer(&self) {
+        self.pair_host(None);
+    }
+
+    /// Signed-in: the code a new device shows.
+    pub fn pair_accept(&self, code: &str) {
+        self.pair_host(Some(code.to_owned()));
+    }
+
+    /// New device: type or scan the code a signed-in device shows.
+    pub fn pair_join(&self, server_url: &str, username: &str, code: &str) {
+        self.pair_guest(server_url, username, Some(code.to_owned()));
+    }
+
+    /// New device: show a code for a signed-in device to type.
+    pub fn pair_show_code(&self, server_url: &str, username: &str) {
+        self.pair_guest(server_url, username, None);
+    }
+
+    /// The user's answer to [`PairingEvent::Request`].
+    pub fn answer_pairing(&self, approve: bool) {
+        let mut pairing = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(answer) = pairing.as_mut().and_then(|p| p.answer.take()) {
+            let _ = answer.send(approve);
+        }
+    }
+
+    /// Stops a running pairing.
+    pub fn cancel_pairing(&self) {
+        let mut pairing = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(control) = pairing.take() {
+            control.cancel.cancel();
+            if let Some(answer) = control.answer {
+                let _ = answer.send(false);
+            }
+        }
+    }
+
+    /// Starts a pairing thread with its own store connection.
+    fn pair(
+        &self,
+        name: &str,
+        run: impl FnOnce(
+            &mut Store,
+            &Cancel,
+            mpsc::Receiver<bool>,
+            &EventSink,
+        ) -> opennotes_sync_client::Result<bool>
+        + Send
+        + 'static,
+    ) {
+        self.cancel_pairing();
+        let cancel = Cancel::default();
+        let (answer, answers) = mpsc::channel();
+        *self.pairing.lock().unwrap_or_else(|p| p.into_inner()) = Some(PairingControl {
+            cancel: cancel.clone(),
+            answer: Some(answer),
+        });
+        let (paths, key, on_event) = (self.paths.clone(), self.key.clone(), self.on_event.clone());
+        let (commands, pairing) = (self.commands.clone(), self.pairing.clone());
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let result = Store::open(&paths.data_dir, &key)
+                    .map_err(|e| SyncError::Core(opennotes_core::Error::Io(e.to_string())))
+                    .and_then(|mut store| run(&mut store, &cancel, answers, &on_event));
+                pairing.lock().unwrap_or_else(|p| p.into_inner()).take();
+                match result {
+                    Ok(joined) => {
+                        on_event(SyncEvent::Pairing(PairingEvent::Done));
+                        let _ = commands.send(if joined {
+                            Command::Joined
+                        } else {
+                            Command::ListDevices
+                        });
+                    }
+                    Err(SyncError::Cancelled) => {}
+                    Err(e) => on_event(SyncEvent::Pairing(PairingEvent::Failed(e.to_string()))),
+                }
+            });
+        if let Err(e) = spawned {
+            (self.on_event)(SyncEvent::Pairing(PairingEvent::Failed(e.to_string())));
+        }
+    }
+
+    fn pair_host(&self, code: Option<String>) {
+        self.pair(
+            "opennotes-pairing",
+            move |store, cancel, answers, on_event| {
+                let mut host = match &code {
+                    Some(code) => Host::accept(store, code)?,
+                    None => Host::offer(store)?,
+                };
+                if let Some(shown) = host.shown() {
+                    on_event(SyncEvent::Pairing(PairingEvent::Code(shown.into())));
+                }
+                let device = host.wait_for_device(cancel)?;
+                on_event(SyncEvent::Pairing(PairingEvent::Request(device.name)));
+                if answers.recv().unwrap_or(false) {
+                    host.approve(store)?;
+                    Ok(false)
+                } else {
+                    host.cancel();
+                    Err(SyncError::Cancelled)
+                }
+            },
+        );
+    }
+
+    fn pair_guest(&self, server_url: &str, username: &str, code: Option<String>) {
+        let server_url = opennotes_sync_client::normalize_server_url(server_url);
+        let (username, device_name) = (username.to_owned(), self.device_name.clone());
+        self.pair("opennotes-pairing", move |store, cancel, _, on_event| {
+            let guest = match &code {
+                Some(code) => Guest::join(&server_url, &username, code)?,
+                None => Guest::offer(&server_url, &username)?,
+            };
+            if let Some(shown) = guest.shown() {
+                on_event(SyncEvent::Pairing(PairingEvent::Code(shown.into())));
+            }
+            guest.complete(store, &device_name, cancel)?;
+            Ok(true)
         });
     }
 
@@ -133,7 +346,7 @@ impl SyncWorker {
         let _ = self.commands.send(Command::ListDevices);
     }
 
-    /// Logs another device out of the account, then answers with [`SyncEvent::Devices`].
+    /// Removes another device (admin device only), then answers with [`SyncEvent::Devices`].
     pub fn remove_device(&self, device_id: &str) {
         let _ = self
             .commands
@@ -148,6 +361,7 @@ impl SyncWorker {
 
 impl Drop for SyncWorker {
     fn drop(&mut self) {
+        self.cancel_pairing();
         let _ = self.commands.send(Command::Stop);
     }
 }
@@ -167,11 +381,9 @@ fn device_name() -> String {
 
 struct Worker {
     store: Store,
-    paths: AppPaths,
-    key: Zeroizing<Vec<u8>>,
     commands: mpsc::Sender<Command>,
     receiver: mpsc::Receiver<Command>,
-    on_event: Box<dyn Fn(SyncEvent) + Send>,
+    on_event: EventSink,
     listener: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     device_name: String,
 }
@@ -220,46 +432,67 @@ impl Worker {
                 Command::Register {
                     server_url,
                     username,
-                    password,
                     invite,
                 } => {
                     let result = account::register(
                         &mut self.store,
                         &server_url,
                         &username,
-                        &password,
                         invite.as_deref(),
                         &self.device_name,
                     );
-                    self.joined(result.map(|_| ()), &password);
+                    let result = result.map(|(_, passphrase)| {
+                        (self.on_event)(SyncEvent::Registered(words(&passphrase)));
+                    });
+                    self.joined(result);
                 }
                 Command::Login {
                     server_url,
                     username,
-                    password,
+                    passphrase,
                 } => {
                     let result = account::login(
                         &mut self.store,
                         &server_url,
                         &username,
-                        &password,
+                        &passphrase,
                         &self.device_name,
                     );
-                    self.joined(result.map(|_| ()), &password);
+                    self.joined(result.map(|_| ()));
                 }
-                Command::Logout => {
-                    self.stop_listener();
-                    if let Err(e) = account::logout(&mut self.store) {
-                        (self.on_event)(SyncEvent::Status(SyncStatus::Error(e.to_string())));
+                Command::Joined => self.joined(Ok(())),
+                Command::Logout => match account::logout(&mut self.store) {
+                    Err(e @ SyncError::AdminDevice(_)) => {
+                        (self.on_event)(SyncEvent::ActionFailed(e.to_string()))
                     }
-                    (self.on_event)(SyncEvent::Account(None));
-                    (self.on_event)(SyncEvent::Status(SyncStatus::Off));
-                }
+                    result => {
+                        self.stop_listener();
+                        if let Err(e) = result {
+                            (self.on_event)(SyncEvent::Status(SyncStatus::Error(e.to_string())));
+                        }
+                        (self.on_event)(SyncEvent::Account(None));
+                        (self.on_event)(SyncEvent::Status(SyncStatus::Off));
+                    }
+                },
                 Command::ListDevices => self.send_devices(),
                 Command::RemoveDevice(id) => {
-                    if let Err(e) = account::remove_device(&self.store, &id) {
-                        (self.on_event)(SyncEvent::Devices(Err(e.to_string())));
-                    } else {
+                    self.then_devices(account::remove_device(&self.store, &id));
+                }
+                Command::SetAdmin(id) => {
+                    self.then_devices(account::set_admin_device(&self.store, &id));
+                }
+                Command::TakeOverAdmin(passphrase) => {
+                    self.then_devices(account::take_over_admin(&self.store, &passphrase));
+                }
+                Command::Regenerate => {
+                    // Everything this device knows first, so the rotation starts from the newest key.
+                    self.sync();
+                    let result = account::regenerate(&mut self.store, &[]);
+                    (self.on_event)(SyncEvent::Regenerated(
+                        result.as_ref().map(words).map_err(|e| e.to_string()),
+                    ));
+                    if result.is_ok() {
+                        self.sync();
                         self.send_devices();
                     }
                 }
@@ -269,13 +502,17 @@ impl Worker {
         self.stop_listener();
     }
 
-    fn joined(&mut self, result: opennotes_sync_client::Result<()>, password: &str) {
+    /// Answers an account action with the devices, or with why it failed.
+    fn then_devices(&self, result: opennotes_sync_client::Result<()>) {
+        if let Err(e) = result {
+            (self.on_event)(SyncEvent::ActionFailed(e.to_string()));
+        }
+        self.send_devices();
+    }
+
+    fn joined(&mut self, result: opennotes_sync_client::Result<()>) {
         match result {
             Ok(()) => {
-                // One password for the account and this device's local key (decision 0008).
-                if let Err(e) = crate::store_password(&self.paths, &self.key, password) {
-                    log::warn!("could not update the local encryption password: {e}");
-                }
                 if let Ok(Some(account)) = self.store.sync_account() {
                     (self.on_event)(SyncEvent::Account(Some(AccountInfo {
                         server_url: account.server_url,
@@ -311,6 +548,12 @@ impl Worker {
             Err(SyncError::Unauthorized) => {
                 self.stop_listener();
                 SyncStatus::LoggedOut
+            }
+            Err(SyncError::Removed) => {
+                self.stop_listener();
+                (self.on_event)(SyncEvent::Status(SyncStatus::Removed));
+                (self.on_event)(SyncEvent::Account(None));
+                SyncStatus::Removed
             }
             Err(SyncError::Network(e)) => SyncStatus::Offline(e),
             Err(e) => SyncStatus::Error(e.to_string()),

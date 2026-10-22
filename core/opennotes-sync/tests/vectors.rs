@@ -1,12 +1,14 @@
-//! Runs spec/test-vectors/sync. Key derivation and envelopes come from the independent Python
+//! Runs spec/test-vectors/sync. Accounts and envelopes come from the independent Python
 //! generator; `UPDATE_VECTORS=1 cargo test -p opennotes-sync --test vectors` rewrites only the
 //! expected values of merge.json (review the diff – a changed expectation is a protocol change).
 
 use opennotes_core::NoteDocument;
 use opennotes_sync::envelope::{self, SnapshotInput};
-use opennotes_sync::keys::{self, KdfParams, WrappedAccountKey};
+use opennotes_sync::keys::{self, DeviceKey, KeyBox, Keyring, Passphrase, WrappedKeyring};
 use opennotes_sync::merge;
+use opennotes_sync::pairing::{self, PairingInvite, PairingRequest, PairingResponse, SessionKey};
 use opennotes_sync::protocol::Envelope;
+use opennotes_sync::protocol::PreloginResponse;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -24,45 +26,131 @@ fn hex(v: &Value) -> Vec<u8> {
     hex::decode(v.as_str().unwrap()).unwrap()
 }
 
+fn array32(v: &Value) -> [u8; 32] {
+    hex(v).try_into().unwrap()
+}
+
 #[test]
-fn key_derivation() {
-    for case in load("key-derivation.json")["cases"].as_array().unwrap() {
+fn accounts() {
+    let vector = load("accounts.json");
+    for case in vector["passphrases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let password = case["password"].as_str().unwrap();
-        let wrapped: WrappedAccountKey = serde_json::from_value(case["key"].clone()).unwrap();
-        let master =
-            keys::master_key(password, &wrapped.salt_bytes().unwrap(), &wrapped.params()).unwrap();
+        let entropy: [u8; 16] = hex(&case["entropy"]).try_into().unwrap();
+        let passphrase = Passphrase::from_entropy(entropy);
+        let words: Vec<&str> = case["words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(passphrase.words(), words, "{name}: words");
+        let typed = Passphrase::parse(case["typed"].as_str().unwrap()).unwrap();
+        assert_eq!(typed.entropy(), &entropy, "{name}: typed");
+        let kdf: PreloginResponse = serde_json::from_value(case["kdf"].clone()).unwrap();
+        let params = keys::KdfParams {
+            memory_kib: kdf.memory_kib,
+            passes: kdf.passes,
+            parallelism: kdf.parallelism,
+        };
+        let salt = keys::decode_base64(&kdf.salt, "salt").unwrap();
+        let master = keys::master_key(&entropy, &salt, &params).unwrap();
         assert_eq!(master.to_vec(), hex(&case["masterKey"]), "{name}: master");
-        let derived = keys::split_master_key(&master);
+        let derived = passphrase.keys_for_login(&kdf).unwrap();
         assert_eq!(
             derived.wrapping_key.to_vec(),
             hex(&case["wrappingKey"]),
             "{name}"
         );
         assert_eq!(derived.auth_key.to_vec(), hex(&case["authKey"]), "{name}");
-        let (account_key, _) = keys::unwrap_account_key(&wrapped, password).unwrap();
-        assert_eq!(account_key.to_vec(), hex(&case["accountKey"]), "{name}");
-        // Re-encoding keeps the exact shape (no hint, camelCase, memoryKiB).
-        assert_eq!(
-            serde_json::to_value(&wrapped).unwrap(),
-            case["key"],
-            "{name}"
-        );
-        // Our own wrapping round-trips too.
-        let params = KdfParams {
-            memory_kib: 64,
-            passes: 1,
-            parallelism: 1,
-        };
-        let (rewrapped, _) = keys::wrap_account_key(&account_key, password, &params).unwrap();
-        assert_eq!(
-            keys::unwrap_account_key(&rewrapped, password)
-                .unwrap()
-                .0
-                .to_vec(),
-            hex(&case["accountKey"])
+    }
+    for invalid in vector["invalidPassphrases"].as_array().unwrap() {
+        assert!(
+            Passphrase::parse(invalid.as_str().unwrap()).is_err(),
+            "{invalid}"
         );
     }
+
+    let ring = &vector["keyring"];
+    let keyring: Keyring = serde_json::from_value(ring["keyring"].clone()).unwrap();
+    assert_eq!(*keyring.to_json(), ring["keyringJson"].as_str().unwrap());
+    let passphrase = Passphrase::from_entropy(hex(&ring["entropy"]).try_into().unwrap());
+    let wrapped: WrappedKeyring = serde_json::from_value(ring["wrappedKeyring"].clone()).unwrap();
+    let derived = passphrase.keys_for_login(&wrapped.prelogin()).unwrap();
+    assert_eq!(
+        keys::unwrap_keyring(&wrapped, &derived).unwrap(),
+        keyring.only_current()
+    );
+    let rewrapped = keys::wrap_keyring_with(
+        &keyring,
+        &passphrase,
+        &wrapped.params(),
+        &keys::decode_base64(&wrapped.salt, "salt").unwrap(),
+        &hex(&ring["nonce"]),
+    )
+    .unwrap();
+    assert_eq!(rewrapped, wrapped);
+    assert_eq!(
+        serde_json::to_value(&rewrapped).unwrap(),
+        ring["wrappedKeyring"]
+    );
+
+    let boxed = &vector["keyBox"];
+    let device = DeviceKey::from_bytes(array32(&boxed["devicePrivateKey"]));
+    assert_eq!(
+        device.public_base64(),
+        boxed["devicePublicKey"].as_str().unwrap()
+    );
+    let key_box: KeyBox = serde_json::from_value(boxed["keyBox"].clone()).unwrap();
+    assert_eq!(keys::open_key_box(&key_box, &device).unwrap(), keyring);
+    let sealed = keys::seal_key_box_with(
+        &keyring,
+        &device.public_base64(),
+        &DeviceKey::from_bytes(array32(&boxed["ephemeralPrivateKey"])),
+        Some(&hex(&boxed["nonce"])),
+    )
+    .unwrap();
+    assert_eq!(sealed, key_box);
+
+    let p = &vector["pairing"];
+    for case in p["codes"].as_array().unwrap() {
+        assert_eq!(
+            pairing::normalize_code(case[0].as_str().unwrap()).as_deref(),
+            case[1].as_str(),
+            "{case}"
+        );
+    }
+    let session =
+        SessionKey::from_spake_key(&hex(&p["spakeKey"]), p["pairingId"].as_str().unwrap());
+    assert_eq!(session.bytes().to_vec(), hex(&p["sessionKey"]));
+    let request: PairingRequest = serde_json::from_value(p["request"].clone()).unwrap();
+    let sealed_request = p["sealedRequest"].as_str().unwrap();
+    assert_eq!(session.open_request(sealed_request).unwrap(), request);
+    assert_eq!(
+        session
+            .seal_request_with_nonce(&request, &hex(&p["requestNonce"]))
+            .unwrap(),
+        sealed_request
+    );
+    let response: PairingResponse = serde_json::from_value(p["response"].clone()).unwrap();
+    let sealed_response = p["sealedResponse"].as_str().unwrap();
+    assert_eq!(session.open_response(sealed_response).unwrap(), response);
+    assert_eq!(
+        session
+            .seal_response_with_nonce(&response, &hex(&p["responseNonce"]))
+            .unwrap(),
+        sealed_response
+    );
+    let qr = &p["qr"];
+    let invite = PairingInvite {
+        server_url: qr["server"].as_str().unwrap().into(),
+        username: qr["username"].as_str().unwrap().into(),
+        code: qr["code"].as_str().unwrap().into(),
+    };
+    assert_eq!(invite.qr_payload(), qr["payload"].as_str().unwrap());
+    assert_eq!(
+        PairingInvite::parse(qr["payload"].as_str().unwrap()),
+        Some(invite)
+    );
 }
 
 #[test]
@@ -77,8 +165,10 @@ fn envelopes() {
             case["kind"].as_str().unwrap(),
         );
         let revision = case["revision"].as_i64().unwrap();
+        let key_version = case["keyVersion"].as_u64().unwrap() as u32;
+        let keyring = Keyring::single(key_version, key.clone().into());
         assert_eq!(
-            envelope::associated_data(record_type, id, kind, revision),
+            envelope::associated_data(record_type, id, kind, revision, key_version),
             hex(&case["associatedData"]),
             "{name}: aad"
         );
@@ -87,13 +177,14 @@ fn envelopes() {
             id: id.into(),
             kind: kind.into(),
             revision,
+            key_version,
             base_revision: None,
             server_seq: Some(1),
             deleted: false,
             expires_at: None,
             ciphertext: case["ciphertext"].as_str().unwrap().into(),
         };
-        let json = envelope::open_envelope(&key, &received).unwrap();
+        let json = envelope::open_envelope(&keyring, &received).unwrap();
         let payload = hex(&case["payload"]);
         assert_eq!(payload[0], envelope::ENCODING_JSON);
         assert_eq!(json.as_bytes(), &payload[1..], "{name}: payload");
@@ -106,12 +197,18 @@ fn envelopes() {
             ..received.clone()
         };
         assert!(
-            envelope::open_envelope(&key, &wrong_revision).is_err(),
+            envelope::open_envelope(&keyring, &wrong_revision).is_err(),
             "{name}"
         );
+        let wrong_key_version = Envelope {
+            key_version: key_version + 1,
+            ..received.clone()
+        };
+        assert!(envelope::open_envelope_with(&key, &wrong_key_version).is_err());
         // Sealing with the same nonce reproduces the vector.
         let sealed = envelope::seal_snapshot_with_nonce(
             &key,
+            key_version,
             &hex(&case["nonce"]),
             &SnapshotInput {
                 record_type,
@@ -127,12 +224,16 @@ fn envelopes() {
     }
     for case in vector["blobs"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
+        let key_version = case["keyVersion"].as_u64().unwrap() as u32;
         assert_eq!(
-            envelope::blob_associated_data(id),
+            envelope::blob_associated_data(id, key_version),
             hex(&case["associatedData"])
         );
+        let blob = hex(&case["blob"]);
+        assert_eq!(envelope::blob_key_version(&blob), Some(key_version));
+        let keyring = Keyring::single(key_version, key.clone().into());
         assert_eq!(
-            envelope::open_blob(&key, id, &hex(&case["blob"])).unwrap(),
+            envelope::open_blob(&keyring, id, &blob).unwrap(),
             hex(&case["bytes"])
         );
     }

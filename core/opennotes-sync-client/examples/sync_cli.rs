@@ -1,8 +1,11 @@
 //! A tiny second device for manual tests (development only; the key file is plain):
 //!
 //! ```text
-//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> register <server> <user> <password> [invite]
-//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> login <server> <user> <password>
+//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> register <server> <user> [invite]
+//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> login <server> <user> "<12 words>"
+//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> join <server> <user> <code>
+//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> show-code <server> <user>
+//! cargo run -p opennotes-sync-client --example sync_cli -- <dir> offer | accept <code> | regenerate
 //! cargo run -p opennotes-sync-client --example sync_cli -- <dir> add "Title\nline 2"
 //! cargo run -p opennotes-sync-client --example sync_cli -- <dir> append <title> <line>
 //! cargo run -p opennotes-sync-client --example sync_cli -- <dir> sync | list | devices | listen
@@ -13,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 
 use opennotes_core::{NoteDocument, crypto};
 use opennotes_store::{NoteFilter, Store};
+use opennotes_sync_client::pairing::{Cancel, Guest, Host};
 use opennotes_sync_client::{account, events, sync_once};
 
 fn open(dir: &Path) -> Store {
@@ -35,15 +39,49 @@ fn main() {
     let mut store = open(dir);
     match command {
         "register" => {
-            account::register(
+            let (_, passphrase) = account::register(
                 &mut store,
                 &args[2],
                 &args[3],
-                &args[4],
-                args.get(5).map(String::as_str),
+                args.get(4).map(String::as_str),
                 "sync_cli",
             )
             .unwrap();
+            println!("passphrase: {}", *passphrase.text());
+            println!("{:?}", sync_once(&mut store).unwrap());
+        }
+        "join" => {
+            let guest = Guest::join(&args[2], &args[3], &args[4]).unwrap();
+            guest
+                .complete(&mut store, "sync_cli", &Cancel::default())
+                .unwrap();
+            println!("{:?}", sync_once(&mut store).unwrap());
+        }
+        "show-code" => {
+            let guest = Guest::offer(&args[2], &args[3]).unwrap();
+            let shown = guest.shown().unwrap();
+            println!("code: {}\nqr: {}", shown.code, shown.qr_payload);
+            guest
+                .complete(&mut store, "sync_cli", &Cancel::default())
+                .unwrap();
+            println!("{:?}", sync_once(&mut store).unwrap());
+        }
+        "offer" | "accept" => {
+            let mut host = if command == "offer" {
+                Host::offer(&store).unwrap()
+            } else {
+                Host::accept(&store, &args[2]).unwrap()
+            };
+            if let Some(shown) = host.shown() {
+                println!("code: {}\nqr: {}", shown.code, shown.qr_payload);
+            }
+            let device = host.wait_for_device(&Cancel::default()).unwrap();
+            println!("approving {}", device.name);
+            host.approve(&store).unwrap();
+        }
+        "regenerate" => {
+            let passphrase = account::regenerate(&mut store, &[]).unwrap();
+            println!("new passphrase: {}", *passphrase.text());
             println!("{:?}", sync_once(&mut store).unwrap());
         }
         "login" => {
@@ -92,9 +130,10 @@ fn main() {
         "devices" => {
             for d in account::devices(&store).unwrap() {
                 println!(
-                    "{}{} ({})",
+                    "{}{}{} ({})",
                     if d.current { "* " } else { "  " },
                     d.name,
+                    if d.admin { " [admin]" } else { "" },
                     d.id
                 );
             }

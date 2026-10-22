@@ -6,8 +6,8 @@ use std::time::Duration;
 use opennotes_server::config::Registration;
 use opennotes_server::testing::{self, FAST_KDF, TestServer};
 use opennotes_sync::envelope::{self, SnapshotInput};
-use opennotes_sync::keys;
 use opennotes_sync::protocol::*;
+use opennotes_sync::{keys, pairing};
 use serde_json::{Value, json};
 
 struct Client {
@@ -100,19 +100,28 @@ impl Client {
 }
 
 struct Credentials {
-    account_key: Vec<u8>,
-    wrapped: keys::WrappedAccountKey,
+    keyring: keys::Keyring,
+    passphrase: keys::Passphrase,
+    wrapped: keys::WrappedKeyring,
     auth_key: String,
+    device: keys::DeviceKey,
 }
 
-fn credentials(password: &str) -> Credentials {
-    let account_key = keys::generate_account_key();
-    let (wrapped, derived) = keys::wrap_account_key(&account_key, password, &FAST_KDF).unwrap();
+fn credentials() -> Credentials {
+    let keyring = keys::Keyring::generate();
+    let passphrase = keys::Passphrase::generate();
+    let (wrapped, derived) = keys::wrap_keyring(&keyring, &passphrase, &FAST_KDF).unwrap();
     Credentials {
-        account_key: account_key.to_vec(),
+        keyring,
+        passphrase,
         wrapped,
         auth_key: derived.auth_key_base64(),
+        device: keys::DeviceKey::generate(),
     }
+}
+
+fn key_box(keyring: &keys::Keyring, device: &keys::DeviceKey) -> Value {
+    serde_json::to_value(keys::seal_key_box(keyring, &device.public_base64()).unwrap()).unwrap()
 }
 
 fn register(
@@ -126,27 +135,47 @@ fn register(
         json!({
             "username": username,
             "authKey": creds.auth_key,
-            "accountKey": creds.wrapped,
+            "keyring": creds.wrapped,
+            "keyVersion": 1,
             "inviteCode": invite,
             "deviceName": "laptop",
+            "publicKey": creds.device.public_base64(),
+            "keyBox": key_box(&creds.keyring, &creds.device),
         }),
     )
 }
 
-fn login(client: &Client, username: &str, password: &str) -> (u16, Value) {
+fn auth_key(client: &Client, username: &str, passphrase: &keys::Passphrase) -> String {
     let (_, prelogin) = client.post("/v1/prelogin", json!({ "username": username }));
     let prelogin: PreloginResponse = serde_json::from_value(prelogin).unwrap();
-    let derived = keys::derive_keys_for_login(password, &prelogin).unwrap();
+    passphrase
+        .keys_for_login(&prelogin)
+        .unwrap()
+        .auth_key_base64()
+}
+
+/// Passphrase login of a new device.
+fn login(
+    client: &Client,
+    username: &str,
+    passphrase: &keys::Passphrase,
+    device: &keys::DeviceKey,
+) -> (u16, Value) {
     client.post(
         "/v1/sessions",
-        json!({ "username": username, "authKey": derived.auth_key_base64(), "deviceName": "phone" }),
+        json!({
+            "username": username,
+            "authKey": auth_key(client, username, passphrase),
+            "deviceName": "phone",
+            "publicKey": device.public_base64(),
+        }),
     )
 }
 
-fn snapshot(key: &[u8], record_type: &str, id: &str, base: i64, json: &str) -> Value {
+fn snapshot(keyring: &keys::Keyring, record_type: &str, id: &str, base: i64, json: &str) -> Value {
     serde_json::to_value(
         envelope::seal_snapshot(
-            key,
+            keyring,
             &SnapshotInput {
                 record_type,
                 id,
@@ -202,24 +231,22 @@ fn accounts_records_and_notifications() {
     let anon = Client::new(&server);
 
     let (status, info) = anon.get("/v1/info");
-    assert_eq!((status, info["protocol"].as_i64()), (200, Some(1)));
+    assert_eq!((status, info["protocol"].as_i64()), (200, Some(2)));
     assert_eq!(info["registration"], "open");
 
-    // Register; the first account is admin. Usernames are normalized and unique.
-    let creds = credentials("correct-horse-1");
+    // Register; the first account is server admin, its device the admin device.
+    let creds = credentials();
     let (status, session) = register(&anon, "  Ann ", &creds, None);
     assert_eq!(status, 200, "{session}");
-    assert_eq!(session["admin"], true);
+    assert_eq!(
+        (&session["serverAdmin"], &session["adminDevice"]),
+        (&json!(true), &json!(true))
+    );
     let laptop = anon.with_token(&token(&session));
     assert_eq!(
-        register(&anon, "ann", &credentials("x"), None).1["error"],
+        register(&anon, "ann", &credentials(), None).1["error"],
         "username_taken"
     );
-
-    // Hints and weak parameters are refused.
-    let mut hinted = credentials("x");
-    hinted.wrapped.hint = Some("my dog".into());
-    assert_eq!(register(&anon, "hint", &hinted, None).0, 400);
 
     // Prelogin: real parameters for ann, stable fake ones for unknown users.
     let (_, pre) = anon.post("/v1/prelogin", json!({ "username": "ANN" }));
@@ -229,18 +256,43 @@ fn accounts_records_and_notifications() {
     assert_eq!(ghost1, ghost2);
     assert_eq!(ghost1["memoryKiB"], 65536);
 
-    // Login with the password from a second device; the wrapped key unwraps there.
-    assert_eq!(login(&anon, "ann", "wrong").0, 401);
-    let (status, session) = login(&anon, "ann", "correct-horse-1");
+    // Passphrase login of a second device; the wrapped keyring opens there and it stores its box.
+    let phone_key = keys::DeviceKey::generate();
+    assert_eq!(
+        login(&anon, "ann", &keys::Passphrase::generate(), &phone_key).0,
+        401
+    );
+    let (status, session) = login(&anon, "ann", &creds.passphrase, &phone_key);
     assert_eq!(status, 200);
+    assert_eq!(session["adminDevice"], false);
     let phone = anon.with_token(&token(&session));
-    let (_, key) = phone.get("/v1/account/key");
-    let wrapped: keys::WrappedAccountKey = serde_json::from_value(key).unwrap();
-    let (account_key, _) = keys::unwrap_account_key(&wrapped, "correct-horse-1").unwrap();
-    assert_eq!(account_key.to_vec(), creds.account_key);
+    assert_eq!(phone.get("/v1/devices/current/key-box").0, 404);
+    let (_, ring) = phone.get("/v1/account/keyring");
+    let ring: KeyringResponse = serde_json::from_value(ring).unwrap();
+    let derived = creds
+        .passphrase
+        .keys_for_login(&ring.keyring.prelogin())
+        .unwrap();
+    let keyring = keys::unwrap_keyring(&ring.keyring, &derived).unwrap();
+    assert_eq!(keyring, creds.keyring);
+    assert_eq!(
+        phone.put_json(
+            "/v1/devices/current/key-box",
+            json!({ "keyVersion": 1, "keyBox": key_box(&keyring, &phone_key) })
+        ),
+        204
+    );
+    let (_, own) = phone.get("/v1/devices/current/key-box");
+    let own: KeyBoxBody = serde_json::from_value(own).unwrap();
+    assert_eq!(
+        keys::open_key_box(&own.key_box, &phone_key).unwrap(),
+        keyring
+    );
     let (_, account) = phone.get("/v1/account");
     assert_eq!(account["devices"].as_array().unwrap().len(), 2);
     assert_eq!(account["username"], "ann");
+    assert_eq!(account["keyVersion"], 1);
+    assert_eq!(account["devices"][0]["admin"], true);
 
     // The phone listens; the laptop's own socket is not notified of its own writes.
     let mut phone_events = connect_events(&server, &token(&session));
@@ -248,14 +300,14 @@ fn accounts_records_and_notifications() {
     let mut laptop_events = connect_events(&server, laptop.token.as_ref().unwrap());
     assert_eq!(next_seq(&mut laptop_events), Some(0));
 
-    let key = &creds.account_key;
+    let key = &creds.keyring;
     let (status, pushed) = laptop.post(
         "/v1/records",
         json!({ "envelopes": [
             snapshot(key, "folder", "f1", 0, r#"{"id":"f1","name":"Work"}"#),
             snapshot(key, "note", "n1", 0, r#"{"id":"n1"}"#),
-            { "type": "note", "id": "bad/id", "kind": "snapshot", "revision": 1, "baseRevision": 0, "ciphertext": "AAAA" },
-            { "type": "note", "id": "n9", "kind": "delta", "revision": 1, "baseRevision": 0, "ciphertext": "AAAA" },
+            { "type": "note", "id": "bad/id", "kind": "snapshot", "revision": 1, "keyVersion": 1, "baseRevision": 0, "ciphertext": "AAAA" },
+            { "type": "note", "id": "n9", "kind": "delta", "revision": 1, "keyVersion": 1, "baseRevision": 0, "ciphertext": "AAAA" },
         ]}),
     );
     assert_eq!(status, 200, "{pushed}");
@@ -300,7 +352,7 @@ fn accounts_records_and_notifications() {
     assert_eq!(ok["seq"], 3);
     assert_eq!(next_seq(&mut laptop_events), Some(3));
 
-    // Pull: latest version per record, ordered by seq, paged.
+    // Pull: latest version per record, ordered by seq, paged, with the key version.
     let (_, pulled) = laptop.get("/v1/records?after=0");
     let pulled: PullResponse = serde_json::from_value(pulled).unwrap();
     let order: Vec<_> = pulled
@@ -309,17 +361,18 @@ fn accounts_records_and_notifications() {
         .map(|e| (e.id.as_str(), e.revision))
         .collect();
     assert_eq!(order, [("n1", 1), ("f1", 2)]);
-    assert_eq!((pulled.seq, pulled.more), (3, false));
+    assert_eq!((pulled.seq, pulled.more, pulled.key_version), (3, false, 1));
     let (_, page) = laptop.get("/v1/records?after=0&limit=1");
     assert_eq!(
         (page["seq"].as_i64(), page["more"].as_bool()),
         (Some(2), Some(true))
     );
 
-    // Blobs are immutable; an attachment tombstone deletes the blob.
+    // Blobs don't change unless replaced; an attachment tombstone deletes the blob.
     let blob = envelope::seal_blob(key, "a1", b"png bytes").unwrap();
     assert_eq!(laptop.put_bytes("/v1/blobs/a1", &blob), 201);
     assert_eq!(laptop.put_bytes("/v1/blobs/a1", b"other"), 200);
+    assert_eq!(laptop.put_bytes("/v1/blobs/a2", b"ab"), 400);
     let (status, bytes) = phone.get_bytes("/v1/blobs/a1");
     assert_eq!(status, 200);
     assert_eq!(
@@ -338,32 +391,348 @@ fn accounts_records_and_notifications() {
     assert!(metrics.contains("opennotes_records 3"), "{metrics}");
 
     // Another account sees none of it.
-    let (_, bob) = register(&anon, "bob", &credentials("pw"), None);
+    let (_, bob) = register(&anon, "bob", &credentials(), None);
     let bob = anon.with_token(&token(&bob));
     assert_eq!(bob.get("/v1/records").1["envelopes"], json!([]));
     assert_eq!(bob.get_bytes("/v1/blobs/a1").0, 404);
     assert_eq!(bob.post("/v1/invites", json!({})).0, 403);
 
-    // Password change: same account key, new wrapping; the old password stops working.
-    let (_, pre) = phone.post("/v1/prelogin", json!({ "username": "ann" }));
-    let old = keys::derive_keys_for_login("correct-horse-1", &serde_json::from_value(pre).unwrap())
-        .unwrap();
-    let (new_wrapped, new_keys) =
-        keys::wrap_account_key(&account_key, "new-password", &FAST_KDF).unwrap();
-    assert_eq!(
-        phone.put_json(
-            "/v1/account/password",
-            json!({ "authKey": old.auth_key_base64(), "newAuthKey": new_keys.auth_key_base64(), "accountKey": new_wrapped }),
-        ),
-        204
-    );
-    assert_eq!(login(&anon, "ann", "correct-horse-1").0, 401);
-    assert_eq!(login(&anon, "ann", "new-password").0, 200);
-
     // Logout revokes the token.
     assert_eq!(phone.delete("/v1/sessions/current"), 204);
     assert_eq!(phone.get("/v1/account").0, 401);
     assert_eq!(anon.get("/v1/account").0, 401);
+}
+
+#[test]
+fn admin_device_and_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(testing::config(dir.path()));
+    let anon = Client::new(&server);
+    let creds = credentials();
+    let (_, session) = register(&anon, "ann", &creds, None);
+    let laptop = anon.with_token(&token(&session));
+    let laptop_id = session["deviceId"].as_str().unwrap().to_owned();
+    let phone_key = keys::DeviceKey::generate();
+    let (_, phone_session) = login(&anon, "ann", &creds.passphrase, &phone_key);
+    let phone = anon.with_token(&token(&phone_session));
+    let phone_id = phone_session["deviceId"].as_str().unwrap().to_owned();
+    let tablet_key = keys::DeviceKey::generate();
+    let (_, tablet_session) = login(&anon, "ann", &creds.passphrase, &tablet_key);
+    let tablet = anon.with_token(&token(&tablet_session));
+    let tablet_id = tablet_session["deviceId"].as_str().unwrap().to_owned();
+
+    // Only the admin device removes devices, and nobody removes the admin device.
+    assert_eq!(phone.delete(&format!("/v1/devices/{tablet_id}")), 403);
+    assert_eq!(laptop.delete(&format!("/v1/devices/{laptop_id}")), 403);
+    assert_eq!(laptop.delete("/v1/sessions/current"), 403);
+    // Handing over and taking back with the passphrase.
+    assert_eq!(
+        laptop.put_json("/v1/account/admin", json!({ "deviceId": phone_id })),
+        204
+    );
+    assert_eq!(
+        laptop.put_json("/v1/account/admin", json!({ "deviceId": laptop_id })),
+        403
+    );
+    assert_eq!(phone.get("/v1/account").1["adminDeviceId"], json!(phone_id));
+    let (status, _) = laptop.post(
+        "/v1/account/admin/takeover",
+        json!({ "authKey": auth_key(&anon, "ann", &keys::Passphrase::generate()) }),
+    );
+    assert_eq!(status, 401);
+    let (status, _) = laptop.post(
+        "/v1/account/admin/takeover",
+        json!({ "authKey": auth_key(&anon, "ann", &creds.passphrase) }),
+    );
+    assert_eq!(status, 204);
+
+    // Old data, then a rotation that keeps the phone and drops the tablet.
+    laptop.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&creds.keyring, "note", "n1", 0, r#"{"id":"n1"}"#)] }),
+    );
+    let blob = envelope::seal_blob(&creds.keyring, "a1", b"img").unwrap();
+    assert_eq!(laptop.put_bytes("/v1/blobs/a1", &blob), 201);
+    let rotated = creds.keyring.with_new_key();
+    let new_passphrase = keys::Passphrase::generate();
+    let (new_wrapped, new_keys) = keys::wrap_keyring(&rotated, &new_passphrase, &FAST_KDF).unwrap();
+    let rotate = |client: &Client, version: u32| {
+        client
+            .post(
+                "/v1/account/rotate",
+                json!({
+                    "authKey": new_keys.auth_key_base64(),
+                    "keyring": new_wrapped,
+                    "keyVersion": version,
+                    "keyBoxes": {
+                        laptop_id.clone(): key_box(&rotated, &creds.device),
+                        phone_id.clone(): key_box(&rotated, &phone_key),
+                    },
+                }),
+            )
+            .0
+    };
+    assert_eq!(rotate(&phone, 2), 403);
+    assert_eq!(rotate(&laptop, 3), 400);
+    let mut phone_events = connect_events(&server, phone.token.as_ref().unwrap());
+    next_seq(&mut phone_events);
+    assert_eq!(rotate(&laptop, 2), 204);
+    assert!(
+        next_seq(&mut phone_events).is_some(),
+        "devices are told to sync"
+    );
+    assert_eq!(tablet.get("/v1/account").0, 401, "removed");
+    assert_eq!(
+        login(&anon, "ann", &creds.passphrase, &tablet_key).0,
+        401,
+        "old passphrase"
+    );
+    // The phone reads the new key from its box; pushes with the old key are refused.
+    let (_, own) = phone.get("/v1/devices/current/key-box");
+    let own: KeyBoxBody = serde_json::from_value(own).unwrap();
+    assert_eq!(own.key_version, 2);
+    assert_eq!(
+        keys::open_key_box(&own.key_box, &phone_key).unwrap(),
+        rotated
+    );
+    let (_, refused) = phone.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&creds.keyring, "note", "n2", 0, "{}")] }),
+    );
+    assert_eq!(refused["results"][0]["error"], "stale_key");
+    assert_eq!(phone.get("/v1/records?after=0").1["keyVersion"], 2);
+
+    // Re-encrypting: stale envelopes and blobs until nothing is left.
+    let (_, stale) = laptop.get("/v1/account/stale");
+    let stale: StaleResponse = serde_json::from_value(stale).unwrap();
+    assert_eq!(
+        (stale.envelopes.len(), stale.blobs.as_slice()),
+        (1, ["a1".to_owned()].as_slice())
+    );
+    let old = &stale.envelopes[0];
+    let json = envelope::open_envelope(&rotated, old).unwrap();
+    let (_, pushed) = laptop.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&rotated, "note", "n1", old.revision, &json)] }),
+    );
+    assert_eq!(pushed["results"][0]["status"], "ok");
+    let bytes = envelope::open_blob(&rotated, "a1", &blob).unwrap();
+    let resealed = envelope::seal_blob(&rotated, "a1", &bytes).unwrap();
+    assert_eq!(
+        laptop.put_bytes("/v1/blobs/a1?replace=true", &resealed),
+        201
+    );
+    let (_, stale) = laptop.get("/v1/account/stale");
+    assert_eq!(
+        stale,
+        json!({ "envelopes": [], "blobs": [], "more": false })
+    );
+    let (_, fetched) = phone.get_bytes("/v1/blobs/a1");
+    assert_eq!(envelope::blob_key_version(&fetched), Some(2));
+
+    // Old keys are dropped by new boxes for every device.
+    let current = rotated.only_current();
+    assert_eq!(
+        laptop.put_json(
+            "/v1/account/key-boxes",
+            json!({ "keyVersion": 2, "keyBoxes": { laptop_id.clone(): key_box(&current, &creds.device) } })
+        ),
+        400
+    );
+    assert_eq!(
+        laptop.put_json(
+            "/v1/account/key-boxes",
+            json!({ "keyVersion": 2, "keyBoxes": {
+                laptop_id.clone(): key_box(&current, &creds.device),
+                phone_id.clone(): key_box(&current, &phone_key),
+            } })
+        ),
+        204
+    );
+    // The new passphrase logs in; the admin device removes the phone and may then leave.
+    assert_eq!(
+        login(&anon, "ann", &new_passphrase, &keys::DeviceKey::generate()).0,
+        200
+    );
+    let devices = laptop.get("/v1/account").1["devices"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for device in devices.iter().filter(|d| d["id"] != json!(laptop_id)) {
+        assert_eq!(
+            laptop.delete(&format!("/v1/devices/{}", device["id"].as_str().unwrap())),
+            204
+        );
+    }
+    assert_eq!(laptop.delete("/v1/sessions/current"), 204);
+}
+
+#[test]
+fn pairing_with_a_one_time_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(testing::config(dir.path()));
+    let anon = Client::new(&server);
+    let creds = credentials();
+    let (_, session) = register(&anon, "ann", &creds, None);
+    let laptop = anon.with_token(&token(&session));
+
+    // The signed-in laptop shows the code; the new phone types it.
+    let (status, created) = laptop.post("/v1/pairings", json!({}));
+    assert_eq!(status, 200);
+    let id = created["pairingId"].as_str().unwrap().to_owned();
+    let code = pairing::generate_code();
+    let (status, joined) = anon.post("/v1/pairings/join", json!({ "username": "ann" }));
+    assert_eq!(status, 200, "{joined}");
+    assert_eq!(joined["pairingId"], json!(id));
+    let ticket = joined["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(
+        anon.post("/v1/pairings/join", json!({ "username": "ann" }))
+            .0,
+        409
+    );
+    let new = |method: &str, path: &str, body: Option<Value>| -> (u16, Value) {
+        let url = format!("{}{path}", server.url);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut response = match (method, body) {
+            ("GET", _) => agent
+                .get(&url)
+                .header(PAIRING_TICKET_HEADER, &ticket)
+                .call(),
+            ("PUT", Some(b)) => agent
+                .put(&url)
+                .header(PAIRING_TICKET_HEADER, &ticket)
+                .send_json(b),
+            ("DELETE", _) => agent
+                .delete(&url)
+                .header(PAIRING_TICKET_HEADER, &ticket)
+                .call(),
+            _ => unreachable!(),
+        }
+        .unwrap();
+        (
+            response.status().as_u16(),
+            response.body_mut().read_json().unwrap_or(Value::Null),
+        )
+    };
+
+    let laptop_pake = pairing::Pake::start(pairing::Side::SignedIn, &code).unwrap();
+    let phone_pake =
+        pairing::Pake::start(pairing::Side::New, &pairing::display_code(&code)).unwrap();
+    assert_eq!(
+        laptop.put_json(
+            &format!("/v1/pairings/{id}/pake"),
+            json!({ "message": laptop_pake.message })
+        ),
+        204
+    );
+    assert_eq!(
+        new(
+            "PUT",
+            &format!("/v1/pairings/{id}/pake"),
+            Some(json!({ "message": phone_pake.message }))
+        )
+        .0,
+        204
+    );
+    assert_eq!(
+        new(
+            "PUT",
+            &format!("/v1/pairings/{id}/pake"),
+            Some(json!({ "message": "again" }))
+        )
+        .0,
+        400
+    );
+    let (_, state) = new("GET", &format!("/v1/pairings/{id}"), None);
+    let state: PairingState = serde_json::from_value(state).unwrap();
+    let phone_session = phone_pake
+        .finish(state.device.as_deref().unwrap(), &id)
+        .unwrap();
+    let phone_key = keys::DeviceKey::generate();
+    let request = pairing::PairingRequest {
+        public_key: phone_key.public_base64(),
+        device_name: "Pixel 8".into(),
+    };
+    let sealed = phone_session.seal_request(&request).unwrap();
+    assert_eq!(
+        new(
+            "PUT",
+            &format!("/v1/pairings/{id}/request"),
+            Some(json!({ "request": sealed }))
+        )
+        .0,
+        204
+    );
+
+    // The laptop opens the request, approves and hands over the keyring.
+    let (_, state) = laptop.get(&format!("/v1/pairings/{id}"));
+    let state: PairingState = serde_json::from_value(state).unwrap();
+    assert!(
+        state.session.is_none(),
+        "only the new side sees the session"
+    );
+    let laptop_session = laptop_pake
+        .finish(state.new_device.as_deref().unwrap(), &id)
+        .unwrap();
+    let opened = laptop_session
+        .open_request(state.request.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(opened, request);
+    let response = laptop_session
+        .seal_response(&pairing::PairingResponse {
+            account_id: session["accountId"].as_str().unwrap().into(),
+            username: "ann".into(),
+            keyring: creds.keyring.clone(),
+        })
+        .unwrap();
+    let (status, _) = laptop.post(
+        &format!("/v1/pairings/{id}/approve"),
+        json!({
+            "publicKey": opened.public_key,
+            "deviceName": opened.device_name,
+            "keyBox": key_box(&creds.keyring, &phone_key),
+            "response": response,
+        }),
+    );
+    assert_eq!(status, 204);
+    let (_, state) = new("GET", &format!("/v1/pairings/{id}"), None);
+    let state: PairingState = serde_json::from_value(state).unwrap();
+    let received = phone_session
+        .open_response(state.response.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(received.keyring, creds.keyring);
+    let phone = anon.with_token(&state.session.unwrap().token);
+    let (_, account) = phone.get("/v1/account");
+    assert_eq!(account["devices"][1]["name"], "Pixel 8");
+    assert_eq!(new("DELETE", &format!("/v1/pairings/{id}"), None).0, 204);
+    assert_eq!(new("GET", &format!("/v1/pairings/{id}"), None).0, 404);
+
+    // The other direction: a new device opens the pairing, the signed-in one finds it.
+    assert_eq!(laptop.get("/v1/pairings/current").0, 404);
+    let (status, created) = anon.post("/v1/pairings/new", json!({ "username": "ann" }));
+    assert_eq!(status, 200);
+    assert!(created["ticket"].is_string());
+    assert_eq!(
+        laptop.get("/v1/pairings/current").1["pairingId"],
+        created["pairingId"]
+    );
+    assert_eq!(
+        anon.post("/v1/pairings/new", json!({ "username": "nobody" }))
+            .0,
+        404
+    );
+    // Strangers can't read it.
+    assert_eq!(
+        anon.get(&format!(
+            "/v1/pairings/{}",
+            created["pairingId"].as_str().unwrap()
+        ))
+        .0,
+        401
+    );
 }
 
 #[test]
@@ -385,36 +754,33 @@ fn invite_registration_and_rate_limit() {
     let anon = Client::new(&server);
     assert_eq!(anon.get("/v1/info").1["registration"], "invite");
 
-    let (status, body) = register(&anon, "ann", &credentials("pw"), None);
+    let (status, body) = register(&anon, "ann", &credentials(), None);
     assert_eq!(
         (status, body["error"].as_str()),
         (403, Some("invalid_invite"))
     );
-    let (status, session) = register(
-        &anon,
-        "ann",
-        &credentials("pw"),
-        Some(&first.to_lowercase()),
-    );
+    let (status, session) = register(&anon, "ann", &credentials(), Some(&first.to_lowercase()));
     assert_eq!(status, 200, "{session}");
-    assert_eq!(
-        register(&anon, "bob", &credentials("pw"), Some(&first)).0,
-        403
-    );
+    assert_eq!(register(&anon, "bob", &credentials(), Some(&first)).0, 403);
 
     let admin = anon.with_token(&token(&session));
     let (status, invite) = admin.post("/v1/invites", json!({ "expiresInDays": 2 }));
     assert_eq!(status, 200);
     let code = invite["code"].as_str().unwrap();
-    let (status, bob) = register(&anon, "bob", &credentials("pw"), Some(code));
+    let bob_creds = credentials();
+    let (status, bob) = register(&anon, "bob", &bob_creds, Some(code));
     assert_eq!(status, 200);
-    assert_eq!(bob["admin"], false);
+    assert_eq!(bob["serverAdmin"], false);
 
-    // Five wrong passwords, then the username is locked for a while.
+    // Five wrong passphrases, then the username is locked for a while.
+    let device = keys::DeviceKey::generate();
     for _ in 0..5 {
-        assert_eq!(login(&anon, "bob", "wrong").0, 401);
+        assert_eq!(
+            login(&anon, "bob", &keys::Passphrase::generate(), &device).0,
+            401
+        );
     }
-    let (status, body) = login(&anon, "bob", "pw");
+    let (status, body) = login(&anon, "bob", &bob_creds.passphrase, &device);
     assert_eq!(
         (status, body["error"].as_str()),
         (429, Some("rate_limited"))
@@ -429,14 +795,14 @@ fn large_push_requests_are_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let server = TestServer::start(testing::config(dir.path()));
     let anon = Client::new(&server);
-    let creds = credentials("pw");
+    let creds = credentials();
     let (_, session) = register(&anon, "ann", &creds, None);
     let client = anon.with_token(&token(&session));
     // ~6 MB in one request: well above axum's 2 MB default, below MAX_PUSH_BYTES.
     let big = format!(r#"{{"id":"n1","text":"{}"}}"#, "x".repeat(6 * 1024 * 1024));
     let (status, body) = client.post(
         "/v1/records",
-        json!({ "envelopes": [snapshot(&creds.account_key, "note", "n1", 0, &big)] }),
+        json!({ "envelopes": [snapshot(&creds.keyring, "note", "n1", 0, &big)] }),
     );
     assert_eq!(status, 200, "{body}");
 }

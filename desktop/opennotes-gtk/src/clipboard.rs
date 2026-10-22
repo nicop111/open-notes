@@ -65,7 +65,12 @@ pub fn rough_preview(text: &str, lines: usize, chars: usize) -> &str {
         *at += l.len();
         Some((start, l))
     }) {
-        let wrapped = line.trim_end_matches('\n').chars().count().div_ceil(chars).max(1);
+        let wrapped = line
+            .trim_end_matches('\n')
+            .chars()
+            .count()
+            .div_ceil(chars)
+            .max(1);
         if wrapped >= left {
             let end = line
                 .char_indices()
@@ -455,12 +460,18 @@ mod tests {
     #[test]
     fn rough_previews() {
         assert_eq!(rough_preview("short", 8, 36), "short");
-        let many = (1..=20).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        let many = (1..=20)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(rough_preview(&many, 8, 36), "1\n2\n3\n4\n5\n6\n7\n8");
         let long = "x".repeat(1000);
         assert_eq!(rough_preview(&long, 8, 36).len(), 8 * 36);
         let mixed = format!("a\n{}\nb", "y".repeat(100));
-        assert_eq!(rough_preview(&mixed, 3, 36), format!("a\n{}", "y".repeat(72)));
+        assert_eq!(
+            rough_preview(&mixed, 3, 36),
+            format!("a\n{}", "y".repeat(72))
+        );
         assert_eq!(rough_preview("ä\nö\n", 1, 36), "ä");
     }
 }

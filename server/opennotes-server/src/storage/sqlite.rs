@@ -5,15 +5,18 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use opennotes_sync::protocol::{PullResponse, PushResult};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use opennotes_core::crypto::random_bytes;
+use opennotes_sync::protocol::{PullResponse, PushResult, StaleResponse, error_code};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::{
-    Account, Device, IncomingEnvelope, NewAccount, Stats, Storage, StorageError, StorageResult,
-    envelope_from_row,
+    Account, Device, IncomingEnvelope, NewAccount, NewDevice, Pairing, PairingField, PairingSide,
+    Stats, Storage, StorageError, StorageResult, StoredKeyBox, envelope_from_row,
 };
 
-const SCHEMA_VERSION: i32 = 2;
+/// Version 3 = protocol 2 (decision 0011). Older databases hold protocol 1 accounts, which
+/// can't be used any more: opening one starts empty (see [`SqliteStorage::was_reset`]).
+const SCHEMA_VERSION: i32 = 3;
 const SCHEMA: &str = "
 CREATE TABLE meta (
     key TEXT PRIMARY KEY NOT NULL,
@@ -23,8 +26,10 @@ CREATE TABLE accounts (
     id TEXT PRIMARY KEY NOT NULL,
     username TEXT NOT NULL UNIQUE,
     auth_hash TEXT NOT NULL,
-    wrapped_key TEXT NOT NULL,
-    admin INTEGER NOT NULL DEFAULT 0,
+    keyring TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    admin_device_id TEXT,
+    server_admin INTEGER NOT NULL DEFAULT 0,
     seq INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
@@ -33,6 +38,9 @@ CREATE TABLE devices (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     token_hash BLOB NOT NULL UNIQUE,
+    public_key TEXT NOT NULL,
+    key_box TEXT,
+    key_box_version INTEGER,
     created_at INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL
 );
@@ -51,37 +59,71 @@ CREATE TABLE records (
     id TEXT NOT NULL,
     kind TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    key_version INTEGER NOT NULL,
     deleted INTEGER NOT NULL,
     server_seq INTEGER NOT NULL,
     ciphertext BLOB NOT NULL,
     updated_at INTEGER NOT NULL,
+    expires_at INTEGER,
     PRIMARY KEY (account_id, type, id)
 );
 CREATE INDEX records_seq ON records(account_id, server_seq);
+CREATE INDEX records_expiry ON records(expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX records_key ON records(account_id, key_version);
 CREATE TABLE blobs (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
     size INTEGER NOT NULL,
+    key_version INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, id)
 );
+CREATE TABLE pairings (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    ticket_hash BLOB,
+    expires_at INTEGER NOT NULL,
+    pake_device TEXT,
+    pake_new TEXT,
+    request TEXT,
+    response TEXT,
+    session_device_id TEXT,
+    session_token TEXT
+);
+CREATE INDEX pairings_account ON pairings(account_id);
 ";
 
-/// Schema version 2: expiring records (clips, spec/SYNC.md "Expiring records").
-const SCHEMA_V2: &str = "
-ALTER TABLE records ADD COLUMN expires_at INTEGER;
-CREATE INDEX records_expiry ON records(expires_at) WHERE expires_at IS NOT NULL;
+/// Tables of schema versions 1 and 2, dropped when upgrading to 3.
+const OLD_TABLES: &str = "
+DROP TABLE IF EXISTS blobs; DROP TABLE IF EXISTS records; DROP TABLE IF EXISTS invites;
+DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS accounts; DROP TABLE IF EXISTS meta;
 ";
 
 /// A pull page stops after about this many ciphertext bytes (at least one envelope), so
 /// responses stay small even with large notes.
 const PULL_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
+fn row_envelope(r: &Row) -> rusqlite::Result<opennotes_sync::protocol::Envelope> {
+    Ok(envelope_from_row(
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        &r.get::<_, Vec<u8>>(8)?,
+    ))
+}
+
 /// `last_seen_at` is written at most this often per device.
 const LAST_SEEN_RESOLUTION_MS: i64 = 60_000;
 
 pub struct SqliteStorage {
     conn: Mutex<Connection>,
+    was_reset: bool,
 }
 
 fn db(e: rusqlite::Error) -> StorageError {
@@ -93,26 +135,49 @@ fn account(row: &Row) -> rusqlite::Result<Account> {
         id: row.get(0)?,
         username: row.get(1)?,
         auth_hash: row.get(2)?,
-        wrapped_key: row.get(3)?,
-        admin: row.get(4)?,
-        seq: row.get(5)?,
-        created_at: row.get(6)?,
+        keyring: row.get(3)?,
+        key_version: row.get(4)?,
+        admin_device_id: row.get(5)?,
+        server_admin: row.get(6)?,
+        seq: row.get(7)?,
+        created_at: row.get(8)?,
     })
 }
 
-const ACCOUNT_COLUMNS: &str = "id, username, auth_hash, wrapped_key, admin, seq, created_at";
+const ACCOUNT_COLUMNS: &str =
+    "id, username, auth_hash, keyring, key_version, admin_device_id, server_admin, seq, created_at";
 
 fn device(row: &Row) -> rusqlite::Result<Device> {
     Ok(Device {
         id: row.get(0)?,
         account_id: row.get(1)?,
         name: row.get(2)?,
-        created_at: row.get(3)?,
-        last_seen_at: row.get(4)?,
+        public_key: row.get(3)?,
+        created_at: row.get(4)?,
+        last_seen_at: row.get(5)?,
     })
 }
 
-const DEVICE_COLUMNS: &str = "id, account_id, name, created_at, last_seen_at";
+const DEVICE_COLUMNS: &str = "id, account_id, name, public_key, created_at, last_seen_at";
+
+fn pairing(row: &Row) -> rusqlite::Result<Pairing> {
+    Ok(Pairing {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        created_by: Some(PairingSide::parse(&row.get::<_, String>(2)?)),
+        ticket_hash: row.get(3)?,
+        expires_at: row.get(4)?,
+        pake_device: row.get(5)?,
+        pake_new: row.get(6)?,
+        request: row.get(7)?,
+        response: row.get(8)?,
+        session_device_id: row.get(9)?,
+        session_token: row.get(10)?,
+    })
+}
+
+const PAIRING_COLUMNS: &str = "id, account_id, created_by, ticket_hash, expires_at, pake_device, \
+     pake_new, request, response, session_device_id, session_token";
 
 impl SqliteStorage {
     /// Opens (or creates) the database and runs migrations.
@@ -136,31 +201,34 @@ impl SqliteStorage {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db)?;
-        if version == 0 {
-            let secret = opennotes_core::crypto::random_bytes(32);
-            conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION};"
-            ))
-            .map_err(db)?;
-            conn.execute(
-                "INSERT INTO meta (key, value) VALUES ('server_secret', ?1)",
-                [secret],
-            )
-            .map_err(db)?;
-            conn.execute_batch("COMMIT;").map_err(db)?;
-        } else if version == 1 {
-            conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA_V2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))
-            .map_err(db)?;
-        } else if version > SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             return Err(StorageError::Database(
                 "the database was created by a newer opennotes-server".into(),
             ));
         }
+        let was_reset = version > 0 && version < SCHEMA_VERSION;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(&format!(
+                "BEGIN; {OLD_TABLES} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .map_err(db)?;
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('server_secret', ?1)",
+                [random_bytes(32)],
+            )
+            .map_err(db)?;
+            conn.execute_batch("COMMIT;").map_err(db)?;
+        }
         Ok(SqliteStorage {
             conn: Mutex::new(conn),
+            was_reset,
         })
+    }
+
+    /// The database held protocol 1 data and was emptied on opening; the caller deletes the
+    /// blobs too.
+    pub fn was_reset(&self) -> bool {
+        self.was_reset
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> StorageResult<T> {
@@ -172,22 +240,52 @@ impl SqliteStorage {
 fn insert_device(
     conn: &Connection,
     account_id: &str,
-    name: &str,
-    token_hash: &[u8],
+    new: &NewDevice,
     now: i64,
 ) -> rusqlite::Result<Device> {
     let device = Device {
         id: uuid::Uuid::new_v4().to_string(),
         account_id: account_id.to_owned(),
-        name: name.to_owned(),
+        name: new.name.to_owned(),
+        public_key: new.public_key.to_owned(),
         created_at: now,
         last_seen_at: now,
     };
     conn.execute(
-        "INSERT INTO devices (id, account_id, name, token_hash, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        params![device.id, account_id, name, token_hash, now],
+        "INSERT INTO devices (id, account_id, name, token_hash, public_key, key_box, key_box_version, created_at, last_seen_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            device.id,
+            account_id,
+            new.name,
+            new.token_hash,
+            new.public_key,
+            new.key_box.as_ref().map(|b| &b.key_box),
+            new.key_box.as_ref().map(|b| b.key_version),
+            now
+        ],
+    )?;
+    // The first device after the last one left becomes the admin device.
+    conn.execute(
+        "UPDATE accounts SET admin_device_id = ?2 WHERE id = ?1 AND admin_device_id IS NULL",
+        params![account_id, device.id],
     )?;
     Ok(device)
+}
+
+fn set_boxes(
+    tx: &Transaction,
+    account_id: &str,
+    version: u32,
+    boxes: &[(String, String)],
+) -> rusqlite::Result<()> {
+    for (device_id, key_box) in boxes {
+        tx.execute(
+            "UPDATE devices SET key_box = ?3, key_box_version = ?4 WHERE account_id = ?1 AND id = ?2",
+            params![account_id, device_id, key_box, version],
+        )?;
+    }
+    Ok(())
 }
 
 impl Storage for SqliteStorage {
@@ -218,12 +316,14 @@ impl Storage for SqliteStorage {
         if taken {
             return Err(StorageError::UsernameTaken);
         }
-        let account = Account {
+        let mut account = Account {
             id: uuid::Uuid::new_v4().to_string(),
             username: new.username.to_owned(),
             auth_hash: new.auth_hash.to_owned(),
-            wrapped_key: new.wrapped_key.to_owned(),
-            admin: tx
+            keyring: new.keyring.to_owned(),
+            key_version: new.key_version,
+            admin_device_id: None,
+            server_admin: tx
                 .query_row("SELECT COUNT(*) = 0 FROM accounts", [], |r| r.get(0))
                 .map_err(db)?,
             seq: 0,
@@ -243,21 +343,22 @@ impl Storage for SqliteStorage {
         }
         tx.execute(
             &format!(
-                "INSERT INTO accounts ({ACCOUNT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+                "INSERT INTO accounts ({ACCOUNT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)"
             ),
             params![
                 account.id,
                 account.username,
                 account.auth_hash,
-                account.wrapped_key,
-                account.admin,
+                account.keyring,
+                account.key_version,
+                account.server_admin,
                 account.seq,
                 account.created_at
             ],
         )
         .map_err(db)?;
-        let device = insert_device(&tx, &account.id, new.device_name, new.token_hash, new.now)
-            .map_err(db)?;
+        let device = insert_device(&tx, &account.id, &new.device, new.now).map_err(db)?;
+        account.admin_device_id = Some(device.id.clone());
         tx.commit().map_err(db)?;
         Ok((account, device))
     }
@@ -273,29 +374,24 @@ impl Storage for SqliteStorage {
         })
     }
 
-    fn set_credentials(
-        &self,
-        account_id: &str,
-        auth_hash: &str,
-        wrapped_key: &str,
-    ) -> StorageResult<()> {
+    fn account(&self, account_id: &str) -> StorageResult<Option<Account>> {
         self.with(|c| {
-            c.execute(
-                "UPDATE accounts SET auth_hash = ?2, wrapped_key = ?3 WHERE id = ?1",
-                params![account_id, auth_hash, wrapped_key],
+            c.query_row(
+                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
+                [account_id],
+                account,
             )
-            .map(|_| ())
+            .optional()
         })
     }
 
-    fn create_device(
-        &self,
-        account_id: &str,
-        name: &str,
-        token_hash: &[u8],
-        now: i64,
-    ) -> StorageResult<Device> {
-        self.with(|c| insert_device(c, account_id, name, token_hash, now))
+    fn create_device(&self, account_id: &str, new: &NewDevice, now: i64) -> StorageResult<Device> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let device = insert_device(&tx, account_id, new, now)?;
+            tx.commit()?;
+            Ok(device)
+        })
     }
 
     fn authenticate(
@@ -342,11 +438,109 @@ impl Storage for SqliteStorage {
 
     fn delete_device(&self, account_id: &str, device_id: &str) -> StorageResult<bool> {
         self.with(|c| {
-            c.execute(
+            let tx = c.transaction()?;
+            let deleted = tx.execute(
                 "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",
+                params![account_id, device_id],
+            )? > 0;
+            tx.execute(
+                "UPDATE accounts SET admin_device_id = NULL WHERE id = ?1 AND admin_device_id = ?2",
+                params![account_id, device_id],
+            )?;
+            tx.commit()?;
+            Ok(deleted)
+        })
+    }
+
+    fn set_admin_device(&self, account_id: &str, device_id: &str) -> StorageResult<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE accounts SET admin_device_id = ?2 WHERE id = ?1 \
+                 AND EXISTS(SELECT 1 FROM devices WHERE account_id = ?1 AND id = ?2)",
                 params![account_id, device_id],
             )
             .map(|n| n > 0)
+        })
+    }
+
+    fn key_box(&self, device_id: &str) -> StorageResult<Option<StoredKeyBox>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT key_box, key_box_version FROM devices WHERE id = ?1 AND key_box IS NOT NULL",
+                [device_id],
+                |r| {
+                    Ok(StoredKeyBox {
+                        key_box: r.get(0)?,
+                        key_version: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    fn set_key_box(&self, device_id: &str, key_box: &StoredKeyBox) -> StorageResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE devices SET key_box = ?2, key_box_version = ?3 WHERE id = ?1",
+                params![device_id, key_box.key_box, key_box.key_version],
+            )
+            .map(|_| ())
+        })
+    }
+
+    fn rotate(
+        &self,
+        account_id: &str,
+        auth_hash: &str,
+        keyring: &str,
+        key_version: u32,
+        boxes: &[(String, String)],
+    ) -> StorageResult<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE accounts SET auth_hash = ?2, keyring = ?3, key_version = ?4 WHERE id = ?1",
+                params![account_id, auth_hash, keyring, key_version],
+            )?;
+            let keep: Vec<&str> = boxes.iter().map(|(id, _)| id.as_str()).collect();
+            let ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM devices WHERE account_id = ?1")?;
+                stmt.query_map([account_id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for id in ids.iter().filter(|id| !keep.contains(&id.as_str())) {
+                tx.execute("DELETE FROM devices WHERE id = ?1", [id])?;
+            }
+            set_boxes(&tx, account_id, key_version, boxes)?;
+            tx.commit()
+        })
+    }
+
+    fn replace_key_boxes(
+        &self,
+        account_id: &str,
+        key_version: u32,
+        boxes: &[(String, String)],
+    ) -> StorageResult<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM devices WHERE account_id = ?1")?;
+                stmt.query_map([account_id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let current: u32 = tx.query_row(
+                "SELECT key_version FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )?;
+            if current != key_version || !ids.iter().all(|id| boxes.iter().any(|(b, _)| b == id)) {
+                return Ok(false);
+            }
+            set_boxes(&tx, account_id, key_version, boxes)?;
+            tx.commit()?;
+            Ok(true)
         })
     }
 
@@ -374,8 +568,11 @@ impl Storage for SqliteStorage {
     ) -> StorageResult<(Vec<PushResult>, i64)> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let mut seq: i64 =
-                tx.query_row("SELECT seq FROM accounts WHERE id = ?1", [account_id], |r| r.get(0))?;
+            let (mut seq, key_version): (i64, u32) = tx.query_row(
+                "SELECT seq, key_version FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let mut results = Vec::with_capacity(envelopes.len());
             // Expired records count as missing (spec/SYNC.md, "Expiring records").
             tx.execute(
@@ -390,9 +587,16 @@ impl Storage for SqliteStorage {
                         continue;
                     }
                 };
+                if e.key_version != key_version {
+                    results.push(PushResult::Rejected {
+                        error: error_code::STALE_KEY.into(),
+                        message: format!("the account uses key version {key_version}"),
+                    });
+                    continue;
+                }
                 let current = tx
                     .query_row(
-                        "SELECT kind, revision, server_seq, deleted, expires_at, ciphertext FROM records \
+                        "SELECT kind, revision, key_version, server_seq, deleted, expires_at, ciphertext FROM records \
                          WHERE account_id = ?1 AND type = ?2 AND id = ?3",
                         params![account_id, e.record_type, e.id],
                         |r| {
@@ -404,7 +608,8 @@ impl Storage for SqliteStorage {
                                 r.get(2)?,
                                 r.get(3)?,
                                 r.get(4)?,
-                                &r.get::<_, Vec<u8>>(5)?,
+                                r.get(5)?,
+                                &r.get::<_, Vec<u8>>(6)?,
                             ))
                         },
                     )
@@ -416,12 +621,12 @@ impl Storage for SqliteStorage {
                 }
                 seq += 1;
                 tx.execute(
-                    "INSERT INTO records (account_id, type, id, kind, revision, deleted, server_seq, ciphertext, updated_at, expires_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (account_id, type, id) DO UPDATE SET \
-                     kind = excluded.kind, revision = excluded.revision, deleted = excluded.deleted, \
-                     server_seq = excluded.server_seq, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at, \
-                     expires_at = excluded.expires_at",
-                    params![account_id, e.record_type, e.id, e.kind, e.revision, e.deleted, seq, e.ciphertext, now, e.expires_at],
+                    "INSERT INTO records (account_id, type, id, kind, revision, key_version, deleted, server_seq, ciphertext, updated_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (account_id, type, id) DO UPDATE SET \
+                     kind = excluded.kind, revision = excluded.revision, key_version = excluded.key_version, \
+                     deleted = excluded.deleted, server_seq = excluded.server_seq, ciphertext = excluded.ciphertext, \
+                     updated_at = excluded.updated_at, expires_at = excluded.expires_at",
+                    params![account_id, e.record_type, e.id, e.kind, e.revision, e.key_version, e.deleted, seq, e.ciphertext, now, e.expires_at],
                 )?;
                 results.push(PushResult::Ok {
                     revision: e.revision,
@@ -443,23 +648,12 @@ impl Storage for SqliteStorage {
     ) -> StorageResult<PullResponse> {
         self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT type, id, kind, revision, server_seq, deleted, expires_at, ciphertext FROM records \
+                "SELECT type, id, kind, revision, key_version, server_seq, deleted, expires_at, ciphertext FROM records \
                  WHERE account_id = ?1 AND server_seq > ?2 AND (expires_at IS NULL OR expires_at > ?4) \
                  ORDER BY server_seq LIMIT ?3",
             )?;
             let mut envelopes = stmt
-                .query_map(params![account_id, after, i64::from(limit) + 1, now], |r| {
-                    Ok(envelope_from_row(
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        &r.get::<_, Vec<u8>>(7)?,
-                    ))
-                })?
+                .query_map(params![account_id, after, i64::from(limit) + 1, now], row_envelope)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut more = envelopes.len() > limit as usize;
             envelopes.truncate(limit as usize);
@@ -475,18 +669,51 @@ impl Storage for SqliteStorage {
                     more = true;
                 }
             }
+            let (account_seq, key_version): (i64, u32) = c.query_row(
+                "SELECT seq, key_version FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             let seq = if more {
                 envelopes.last().and_then(|e| e.server_seq).unwrap_or(after)
             } else {
-                c.query_row(
-                    "SELECT seq FROM accounts WHERE id = ?1",
-                    [account_id],
-                    |r| r.get(0),
-                )?
+                account_seq
             };
             Ok(PullResponse {
                 envelopes,
                 seq,
+                more,
+                key_version,
+            })
+        })
+    }
+
+    fn stale(
+        &self,
+        account_id: &str,
+        key_version: u32,
+        limit: u32,
+    ) -> StorageResult<StaleResponse> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT type, id, kind, revision, key_version, server_seq, deleted, expires_at, ciphertext FROM records \
+                 WHERE account_id = ?1 AND key_version < ?2 ORDER BY server_seq LIMIT ?3",
+            )?;
+            let mut envelopes = stmt
+                .query_map(params![account_id, key_version, i64::from(limit) + 1], row_envelope)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut stmt = c.prepare(
+                "SELECT id FROM blobs WHERE account_id = ?1 AND key_version < ?2 ORDER BY id LIMIT ?3",
+            )?;
+            let mut blobs = stmt
+                .query_map(params![account_id, key_version, i64::from(limit) + 1], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let more = envelopes.len() > limit as usize || blobs.len() > limit as usize;
+            envelopes.truncate(limit as usize);
+            blobs.truncate(limit as usize);
+            Ok(StaleResponse {
+                envelopes,
+                blobs,
                 more,
             })
         })
@@ -494,6 +721,7 @@ impl Storage for SqliteStorage {
 
     fn sweep_expired(&self, now: i64) -> StorageResult<usize> {
         self.with(|c| {
+            c.execute("DELETE FROM pairings WHERE expires_at <= ?1", [now])?;
             c.execute(
                 "DELETE FROM records WHERE expires_at IS NOT NULL AND expires_at <= ?1",
                 [now],
@@ -511,11 +739,19 @@ impl Storage for SqliteStorage {
         })
     }
 
-    fn add_blob(&self, account_id: &str, id: &str, size: i64, now: i64) -> StorageResult<()> {
+    fn add_blob(
+        &self,
+        account_id: &str,
+        id: &str,
+        size: i64,
+        key_version: u32,
+        now: i64,
+    ) -> StorageResult<()> {
         self.with(|c| {
             c.execute(
-                "INSERT OR IGNORE INTO blobs (account_id, id, size, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![account_id, id, size, now],
+                "INSERT INTO blobs (account_id, id, size, key_version, created_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT (account_id, id) DO UPDATE SET size = excluded.size, key_version = excluded.key_version",
+                params![account_id, id, size, key_version, now],
             )
             .map(|_| ())
         })
@@ -528,6 +764,117 @@ impl Storage for SqliteStorage {
                 params![account_id, id],
             )
             .map(|_| ())
+        })
+    }
+
+    fn create_pairing(
+        &self,
+        account_id: &str,
+        created_by: PairingSide,
+        ticket_hash: Option<&[u8]>,
+        _now: i64,
+        expires_at: i64,
+    ) -> StorageResult<Pairing> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM pairings WHERE account_id = ?1", [account_id])?;
+            let pairing = Pairing {
+                id: uuid::Uuid::new_v4().to_string(),
+                account_id: account_id.to_owned(),
+                created_by: Some(created_by),
+                ticket_hash: ticket_hash.map(<[u8]>::to_vec),
+                expires_at,
+                ..Pairing::default()
+            };
+            tx.execute(
+                "INSERT INTO pairings (id, account_id, created_by, ticket_hash, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![pairing.id, account_id, created_by.as_str(), pairing.ticket_hash, expires_at],
+            )?;
+            tx.commit()?;
+            Ok(pairing)
+        })
+    }
+
+    fn open_pairing(
+        &self,
+        account_id: &str,
+        created_by: PairingSide,
+        now: i64,
+    ) -> StorageResult<Option<Pairing>> {
+        self.with(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT {PAIRING_COLUMNS} FROM pairings WHERE account_id = ?1 AND created_by = ?2 AND expires_at > ?3"
+                ),
+                params![account_id, created_by.as_str(), now],
+                pairing,
+            )
+            .optional()
+        })
+    }
+
+    fn pairing(&self, id: &str, now: i64) -> StorageResult<Option<Pairing>> {
+        self.with(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT {PAIRING_COLUMNS} FROM pairings WHERE id = ?1 AND expires_at > ?2"
+                ),
+                params![id, now],
+                pairing,
+            )
+            .optional()
+        })
+    }
+
+    fn join_pairing(&self, id: &str, ticket_hash: &[u8]) -> StorageResult<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pairings SET ticket_hash = ?2 WHERE id = ?1 AND ticket_hash IS NULL",
+                params![id, ticket_hash],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    fn set_pairing_field(&self, id: &str, field: PairingField, value: &str) -> StorageResult<bool> {
+        let column = match field {
+            PairingField::PakeDevice => "pake_device",
+            PairingField::PakeNew => "pake_new",
+            PairingField::Request => "request",
+        };
+        self.with(|c| {
+            c.execute(
+                &format!("UPDATE pairings SET {column} = ?2 WHERE id = ?1 AND {column} IS NULL"),
+                params![id, value],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    fn approve_pairing(
+        &self,
+        pairing: &Pairing,
+        new: &NewDevice,
+        session_token: &str,
+        response: &str,
+        now: i64,
+    ) -> StorageResult<Device> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let device = insert_device(&tx, &pairing.account_id, new, now)?;
+            tx.execute(
+                "UPDATE pairings SET response = ?2, session_device_id = ?3, session_token = ?4 WHERE id = ?1",
+                params![pairing.id, response, device.id, session_token],
+            )?;
+            tx.commit()?;
+            Ok(device)
+        })
+    }
+
+    fn delete_pairing(&self, id: &str) -> StorageResult<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM pairings WHERE id = ?1", [id])
+                .map(|_| ())
         })
     }
 
@@ -558,14 +905,26 @@ impl Storage for SqliteStorage {
 mod tests {
     use super::*;
 
+    fn device<'a>(name: &'a str, token: &'a [u8]) -> NewDevice<'a> {
+        NewDevice {
+            name,
+            public_key: "pk",
+            key_box: Some(StoredKeyBox {
+                key_box: "{}".into(),
+                key_version: 1,
+            }),
+            token_hash: token,
+        }
+    }
+
     fn new_account<'a>(username: &'a str, token: &'a [u8]) -> NewAccount<'a> {
         NewAccount {
             username,
             auth_hash: "hash",
-            wrapped_key: "{}",
+            keyring: "ring",
+            key_version: 1,
             invite_hash: None,
-            device_name: "laptop",
-            token_hash: token,
+            device: device("laptop", token),
             now: 1,
         }
     }
@@ -577,6 +936,7 @@ mod tests {
             id: id.into(),
             kind: "snapshot".into(),
             revision: base + 1,
+            key_version: 1,
             base_revision: base,
             deleted: false,
             expires_at: None,
@@ -588,10 +948,11 @@ mod tests {
     fn first_account_is_admin_and_usernames_are_unique() {
         let s = SqliteStorage::open_in_memory().unwrap();
         let (a, d) = s.create_account(&new_account("ann", b"t1")).unwrap();
-        assert!(a.admin);
+        assert!(a.server_admin);
+        assert_eq!(a.admin_device_id.as_deref(), Some(d.id.as_str()));
         assert_eq!(d.account_id, a.id);
         let (b, _) = s.create_account(&new_account("bob", b"t2")).unwrap();
-        assert!(!b.admin);
+        assert!(!b.server_admin);
         assert!(matches!(
             s.create_account(&new_account("ann", b"t3")),
             Err(StorageError::UsernameTaken)
@@ -714,5 +1075,142 @@ mod tests {
         assert_eq!(results[0], PushResult::Conflict { current: None });
         assert_eq!(s.sweep_expired(250).unwrap(), 1);
         assert_eq!(ids(0), ["n"]);
+    }
+
+    #[test]
+    fn admin_device_and_rotation() {
+        let s = SqliteStorage::open_in_memory().unwrap();
+        let (a, admin) = s.create_account(&new_account("ann", b"t1")).unwrap();
+        let phone = s.create_device(&a.id, &device("phone", b"t2"), 2).unwrap();
+        let tablet = s.create_device(&a.id, &device("tablet", b"t3"), 3).unwrap();
+        assert_eq!(
+            s.account(&a.id).unwrap().unwrap().admin_device_id,
+            Some(admin.id.clone())
+        );
+        assert!(s.set_admin_device(&a.id, &phone.id).unwrap());
+        assert!(!s.set_admin_device(&a.id, "other").unwrap());
+        s.push(&a.id, vec![envelope("n1", 0)], 4).unwrap();
+        // Rotation keeps the devices with a box and removes the others.
+        s.rotate(
+            &a.id,
+            "new",
+            "ring2",
+            2,
+            &[
+                (phone.id.clone(), "box-p".into()),
+                (admin.id.clone(), "box-a".into()),
+            ],
+        )
+        .unwrap();
+        let names: Vec<_> = s
+            .devices(&a.id)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, ["laptop", "phone"]);
+        assert!(s.authenticate(b"t3", 5).unwrap().is_none());
+        let _ = tablet;
+        assert_eq!(s.key_box(&phone.id).unwrap().unwrap().key_version, 2);
+        let account = s.account(&a.id).unwrap().unwrap();
+        assert_eq!(
+            (account.key_version, account.keyring.as_str()),
+            (2, "ring2")
+        );
+        // Old envelopes are stale, and pushes with the old key are refused.
+        let stale = s.stale(&a.id, 2, 100).unwrap();
+        assert_eq!(stale.envelopes.len(), 1);
+        let (results, _) = s.push(&a.id, vec![envelope("n2", 0)], 6).unwrap();
+        assert!(matches!(&results[0], PushResult::Rejected { error, .. } if error == "stale_key"));
+        s.add_blob(&a.id, "b1", 10, 1, 6).unwrap();
+        assert_eq!(s.stale(&a.id, 2, 100).unwrap().blobs, ["b1"]);
+        s.add_blob(&a.id, "b1", 10, 2, 7).unwrap();
+        assert!(s.stale(&a.id, 2, 100).unwrap().blobs.is_empty());
+        // Replacing the boxes needs one for every device.
+        assert!(
+            !s.replace_key_boxes(&a.id, 2, &[(phone.id.clone(), "b".into())])
+                .unwrap()
+        );
+        assert!(
+            s.replace_key_boxes(
+                &a.id,
+                2,
+                &[
+                    (phone.id.clone(), "b".into()),
+                    (admin.id.clone(), "b".into())
+                ]
+            )
+            .unwrap()
+        );
+        // Removing the admin device leaves none; the next device becomes admin.
+        assert!(s.delete_device(&a.id, &phone.id).unwrap());
+        assert_eq!(s.account(&a.id).unwrap().unwrap().admin_device_id, None);
+        let next = s.create_device(&a.id, &device("new", b"t4"), 8).unwrap();
+        assert_eq!(
+            s.account(&a.id).unwrap().unwrap().admin_device_id,
+            Some(next.id)
+        );
+    }
+
+    #[test]
+    fn pairings() {
+        let s = SqliteStorage::open_in_memory().unwrap();
+        let (a, _) = s.create_account(&new_account("ann", b"t1")).unwrap();
+        let first = s
+            .create_pairing(&a.id, PairingSide::SignedIn, None, 1, 100)
+            .unwrap();
+        let p = s
+            .create_pairing(&a.id, PairingSide::SignedIn, None, 1, 100)
+            .unwrap();
+        assert!(s.pairing(&first.id, 2).unwrap().is_none(), "replaced");
+        assert!(
+            s.open_pairing(&a.id, PairingSide::New, 2)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            s.open_pairing(&a.id, PairingSide::SignedIn, 2)
+                .unwrap()
+                .unwrap()
+                .id,
+            p.id
+        );
+        assert!(s.join_pairing(&p.id, b"ticket").unwrap());
+        assert!(!s.join_pairing(&p.id, b"other").unwrap());
+        assert!(
+            s.set_pairing_field(&p.id, PairingField::PakeDevice, "m1")
+                .unwrap()
+        );
+        assert!(
+            !s.set_pairing_field(&p.id, PairingField::PakeDevice, "m2")
+                .unwrap()
+        );
+        let stored = s.pairing(&p.id, 2).unwrap().unwrap();
+        assert_eq!(stored.pake_device.as_deref(), Some("m1"));
+        let device = s
+            .approve_pairing(&stored, &device("phone", b"t2"), "token", "resp", 3)
+            .unwrap();
+        let approved = s.pairing(&p.id, 3).unwrap().unwrap();
+        assert_eq!(approved.session_device_id, Some(device.id));
+        assert_eq!(approved.response.as_deref(), Some("resp"));
+        assert!(s.pairing(&p.id, 100).unwrap().is_none(), "expired");
+        s.sweep_expired(100).unwrap();
+        s.delete_pairing(&p.id).unwrap();
+    }
+
+    #[test]
+    fn protocol_1_databases_start_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE accounts (id TEXT); PRAGMA user_version = 2;")
+                .unwrap();
+        }
+        let s = SqliteStorage::open(&path).unwrap();
+        assert!(s.was_reset());
+        assert_eq!(s.account_count().unwrap(), 0);
+        drop(s);
+        assert!(!SqliteStorage::open(&path).unwrap().was_reset());
     }
 }

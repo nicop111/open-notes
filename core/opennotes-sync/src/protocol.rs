@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::WrappedAccountKey;
+use std::collections::BTreeMap;
+
+use crate::keys::{KeyBox, WrappedKeyring};
 
 /// What the server stores per record (spec/SYNC.md, "Encrypted envelope").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +16,8 @@ pub struct Envelope {
     pub id: String,
     pub kind: String,
     pub revision: i64,
+    /// The account key that encrypted the ciphertext (spec/SYNC.md, "Key rotation").
+    pub key_version: u32,
     /// Only in push requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_revision: Option<i64>,
@@ -50,7 +54,7 @@ pub struct PreloginRequest {
     pub username: String,
 }
 
-/// The key derivation parameters of an account (its wrapped key without `wrappedKey`).
+/// The key derivation parameters of an account (its wrapped keyring without the keyring).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreloginResponse {
@@ -69,12 +73,17 @@ pub struct RegisterRequest {
     pub username: String,
     /// Base64, 32 bytes.
     pub auth_key: String,
-    pub account_key: WrappedAccountKey,
+    pub keyring: WrappedKeyring,
+    pub key_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_code: Option<String>,
     pub device_name: String,
+    /// The device's X25519 public key (Base64).
+    pub public_key: String,
+    pub key_box: KeyBox,
 }
 
+/// Passphrase login of a new device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
@@ -82,6 +91,7 @@ pub struct LoginRequest {
     /// Base64, 32 bytes.
     pub auth_key: String,
     pub device_name: String,
+    pub public_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,8 +100,12 @@ pub struct SessionResponse {
     pub account_id: String,
     pub device_id: String,
     pub token: String,
+    /// This device is the account's admin device.
     #[serde(default)]
-    pub admin: bool,
+    pub admin_device: bool,
+    /// The account may create invites on this server.
+    #[serde(default)]
+    pub server_admin: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +117,11 @@ pub struct DeviceInfo {
     pub last_seen_at: i64,
     #[serde(default)]
     pub current: bool,
+    /// The admin device of the account.
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub public_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,18 +130,145 @@ pub struct AccountResponse {
     pub account_id: String,
     pub username: String,
     #[serde(default)]
-    pub admin: bool,
+    pub server_admin: bool,
+    pub key_version: u32,
+    #[serde(default)]
+    pub admin_device_id: Option<String>,
     pub seq: i64,
     #[serde(default)]
     pub devices: Vec<DeviceInfo>,
 }
 
+/// `GET /v1/account/keyring`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChangePasswordRequest {
+pub struct KeyringResponse {
+    pub key_version: u32,
+    pub keyring: WrappedKeyring,
+}
+
+/// `GET`/`PUT /v1/devices/current/key-box`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyBoxBody {
+    pub key_version: u32,
+    pub key_box: KeyBox,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAdminRequest {
+    pub device_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverRequest {
     pub auth_key: String,
-    pub new_auth_key: String,
-    pub account_key: WrappedAccountKey,
+}
+
+/// `POST /v1/account/rotate`: new passphrase and new key; devices without a box are removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateRequest {
+    pub auth_key: String,
+    pub keyring: WrappedKeyring,
+    pub key_version: u32,
+    pub key_boxes: BTreeMap<String, KeyBox>,
+}
+
+/// `PUT /v1/account/key-boxes`: same key version, new boxes for every device (drops old keys
+/// after re-encryption).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceKeyBoxesRequest {
+    pub key_version: u32,
+    pub key_boxes: BTreeMap<String, KeyBox>,
+}
+
+/// `GET /v1/account/stale`: what still uses an older key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleResponse {
+    pub envelopes: Vec<Envelope>,
+    pub blobs: Vec<String>,
+    #[serde(default)]
+    pub more: bool,
+}
+
+/// Most stale envelopes or blob ids in one answer.
+pub const MAX_STALE: usize = 100;
+
+/// A pairing was created or found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCreated {
+    pub pairing_id: String,
+    pub expires_at: i64,
+    /// Only for the new device: its credential for this pairing (`X-Pairing-Ticket`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+
+/// Header carrying a new device's pairing ticket.
+pub const PAIRING_TICKET_HEADER: &str = "X-Pairing-Ticket";
+/// How long a pairing stays open.
+pub const PAIRING_LIFETIME_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingUsername {
+    pub username: String,
+}
+
+/// `GET /v1/pairings/{id}`: what both sides have posted so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingState {
+    pub pairing_id: String,
+    pub expires_at: i64,
+    /// SPAKE2 message of the signed-in device (Base64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// SPAKE2 message of the new device (Base64).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "new")]
+    pub new_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    /// Only for the new device, after approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<PairingSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingSession {
+    pub account_id: String,
+    pub device_id: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PakeBody {
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequestBody {
+    pub request: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveRequest {
+    pub public_key: String,
+    pub device_name: String,
+    pub key_box: KeyBox,
+    pub response: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +336,8 @@ pub struct PullResponse {
     pub seq: i64,
     #[serde(default)]
     pub more: bool,
+    /// The account's current key version.
+    pub key_version: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +361,11 @@ pub mod error_code {
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const UNSUPPORTED: &str = "unsupported";
     pub const INTERNAL: &str = "internal";
+    /// Only the admin device may do this, or the admin device can't be removed.
+    pub const ADMIN_DEVICE: &str = "admin_device";
+    /// Push result: the envelope does not use the current key version.
+    pub const STALE_KEY: &str = "stale_key";
+    pub const UPGRADE_REQUIRED: &str = "upgrade_required";
 }
 
 /// Messages on the `/v1/events` WebSocket, server → client.
@@ -268,6 +421,7 @@ mod tests {
             id: "n".into(),
             kind: "snapshot".into(),
             revision: 1,
+            key_version: 1,
             base_revision: Some(0),
             server_seq: None,
             deleted: false,
@@ -276,7 +430,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
-            r#"{"type":"note","id":"n","kind":"snapshot","revision":1,"baseRevision":0,"deleted":false,"ciphertext":"AA=="}"#
+            r#"{"type":"note","id":"n","kind":"snapshot","revision":1,"keyVersion":1,"baseRevision":0,"deleted":false,"ciphertext":"AA=="}"#
         );
     }
 }

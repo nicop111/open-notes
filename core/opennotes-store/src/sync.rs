@@ -94,7 +94,7 @@ impl Store {
                         account_id: r.get(2)?,
                         device_id: r.get(3)?,
                         token: r.get(4)?,
-                        account_key: Zeroizing::new(r.get(5)?),
+                        secrets: Zeroizing::new(r.get(5)?),
                         last_seq: r.get(6)?,
                     })
                 },
@@ -223,7 +223,7 @@ impl SyncStorage for Store {
                     account.account_id,
                     account.device_id,
                     account.token,
-                    account.account_key.as_slice(),
+                    account.secrets.as_slice(),
                     account.last_seq
                 ],
             )

@@ -1,55 +1,126 @@
 #!/usr/bin/env python3
-"""Regenerates the crypto parts of spec/test-vectors/sync/ (key-derivation.json, envelopes.json).
+"""Regenerates the crypto parts of spec/test-vectors/sync/ (accounts.json, envelopes.json).
 
-An independent implementation (Python `cryptography`) of spec/CRYPTO.md "Account keys for sync"
-and spec/SYNC.md "Encrypted envelope". Output is deterministic. The merge vectors in the same
-folder are maintained by hand and checked by the Rust core.
+An independent implementation (Python `cryptography`) of spec/CRYPTO.md "Accounts (protocol 2)"
+and spec/SYNC.md "Encrypted envelope". Output is deterministic. SPAKE2 itself is not covered (no
+independent implementation at hand); the pairing vectors start from its output. The merge vectors
+in the same folder are maintained by hand and checked by the Rust core.
 """
-import base64, json, pathlib
-from cryptography.hazmat.primitives import hashes
+import base64, hashlib, json, pathlib
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "sync"
+WORDS = (pathlib.Path(__file__).resolve().parent.parent.parent / "bip39-english.txt").read_text().split()
+assert len(WORDS) == 2048
 b64 = lambda b: base64.b64encode(b).decode()
 seq = lambda start, n: bytes((start + i) % 256 for i in range(n))
+compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def aead(key, nonce, plaintext, aad=None):
     return nonce + AESGCM(key).encrypt(nonce, plaintext, aad)
 
 
-def hkdf(master, info):
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info.encode()).derive(master)
+def hkdf(ikm, info, salt=None):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info.encode()).derive(ikm)
 
 
-def key_derivation_vectors():
-    cases = []
-    for name, password, memory, passes, lanes, salt, nonce, account_key in [
-        ("ASCII password", "correct-horse-1", 256, 2, 1, seq(0x20, 16), seq(0x40, 12), seq(0x60, 32)),
-        ("non-ASCII password, parallelism 2", "pässwört 🔑", 512, 1, 2, seq(0x30, 16), seq(0x50, 12), seq(0x70, 32)),
+def words(entropy):
+    bits = int.from_bytes(entropy, "big") << 4 | hashlib.sha256(entropy).digest()[0] >> 4
+    return [WORDS[(bits >> (11 * (11 - i))) & 0x7FF] for i in range(12)]
+
+
+def passphrase_keys(entropy, salt, memory, passes, lanes):
+    master = Argon2id(salt=salt, length=32, iterations=passes, lanes=lanes, memory_cost=memory).derive(entropy)
+    return master, hkdf(master, "open-notes/passphrase/wrapping-key/v2"), hkdf(master, "open-notes/passphrase/auth-key/v2")
+
+
+def raw(public_key):
+    return public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def account_vectors():
+    passphrases = []
+    for name, entropy, typed, salt, memory, passes, lanes in [
+        ("all zero", bytes(16), None, seq(0x20, 16), 256, 2, 1),
+        ("sequence, typed with 4-letter prefixes and odd spacing", seq(0x10, 16), "prefix", seq(0x30, 16), 512, 1, 2),
+        ("random-looking", hashlib.sha256(b"open-notes").digest()[:16], "upper", seq(0x40, 16), 64, 1, 1),
     ]:
-        master = Argon2id(salt=salt, length=32, iterations=passes, lanes=lanes, memory_cost=memory).derive(password.encode())
-        wrapping = hkdf(master, "open-notes/wrapping-key/v1")
-        auth = hkdf(master, "open-notes/auth-key/v1")
-        cases.append({
-            "name": name,
-            "password": password,
-            "masterKey": master.hex(),
-            "wrappingKey": wrapping.hex(),
-            "authKey": auth.hex(),
-            "accountKey": account_key.hex(),
-            "key": {"kdf": "argon2id", "memoryKiB": memory, "passes": passes, "parallelism": lanes,
-                    "salt": b64(salt), "wrappedKey": b64(aead(wrapping, nonce, account_key))},
+        w = words(entropy)
+        if typed == "prefix":
+            text = "  " + ",  ".join(x[:4] for x in w) + "\n"
+        elif typed == "upper":
+            text = "-".join(x.upper() for x in w)
+        else:
+            text = " ".join(w)
+        master, wrapping, auth = passphrase_keys(entropy, salt, memory, passes, lanes)
+        passphrases.append({
+            "name": name, "entropy": entropy.hex(), "words": w, "typed": text,
+            "kdf": {"kdf": "argon2id", "memoryKiB": memory, "passes": passes, "parallelism": lanes, "salt": b64(salt)},
+            "masterKey": master.hex(), "wrappingKey": wrapping.hex(), "authKey": auth.hex(),
         })
+    invalid = [
+        " ".join(words(bytes(16))[:11] + ["abandon"]),
+        " ".join(words(bytes(16))[:11]),
+        " ".join(words(bytes(16))[:11] + ["notaword"]),
+        " ".join(words(bytes(16))[:11] + ["ab"]),
+    ]
+
+    keyring = {"current": 2, "keys": [{"version": 1, "key": b64(seq(0x60, 32))},
+                                      {"version": 2, "key": b64(seq(0x80, 32))}]}
+    keyring_json = compact(keyring).encode()
+    current_only = {"current": 2, "keys": [{"version": 2, "key": b64(seq(0x80, 32))}]}
+    entropy, salt = seq(0x10, 16), seq(0x50, 16)
+    _, wrapping, _ = passphrase_keys(entropy, salt, 128, 1, 1)
+    wrapped = {"kdf": "argon2id", "memoryKiB": 128, "passes": 1, "parallelism": 1, "salt": b64(salt),
+               "keyring": b64(aead(wrapping, seq(0x40, 12), compact(current_only).encode(), b"open-notes/keyring/v2"))}
+
+    device = X25519PrivateKey.from_private_bytes(seq(0xC0, 32))
+    ephemeral = X25519PrivateKey.from_private_bytes(seq(0xE0, 32))
+    device_pub, eph_pub = raw(device.public_key()), raw(ephemeral.public_key())
+    shared = ephemeral.exchange(X25519PublicKey.from_public_bytes(device_pub))
+    box_key = hkdf(shared, "open-notes/key-box/v2", salt=eph_pub + device_pub)
+    key_box = {"ephemeralKey": b64(eph_pub),
+               "box": b64(aead(box_key, seq(0x50, 12), keyring_json, b"open-notes/key-box/v2"))}
+
+    spake_key = seq(0x70, 32)
+    pairing_id = "3f2a6c1e-8d4b-4c2a-9e1f-5b7d0a9c8e21"
+    session = hkdf(spake_key, "open-notes/pairing/v2/" + pairing_id)
+    request = {"publicKey": b64(device_pub), "deviceName": "Pixel 8"}
+    response = {"accountId": "acc-1", "username": "ann", "keyring": keyring}
     return {
-        "description": "Account key derivation (spec/CRYPTO.md, \"Account keys for sync\"). masterKey = Argon2id(UTF-8 password, "
-                       "salt, memoryKiB, passes, parallelism, 32); wrappingKey/authKey = HKDF-SHA256(masterKey, empty salt, "
-                       "info \"open-notes/wrapping-key/v1\" / \"open-notes/auth-key/v1\", 32). Unwrapping key.wrappedKey "
-                       "with wrappingKey yields accountKey. Parameters are low to keep tests fast. Binary values hex, "
-                       "except inside key (Base64).",
-        "cases": cases,
+        "description": "Accounts of protocol 2 (spec/CRYPTO.md, \"Accounts (protocol 2)\"). passphrases: entropy -> 12 "
+                       "BIP-39 words (spec/bip39-english.txt), typed -> the same entropy, masterKey = Argon2id(entropy, "
+                       "kdf.salt, kdf parameters), wrappingKey/authKey = HKDF-SHA256(masterKey, no salt, info). "
+                       "invalidPassphrases must be rejected. keyring: wrappedKeyring holds only the current key of "
+                       "keyring, wrapped with the wrapping key of entropy and its own salt/parameters (low to keep tests "
+                       "fast) and the given nonce. keyBox: the "
+                       "keyring sealed to devicePublicKey with the given ephemeral private key; a reader opens it with "
+                       "devicePrivateKey. pairing: codes normalize as listed (null = invalid); sessionKey = "
+                       "HKDF-SHA256(spakeKey, no salt, info \"open-notes/pairing/v2/\" + pairingId); request/response "
+                       "sealed with the given nonces. Binary values hex unless named Base64 by the spec.",
+        "passphrases": passphrases,
+        "invalidPassphrases": invalid,
+        "keyring": {"keyring": keyring, "keyringJson": keyring_json.decode(), "entropy": entropy.hex(),
+                    "nonce": seq(0x40, 12).hex(), "wrappedKeyring": wrapped},
+        "keyBox": {"devicePrivateKey": seq(0xC0, 32).hex(), "devicePublicKey": b64(device_pub),
+                   "ephemeralPrivateKey": seq(0xE0, 32).hex(), "nonce": seq(0x50, 12).hex(),
+                   "boxKey": box_key.hex(), "keyBox": key_box},
+        "pairing": {
+            "codes": [["k7qm-4xpa", "K7QM4XPA"], ["K7QM 4XPA", "K7QM4XPA"], ["oil1-OIL1", "0111011" + "1"],
+                      ["K7QM-4XP", None], ["K7QM-4XPAA", None], ["K7QM-4XPU", None]],
+            "spakeKey": spake_key.hex(), "pairingId": pairing_id, "sessionKey": session.hex(),
+            "requestNonce": seq(0x01, 12).hex(), "request": request,
+            "sealedRequest": b64(aead(session, seq(0x01, 12), compact(request).encode(), b"open-notes/pairing/v2/request")),
+            "responseNonce": seq(0x02, 12).hex(), "response": response,
+            "sealedResponse": b64(aead(session, seq(0x02, 12), compact(response).encode(), b"open-notes/pairing/v2/response")),
+            "qr": {"server": "https://notes.example.org", "username": "ann b", "code": "K7QM4XPA",
+                   "payload": "opennotes-pair:2?server=https%3A%2F%2Fnotes.example.org&user=ann%20b&code=K7QM4XPA"},
+        },
     }
 
 
@@ -61,31 +132,35 @@ def envelope_vectors():
         "pinned": False, "createdAt": 1760000000000, "updatedAt": 1760000000000, "revision": 3}
     folder = {"id": "f-1", "name": "Work 🗂", "sortOrder": 1, "createdAt": 1, "updatedAt": 2, "revision": 1}
     cases = []
-    for name, rtype, rid, kind, revision, record, nonce in [
-        ("note snapshot", "note", note["id"], "snapshot", 1, note, seq(0x90, 12)),
-        ("folder snapshot, later revision", "folder", "f-1", "snapshot", 17, folder, seq(0xA0, 12)),
+    for name, rtype, rid, kind, revision, key_version, record, nonce in [
+        ("note snapshot", "note", note["id"], "snapshot", 1, 1, note, seq(0x90, 12)),
+        ("folder snapshot, later revision and key", "folder", "f-1", "snapshot", 17, 3, folder, seq(0xA0, 12)),
     ]:
-        aad = f"open-notes/envelope/v1\n{rtype}\n{rid}\n{kind}\n{revision}".encode()
+        aad = f"open-notes/envelope/v2\n{rtype}\n{rid}\n{kind}\n{revision}\n{key_version}".encode()
         payload = b"\x00" + json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
         cases.append({"name": name, "type": rtype, "id": rid, "kind": kind, "revision": revision,
+                      "keyVersion": key_version,
                       "nonce": nonce.hex(), "associatedData": aad.hex(), "payload": payload.hex(),
                       "record": record, "ciphertext": b64(aead(key, nonce, payload, aad))})
     blob_id = "a-77"
     blob = seq(0x00, 40)
-    blob_aad = f"open-notes/blob/v1\n{blob_id}".encode()
+    blob_aad = f"open-notes/blob/v2\n{blob_id}\n2".encode()
     return {
-        "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\"). payload = encoding byte 0 + "
-                       "UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, associatedData) "
-                       "|| tag). A reader decrypts ciphertext with the associated data built from type/id/kind/revision and "
-                       "must get payload; the wrong revision must fail. Other binary values hex.",
+        "description": "Envelope and blob encryption (spec/SYNC.md, \"Encrypted envelope\", protocol 2). payload = encoding "
+                       "byte 0 + UTF-8 JSON of record; ciphertext = Base64(nonce || AES-256-GCM(accountKey, payload, "
+                       "associatedData) || tag). A reader decrypts ciphertext with the associated data built from "
+                       "type/id/kind/revision/keyVersion and must get payload; the wrong revision or key version must "
+                       "fail. blob = keyVersion (4 bytes big-endian) || nonce || AES-256-GCM(accountKey, bytes, "
+                       "associatedData) || tag. The same accountKey is used for every keyVersion here. Other binary "
+                       "values hex.",
         "accountKey": key.hex(),
         "cases": cases,
-        "blobs": [{"name": "attachment blob", "id": blob_id, "nonce": seq(0xB0, 12).hex(),
+        "blobs": [{"name": "attachment blob", "id": blob_id, "keyVersion": 2, "nonce": seq(0xB0, 12).hex(),
                    "associatedData": blob_aad.hex(), "bytes": blob.hex(),
-                   "blob": aead(key, seq(0xB0, 12), blob, blob_aad).hex()}],
+                   "blob": ((2).to_bytes(4, "big") + aead(key, seq(0xB0, 12), blob, blob_aad)).hex()}],
     }
 
 
-for name, data in [("key-derivation.json", key_derivation_vectors()), ("envelopes.json", envelope_vectors())]:
+for name, data in [("accounts.json", account_vectors()), ("envelopes.json", envelope_vectors())]:
     (OUT / name).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     print("wrote", OUT / name)

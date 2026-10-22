@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use opennotes_sync::keys::WrappedAccountKey;
 use opennotes_sync::protocol::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -13,6 +12,8 @@ pub struct HttpClient {
     agent: ureq::Agent,
     base: String,
     token: Option<String>,
+    /// A new device's pairing ticket (`X-Pairing-Ticket`), used when there is no token.
+    ticket: Option<String>,
 }
 
 fn network(e: ureq::Error) -> SyncError {
@@ -33,6 +34,7 @@ impl HttpClient {
             agent,
             base: server_url.trim_end_matches('/').to_owned(),
             token: token.map(str::to_owned),
+            ticket: None,
         }
     }
 
@@ -48,10 +50,15 @@ impl HttpClient {
         format!("{}/v1{path}", self.base)
     }
 
+    pub fn set_ticket(&mut self, ticket: Option<&str>) {
+        self.ticket = ticket.map(str::to_owned);
+    }
+
     fn authorize<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        match &self.token {
-            Some(token) => request.header("Authorization", &format!("Bearer {token}")),
-            None => request,
+        match (&self.token, &self.ticket) {
+            (Some(token), _) => request.header("Authorization", &format!("Bearer {token}")),
+            (None, Some(ticket)) => request.header(PAIRING_TICKET_HEADER, ticket),
+            (None, None) => request,
         }
     }
 
@@ -66,6 +73,7 @@ impl HttpClient {
         let (code, message) = body.map_or((String::new(), String::new()), |b| (b.error, b.message));
         Err(match (status, code.as_str()) {
             (401, _) => SyncError::Unauthorized,
+            (403, error_code::ADMIN_DEVICE) => SyncError::AdminDevice(message),
             _ => SyncError::Server {
                 status,
                 code,
@@ -100,6 +108,31 @@ impl HttpClient {
         Self::read(response)
     }
 
+    /// POST without an answer body.
+    fn post_empty<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        let response = self
+            .authorize(self.agent.post(self.url(path)))
+            .send_json(body)
+            .map_err(network)?;
+        Self::check(response).map(|_| ())
+    }
+
+    fn put<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        let response = self
+            .authorize(self.agent.put(self.url(path)))
+            .send_json(body)
+            .map_err(network)?;
+        Self::check(response).map(|_| ())
+    }
+
+    fn delete(&self, path: &str) -> Result<()> {
+        let response = self
+            .authorize(self.agent.delete(self.url(path)))
+            .call()
+            .map_err(network)?;
+        Self::check(response).map(|_| ())
+    }
+
     pub fn info(&self) -> Result<InfoResponse> {
         self.get("/info")
     }
@@ -125,11 +158,7 @@ impl HttpClient {
     }
 
     pub fn logout(&self) -> Result<()> {
-        let response = self
-            .authorize(self.agent.delete(self.url("/sessions/current")))
-            .call()
-            .map_err(network)?;
-        Self::check(response).map(|_| ())
+        self.delete("/sessions/current")
     }
 
     pub fn account(&self) -> Result<AccountResponse> {
@@ -137,26 +166,114 @@ impl HttpClient {
     }
 
     pub fn delete_device(&self, device_id: &str) -> Result<()> {
-        let response = self
-            .authorize(
-                self.agent
-                    .delete(self.url(&format!("/devices/{device_id}"))),
-            )
-            .call()
-            .map_err(network)?;
-        Self::check(response).map(|_| ())
+        self.delete(&format!("/devices/{device_id}"))
     }
 
-    pub fn account_key(&self) -> Result<WrappedAccountKey> {
-        self.get("/account/key")
+    pub fn keyring(&self) -> Result<KeyringResponse> {
+        self.get("/account/keyring")
     }
 
-    pub fn change_password(&self, request: &ChangePasswordRequest) -> Result<()> {
-        let response = self
-            .authorize(self.agent.put(self.url("/account/password")))
-            .send_json(request)
-            .map_err(network)?;
-        Self::check(response).map(|_| ())
+    /// `None` if this device has no box yet.
+    pub fn own_key_box(&self) -> Result<Option<KeyBoxBody>> {
+        match self.get("/devices/current/key-box") {
+            Ok(body) => Ok(Some(body)),
+            Err(SyncError::Server { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn set_own_key_box(&self, body: &KeyBoxBody) -> Result<()> {
+        self.put("/devices/current/key-box", body)
+    }
+
+    pub fn set_admin(&self, device_id: &str) -> Result<()> {
+        self.put(
+            "/account/admin",
+            &SetAdminRequest {
+                device_id: device_id.into(),
+            },
+        )
+    }
+
+    pub fn take_over_admin(&self, auth_key: &str) -> Result<()> {
+        self.post_empty(
+            "/account/admin/takeover",
+            &TakeoverRequest {
+                auth_key: auth_key.into(),
+            },
+        )
+        .map_err(|e| match e {
+            SyncError::Unauthorized => SyncError::WrongCredentials,
+            other => other,
+        })
+    }
+
+    pub fn rotate(&self, request: &RotateRequest) -> Result<()> {
+        self.post_empty("/account/rotate", request)
+    }
+
+    pub fn replace_key_boxes(&self, request: &ReplaceKeyBoxesRequest) -> Result<()> {
+        self.put("/account/key-boxes", request)
+    }
+
+    pub fn stale(&self) -> Result<StaleResponse> {
+        self.get("/account/stale")
+    }
+
+    pub fn create_pairing(&self) -> Result<PairingCreated> {
+        self.post("/pairings", &serde_json::json!({}))
+    }
+
+    pub fn create_pairing_new(&self, username: &str) -> Result<PairingCreated> {
+        self.post(
+            "/pairings/new",
+            &PairingUsername {
+                username: username.into(),
+            },
+        )
+    }
+
+    pub fn join_pairing(&self, username: &str) -> Result<PairingCreated> {
+        self.post(
+            "/pairings/join",
+            &PairingUsername {
+                username: username.into(),
+            },
+        )
+    }
+
+    pub fn current_pairing(&self) -> Result<PairingCreated> {
+        self.get("/pairings/current")
+    }
+
+    pub fn pairing(&self, id: &str) -> Result<PairingState> {
+        self.get(&format!("/pairings/{id}"))
+    }
+
+    pub fn post_pake(&self, id: &str, message: &str) -> Result<()> {
+        self.put(
+            &format!("/pairings/{id}/pake"),
+            &PakeBody {
+                message: message.into(),
+            },
+        )
+    }
+
+    pub fn post_pairing_request(&self, id: &str, request: &str) -> Result<()> {
+        self.put(
+            &format!("/pairings/{id}/request"),
+            &PairingRequestBody {
+                request: request.into(),
+            },
+        )
+    }
+
+    pub fn approve_pairing(&self, id: &str, request: &ApproveRequest) -> Result<()> {
+        self.post_empty(&format!("/pairings/{id}/approve"), request)
+    }
+
+    pub fn cancel_pairing(&self, id: &str) -> Result<()> {
+        self.delete(&format!("/pairings/{id}"))
     }
 
     pub fn create_invite(&self, expires_in_days: Option<u32>) -> Result<InviteResponse> {
@@ -172,8 +289,18 @@ impl HttpClient {
     }
 
     pub fn put_blob(&self, id: &str, blob: &[u8]) -> Result<()> {
+        self.put_blob_with(id, blob, false)
+    }
+
+    /// Overwrites an existing blob (key rotation).
+    pub fn replace_blob(&self, id: &str, blob: &[u8]) -> Result<()> {
+        self.put_blob_with(id, blob, true)
+    }
+
+    fn put_blob_with(&self, id: &str, blob: &[u8], replace: bool) -> Result<()> {
+        let query = if replace { "?replace=true" } else { "" };
         let response = self
-            .authorize(self.agent.put(self.url(&format!("/blobs/{id}"))))
+            .authorize(self.agent.put(self.url(&format!("/blobs/{id}{query}"))))
             .header("Content-Type", "application/octet-stream")
             .send(blob)
             .map_err(network)?;

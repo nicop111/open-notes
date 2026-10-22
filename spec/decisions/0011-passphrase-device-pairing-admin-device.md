@@ -221,3 +221,21 @@ Removing a device revokes its token and leaves it out of all future key boxes.
    device key, sync state) and keeps the notes, with a hint that they are still on it.
 5. **Added by the owner:** the one-time code is always shown as text too (devices without a
    camera), with a countdown of its time left.
+
+## Changes while building (2026-10-22)
+
+- **Argon2id stays** (owner's wish, "overkill but not done often"). The passphrase entropy goes
+  through Argon2id with a random salt before HKDF; the salt and parameters sit next to the
+  wrapped keyring and `/v1/prelogin` returns them. The server keeps an Argon2id hash of the auth
+  key. This replaces the HKDF-only derivation of section 1.
+- **The server's wrapped keyring holds only the current key.** Older keys reach devices only
+  through their key boxes. Re-wrapping with the passphrase after re-encryption is then never
+  needed, so no device needs the passphrase again; old keys are dropped with
+  `PUT /v1/account/key-boxes`. A device that logs in with the passphrase during re-encryption
+  reads old envelopes once they are re-encrypted.
+- **Moving from v1 is simpler than section 9:** a protocol 2 server that opens a protocol 1
+  database starts empty (and deletes the old blobs), and clients drop a stored protocol 1
+  account on their next pass. Every device then sets sync up again; their notes are all local,
+  so nothing is lost. There is no "Upgrade account" command.
+- The exact endpoints and messages are in `spec/SYNC.md` ("Server and accounts", "Pairing", "Key
+  rotation") and `spec/CRYPTO.md` ("Accounts (protocol 2)").

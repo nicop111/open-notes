@@ -1,20 +1,22 @@
 //! One sync pass (spec/SYNC.md, "Client sync engine") on any [`SyncStorage`] (decision 0009):
 //! pull and merge, push dirty records with compare-and-swap (blobs first), download missing
-//! blobs.
+//! blobs, and after a key rotation re-encrypt what is still stored with an older key.
 
 use std::collections::HashSet;
 
 use opennotes_sync::envelope::{self, SnapshotInput};
+use opennotes_sync::keys::Keyring;
 use opennotes_sync::merge;
 use opennotes_sync::names::record_type;
 use opennotes_sync::protocol::{
-    Envelope, MAX_ENVELOPE_BYTES, MAX_PUSH_BYTES, MAX_PUSH_ENVELOPES, PushResult,
+    Envelope, MAX_ENVELOPE_BYTES, MAX_PUSH_BYTES, MAX_PUSH_ENVELOPES, PushResult, error_code,
 };
 use opennotes_sync::records::{expires_at, is_deleted, normalize, without_revision};
 use opennotes_sync::storage::{RecordState, SyncStorage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::account;
 use crate::http::HttpClient;
 use crate::{Result, SyncError};
 
@@ -26,6 +28,8 @@ pub struct SyncReport {
     pub conflicts: usize,
     pub blobs_uploaded: usize,
     pub blobs_downloaded: usize,
+    /// Envelopes and blobs moved to the new key after a rotation.
+    pub reencrypted: usize,
     /// `(type, id)` of records changed by remote versions.
     pub changed: Vec<(String, String)>,
     /// Records the server refused or envelopes that could not be read; sync goes on without them.
@@ -81,15 +85,35 @@ struct Outgoing {
     needs_blob: bool,
 }
 
-/// Runs one pass for the account stored in `store`.
+/// Runs one pass for the account stored in `store`. If the server no longer knows this device
+/// (it was removed), its sync data is deleted and [`SyncError::Removed`] returned; notes stay.
 pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
+    match pass(store) {
+        Err(SyncError::Unauthorized) => {
+            account::forget(store)?;
+            Err(SyncError::Removed)
+        }
+        other => other,
+    }
+}
+
+/// The local keyring, read again after it changed.
+fn keyring(store: &dyn SyncStorage) -> Result<Keyring> {
+    Ok(store
+        .account()?
+        .ok_or(SyncError::NotConfigured)?
+        .keyring()?)
+}
+
+fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
     let account = store.account()?.ok_or(SyncError::NotConfigured)?;
     let client = HttpClient::new(&account.server_url, Some(&account.token));
-    let key = account.account_key.clone();
+    // Secrets that don't read are a protocol 1 account (a bare key): it can't sync any more.
+    let mut key = account.keyring().map_err(|_| SyncError::Unauthorized)?;
     let mut report = SyncReport::default();
 
     retry_unreadable(store, &key, &mut report)?;
-    let mut last_seq = pull_all(store, &client, &key, account.last_seq, &mut report)?;
+    let mut last_seq = pull_all(store, &client, &mut key, account.last_seq, &mut report)?;
 
     let mut refused: HashSet<(String, String)> = HashSet::new();
     let mut idle_rounds = 0;
@@ -160,6 +184,13 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                         &RecordState::default(),
                     )?;
                 }
+                PushResult::Rejected { error, .. } if error == error_code::STALE_KEY => {
+                    // Rotated meanwhile: read the new key; the next round seals again.
+                    if !account::refresh_keyring(store, &client)? {
+                        refused.insert((record.record_type.clone(), record.id.clone()));
+                    }
+                    key = keyring(store)?;
+                }
                 PushResult::Rejected { error, message } => {
                     refused.insert((record.record_type.clone(), record.id.clone()));
                     report.problems.push(format!(
@@ -184,11 +215,94 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
             store.set_last_seq(last_seq)?;
         }
     }
+    if key.versions().count() > 1 {
+        reencrypt(store, &client, &mut key, &mut report)?;
+    }
     // Writes of other devices interleaved with ours: pull them (our own come back and are skipped).
-    pull_all(store, &client, &key, last_seq, &mut report)?;
+    pull_all(store, &client, &mut key, last_seq, &mut report)?;
 
     download_blobs(store, &client, &key, &mut report)?;
     Ok(report)
+}
+
+/// After a rotation (spec/SYNC.md, "Key rotation"): seals envelopes and blobs still stored with
+/// an older key again with the current one. When nothing is left, the admin device gives every
+/// device a box with only the current key, and this device reads its box again.
+fn reencrypt(
+    store: &mut dyn SyncStorage,
+    client: &HttpClient,
+    key: &mut Keyring,
+    report: &mut SyncReport,
+) -> Result<()> {
+    loop {
+        let stale = client.stale()?;
+        if stale.envelopes.is_empty() && stale.blobs.is_empty() {
+            match account::drop_old_keys(store, client) {
+                Ok(()) | Err(SyncError::AdminDevice(_)) => {}
+                Err(e) => return Err(e),
+            }
+            account::refresh_keyring(store, client)?;
+            *key = keyring(store)?;
+            return Ok(());
+        }
+        let before = report.reencrypted;
+        let mut batch = Vec::new();
+        let mut bytes = 0;
+        for old in &stale.envelopes {
+            let Ok(json) = envelope::open_envelope(key, old) else {
+                continue;
+            };
+            let sealed = envelope::seal_snapshot(
+                key,
+                &SnapshotInput {
+                    record_type: &old.record_type,
+                    id: &old.id,
+                    base_revision: old.revision,
+                    deleted: old.deleted,
+                    expires_at: old.expires_at,
+                    record_json: &json,
+                },
+            )?;
+            let size = envelope_size(json.len());
+            if !batch.is_empty() && bytes + size > PUSH_BUDGET {
+                report.reencrypted += push_reencrypted(client, std::mem::take(&mut batch))?;
+                bytes = 0;
+            }
+            bytes += size;
+            batch.push(sealed);
+        }
+        if !batch.is_empty() {
+            report.reencrypted += push_reencrypted(client, batch)?;
+        }
+        for id in &stale.blobs {
+            let Some(blob) = client.get_blob(id)? else {
+                continue;
+            };
+            let Ok(bytes) = envelope::open_blob(key, id, &blob) else {
+                continue;
+            };
+            client.replace_blob(id, &envelope::seal_blob(key, id, &bytes)?)?;
+            report.reencrypted += 1;
+        }
+        if report.reencrypted == before {
+            // Nothing could be moved (unreadable or changing): try again next pass.
+            report
+                .problems
+                .push("some data on the server could not be re-encrypted yet".into());
+            return Ok(());
+        }
+    }
+}
+
+/// Pushes re-sealed envelopes; conflicts mean another device wrote a newer version (already with
+/// the new key). Returns how many were accepted.
+fn push_reencrypted(client: &HttpClient, envelopes: Vec<Envelope>) -> Result<usize> {
+    let response = client.push(envelopes)?;
+    Ok(response
+        .results
+        .iter()
+        .filter(|r| matches!(r, PushResult::Ok { .. }))
+        .count())
 }
 
 /// Dirty records for one push request: at most [`MAX_PUSH_ENVELOPES`] and about
@@ -363,16 +477,21 @@ pub fn apply_remote(
     ))))
 }
 
-/// Pulls everything after `after` and returns the new seq.
+/// Pulls everything after `after` and returns the new seq. Reads the key box first when the
+/// server has a newer key than `key`.
 fn pull_all(
     store: &mut dyn SyncStorage,
     client: &HttpClient,
-    key: &[u8],
+    key: &mut Keyring,
     mut after: i64,
     report: &mut SyncReport,
 ) -> Result<i64> {
     loop {
         let page = client.pull(after)?;
+        if page.key_version > key.current_version() {
+            account::refresh_keyring(store, client)?;
+            *key = keyring(store)?;
+        }
         if page.seq < after {
             // The server knows less than we do: it was restored from an older backup.
             report.problems.push(
@@ -404,7 +523,7 @@ fn is_known_type(name: &str) -> bool {
 /// Decrypts and applies one envelope; unreadable ones are kept for a later version.
 fn apply_envelope(
     store: &mut dyn SyncStorage,
-    key: &[u8],
+    key: &Keyring,
     envelope: &Envelope,
     report: &mut SyncReport,
 ) -> Result<()> {
@@ -460,7 +579,7 @@ fn apply_envelope(
 /// Envelopes kept by an older version are applied once this version can read them.
 fn retry_unreadable(
     store: &mut dyn SyncStorage,
-    key: &[u8],
+    key: &Keyring,
     report: &mut SyncReport,
 ) -> Result<()> {
     for json in store.unreadable()? {
@@ -505,7 +624,7 @@ fn missing_blobs(store: &dyn SyncStorage) -> Result<Vec<String>> {
 fn download_blobs(
     store: &mut dyn SyncStorage,
     client: &HttpClient,
-    key: &[u8],
+    key: &Keyring,
     report: &mut SyncReport,
 ) -> Result<()> {
     for id in missing_blobs(store)? {
