@@ -13,6 +13,7 @@ import com.example.opennotes.ffi.ListView
 import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.dateSection
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
@@ -43,16 +44,25 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
     private val settingsRepo = app.container.settings
     private val synced = app.container.syncedSettings
 
-    private val title = flow {
-        emit(
-            when (filter) {
-                NoteFilter.All -> "All Notes"
-                NoteFilter.Trash -> "Recently Deleted"
-                is NoteFilter.WithTag -> "#${filter.tag}"
-                is NoteFilter.InFolder -> filter.folderId?.let { repo.getFolder(it)?.name } ?: DEFAULT_FOLDER_NAME
-                is NoteFilter.Smart -> repo.getSmartFolder(filter.smartFolderId)?.name ?: "Smart Folder"
-            },
-        )
+    /** The folder this list shows, if it is a real one (it can be renamed from the title). */
+    val folderId: String? = (filter as? NoteFilter.InFolder)?.folderId
+
+    // A folder's name follows renames; the other titles are fixed.
+    private val title: Flow<String> = if (folderId != null) {
+        repo.observeFolders().map { folders -> folders.firstOrNull { it.id == folderId }?.name.orEmpty() }
+            .distinctUntilChanged()
+    } else {
+        flow {
+            emit(
+                when (filter) {
+                    NoteFilter.All -> "All Notes"
+                    NoteFilter.Trash -> "Recently Deleted"
+                    is NoteFilter.WithTag -> "#${filter.tag}"
+                    is NoteFilter.InFolder -> DEFAULT_FOLDER_NAME
+                    is NoteFilter.Smart -> repo.getSmartFolder(filter.smartFolderId)?.name ?: "Smart Folder"
+                },
+            )
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -107,6 +117,7 @@ class NotesListViewModel(private val app: OpenNotesApp, val filter: NoteFilter) 
     fun setGroup(value: Boolean) = viewModelScope.launch { synced.setView(filter.listKey, group = value) }
     fun setLayout(layout: NotesLayout) = viewModelScope.launch { settingsRepo.setLayout(layout) }
 
+    fun renameFolder(name: String) = viewModelScope.launch { folderId?.let { repo.renameFolder(it, name) } }
     fun togglePin(note: NoteSummary) = viewModelScope.launch { repo.setPinned(note.id, !note.pinned) }
     fun trash(id: String) = viewModelScope.launch { repo.trash(id) }
     fun restore(id: String) = viewModelScope.launch { repo.restore(id) }

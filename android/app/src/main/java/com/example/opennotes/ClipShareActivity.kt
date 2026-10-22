@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Share target "Open Notes clipboard": pins the shared text to the clipboard pinboard right away
+ * Share target "Clipboard": pins the shared text to the clipboard pinboard right away
  * (no screen, no questions) and lets sync send it to the other devices.
  */
 class ClipShareActivity : Activity() {

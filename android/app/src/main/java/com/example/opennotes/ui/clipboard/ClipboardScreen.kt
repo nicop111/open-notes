@@ -57,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -224,7 +226,7 @@ fun ClipboardScreen(onBack: () -> Unit) {
                 Text("No snippets", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Share text to “Open Notes clipboard” or paste it here to have it on your other devices. " +
+                    "Share text to “Clipboard” (Open Notes) or paste it here to have it on your other devices. " +
                         "Tap a snippet to copy it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -240,10 +242,11 @@ fun ClipboardScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(shown, key = { it.id }) { clip ->
-                    SwipeToTop(
+                    SwipeableClip(
                         clip = clip,
                         modifier = Modifier.animateItem(),
                         onPush = { scope.launch { repo.pushToTop(clip.id) } },
+                        onDelete = { scope.launch { repo.delete(clip.id) } },
                     ) {
                         ClipCard(
                             clip = clip,
@@ -314,31 +317,59 @@ private fun ClipCard(clip: Clip, now: Long, onCopy: () -> Unit, onPush: () -> Un
 }
 
 /**
- * Swiping a snippet to the right pushes it to the top (it springs back). Like the note rows, the
- * snippet follows the finger less the further it goes and ticks where letting go would push.
+ * Swiping a snippet to the right pushes it to the top (it springs back), to the left deletes it
+ * (it slides out). Like the note rows, the snippet follows the finger less the further it goes
+ * and ticks where letting go would act.
  */
 @Composable
-private fun SwipeToTop(clip: Clip, modifier: Modifier, onPush: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeableClip(
+    clip: Clip,
+    modifier: Modifier,
+    onPush: () -> Unit,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val density = LocalDensity.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val pushPx = with(density) { 96.dp.toPx() }
-    val limit = pushPx * 1.6f
+    val deletePx = with(density) { 120.dp.toPx() }
+    fun limit(towards: Float) = if (towards > 0f) pushPx * 1.6f else deletePx * 1.6f
+    fun armed(value: Float) = value >= pushPx || value <= -deletePx
     var offset by remember(clip.id) { mutableFloatStateOf(0f) }
     var finger by remember(clip.id) { mutableFloatStateOf(0f) }
+    var width by remember { mutableIntStateOf(0) }
     var animation by remember { mutableStateOf<Job?>(null) }
-    fun resist(f: Float) = sign(f) * limit * (1f - exp(-abs(f) / limit))
-    fun unresist(shown: Float) = -sign(shown) * limit * ln(1f - (abs(shown) / limit).coerceAtMost(0.99f))
-    Box(modifier.height(IntrinsicSize.Min)) {
-        if (offset > 0f) {
+    fun resist(f: Float): Float {
+        val l = limit(f)
+        return sign(f) * l * (1f - exp(-abs(f) / l))
+    }
+    fun unresist(shown: Float): Float {
+        val l = limit(shown)
+        return -sign(shown) * l * ln(1f - (abs(shown) / l).coerceAtMost(0.99f))
+    }
+    Box(
+        modifier
+            .height(IntrinsicSize.Min)
+            .onSizeChanged { width = it.width },
+    ) {
+        if (offset != 0f) {
+            val pushing = offset > 0f
             Box(
                 Modifier
                     .matchParentSize()
-                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp))
+                    .background(
+                        if (pushing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
+                        RoundedCornerShape(16.dp),
+                    )
                     .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = if (pushing) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
-                Icon(Icons.Outlined.VerticalAlignTop, "Push to top", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                if (pushing) {
+                    Icon(Icons.Outlined.VerticalAlignTop, "Push to top", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                } else {
+                    Icon(Icons.Outlined.Delete, "Delete", tint = MaterialTheme.colorScheme.onErrorContainer)
+                }
             }
         }
         Box(
@@ -348,9 +379,9 @@ private fun SwipeToTop(clip: Clip, modifier: Modifier, onPush: () -> Unit, conte
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
                         val before = offset
-                        finger = (finger + delta).coerceAtLeast(0f)
+                        finger += delta
                         offset = resist(finger)
-                        if ((offset >= pushPx) != (before >= pushPx)) {
+                        if (armed(offset) != armed(before)) {
                             view.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE)
                         }
                     },
@@ -359,11 +390,15 @@ private fun SwipeToTop(clip: Clip, modifier: Modifier, onPush: () -> Unit, conte
                         finger = unresist(offset)
                     },
                     onDragStopped = {
+                        val deleting = offset <= -deletePx
                         if (offset >= pushPx) onPush()
                         animation = scope.launch {
-                            animate(offset, 0f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { value, _ ->
-                                offset = value
-                            }
+                            animate(
+                                offset,
+                                if (deleting) -width.toFloat() else 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            ) { value, _ -> offset = value }
+                            if (deleting) onDelete()
                         }
                     },
                 ),

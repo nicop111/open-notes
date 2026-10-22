@@ -122,6 +122,7 @@ import com.example.opennotes.ffi.ListSort
 import com.example.opennotes.data.settings.NotesLayout
 import com.example.opennotes.ui.common.AttachmentImage
 import com.example.opennotes.ui.common.ConfirmDialog
+import com.example.opennotes.ui.common.TextInputDialog
 import com.example.opennotes.core.model.folderPath
 import com.example.opennotes.ui.common.DEFAULT_FOLDER_NAME
 import com.example.opennotes.ui.common.FolderPickerSheet
@@ -150,6 +151,7 @@ fun NotesListScreen(
     var movingNote by remember { mutableStateOf<NoteSummary?>(null) }
     var trashedNote by remember { mutableStateOf<NoteSummary?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     /** Ids of the notes marked in selection mode (started by a long press). */
     var selected by remember(filter) { mutableStateOf(emptySet<String>()) }
     var movingSelection by remember { mutableStateOf(false) }
@@ -233,7 +235,16 @@ fun NotesListScreen(
             LargeTopAppBar(
                 title = {
                     Column {
-                        Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            state.title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (vm.folderId != null) {
+                                Modifier.clickable(onClickLabel = "Rename folder") { renaming = true }
+                            } else {
+                                Modifier
+                            },
+                        )
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
@@ -326,6 +337,14 @@ fun NotesListScreen(
             confirmLabel = "Delete all",
             onDismiss = { confirmEmpty = false },
             onConfirm = { vm.emptyTrash(); confirmEmpty = false },
+        )
+    }
+    if (renaming) {
+        TextInputDialog(
+            title = "Rename folder",
+            initial = state.title,
+            onDismiss = { renaming = false },
+            onConfirm = { name -> vm.renameFolder(name); renaming = false },
         )
     }
 }

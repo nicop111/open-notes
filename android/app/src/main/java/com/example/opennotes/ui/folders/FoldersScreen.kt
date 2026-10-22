@@ -136,7 +136,7 @@ fun FoldersScreen(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text("Folders") },
+                title = { Text("Open Notes") },
                 actions = {
                     if (reordering) {
                         TextButton(onClick = { reordering = false }) { Text("Done") }
@@ -197,12 +197,13 @@ fun FoldersScreen(
             item {
                 SearchPill(onSearch, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
+            item { SectionHeader("Clipboard") }
             item {
                 GroupedCard {
                     FolderRow(Icons.Outlined.ContentPaste, "Clipboard", clipCount, onClick = onOpenClipboard)
                 }
             }
-            item { SectionHeader("On this device") }
+            item { SectionHeader("Notes folders") }
             item {
                 GroupedCard {
                     FolderRow(Icons.Outlined.FolderCopy, "All Notes", allCount, onClick = { onOpenFilter(NoteFilter.All) })
