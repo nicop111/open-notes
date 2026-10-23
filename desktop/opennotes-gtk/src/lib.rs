@@ -289,6 +289,8 @@ pub fn install_resources() {
         );
         gtk::IconTheme::for_display(&display).add_resource_path("/com/example/OpenNotes/icons");
     }
+    // Installed by the .deb (desktop/packaging); X11 window managers show it on the window.
+    gtk::Window::set_default_icon_name(APP_ID);
 }
 
 fn activate(app: &adw::Application) {

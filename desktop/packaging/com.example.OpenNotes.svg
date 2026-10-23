@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- App icon: the Android launcher icon (android/app/src/main/res/drawable/ic_launcher_*.xml)
+     cropped to its safe zone on a rounded square. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="18 18 72 72">
+  <rect x="18" y="18" width="72" height="72" rx="16" fill="#F6C344"/>
+  <path fill="#FFFFFF" d="M38,30h32a4,4 0 0 1 4,4v40a4,4 0 0 1 -4,4h-32a4,4 0 0 1 -4,-4v-40a4,4 0 0 1 4,-4z"/>
+  <path fill="#3A3226" d="M38,30h32a4,4 0 0 1 4,4v4h-40v-4a4,4 0 0 1 4,-4z"/>
+  <path fill="#B9AE9A" d="M40,46h28v2h-28zM40,54h28v2h-28zM40,62h20v2h-20z"/>
+</svg>

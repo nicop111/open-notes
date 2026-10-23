@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Open Notes
+GenericName=Notes
+Comment=Encrypted notes, offline first
+Exec=open-notes
+Icon=com.example.OpenNotes
+Terminal=false
+Categories=Office;GTK;GNOME;
+Keywords=notes;notepad;memo;text;
+StartupNotify=true
+StartupWMClass=com.example.OpenNotes
