@@ -35,6 +35,21 @@ for (const [name, v] of load('document')) {
   }
 }
 
+for (const [name, file] of load('links')) {
+  for (const c of file.cases ?? []) {
+    assert.deepStrictEqual(core.detectLinks(c.text), c.links, `${name}: ${c.text}`);
+    checks++;
+  }
+  for (const c of file.urls ?? []) {
+    assert.equal(core.cleanUrl(c.url), c.cleaned, `${name}: ${c.url}`);
+    checks++;
+  }
+  for (const c of file.texts ?? []) {
+    assert.equal(core.cleanLinksInText(c.text), c.cleanedText, `${name}: ${c.text}`);
+    checks++;
+  }
+}
+
 for (const [, file] of load('crypto')) {
   for (const c of file.cases) {
     if (c.blob) {

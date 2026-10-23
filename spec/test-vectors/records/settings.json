@@ -41,7 +41,8 @@
             "group": true
           }
         },
-        "theme": "dark"
+        "theme": "dark",
+        "cleanLinks": false
       },
       "expected": {
         "encoded": {
@@ -52,6 +53,7 @@
           "showSubfolderNotes": false,
           "startWithTitle": true,
           "sortCheckedItems": false,
+          "cleanLinks": false,
           "views": {
             "all": {
               "sort": "created",

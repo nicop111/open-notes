@@ -8,6 +8,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | `document/` | [FORMAT.md](../FORMAT.md) – note documents, derived values, Markdown export |
 | `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder, clip, settings and manifest JSON |
 | `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
+| `links/` | [FORMAT.md](../FORMAT.md#links-in-text) – detected links in text, "Cleanup links" |
 | `sync/` | [SYNC.md](../SYNC.md), [CRYPTO.md](../CRYPTO.md#accounts-protocol-2) – passphrase, keyring, key boxes, pairing, envelopes and blobs, three-way merge |
 
 Who runs them:
@@ -16,8 +17,8 @@ Who runs them:
 | --- | --- |
 | Rust core, `core/opennotes-core/tests/vectors.rs` (**reference**, `cargo test`) | all |
 | Rust sync crate, `core/opennotes-sync/tests/vectors.rs` (**reference**, `cargo test`) | sync |
-| Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto |
-| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document |
+| Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto, links |
+| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links |
 | Android, `android/app/.../CryptoVectorsTest.kt` | crypto |
 
 ## `document/*.json`
@@ -43,6 +44,16 @@ A client may skip keys for features it doesn't have yet, but never `encoded`.
 **Changing vectors:** add or edit the `input`, then regenerate the expected values from the
 reference implementation with `UPDATE_VECTORS=1 cargo test --test vectors` (repo root) and
 **review the diff** – a changed expectation is a format change and must match the spec text.
+
+## `links/*.json`
+
+- `detect.json`: `cases` of `{ "text", "links": [ { "start", "end", "url" } ] }` – the detected
+  addresses (UTF-16 offsets, `url` to open).
+- `clean.json`: `urls` of `{ "url", "cleaned" }` (one address) and `texts` of
+  `{ "text", "cleanedText" }` (every address in a pasted text cleaned, `www.` ones keep their
+  form).
+
+Expected values are regenerated with the document vectors.
 
 ## `records/*.json`
 

@@ -1,0 +1,67 @@
+{
+  "description": "Cleanup links (FORMAT.md, \"Links in text\"): url → cleaned, and text → cleanedText for whole pasted texts. Expected values come from the reference implementation.",
+  "urls": [
+    {
+      "url": "https://ex.org/p?id=3&utm_source=x&UTM_Medium=y&fbclid=z#top",
+      "cleaned": "https://ex.org/p?id=3#top"
+    },
+    {
+      "url": "https://ex.org/p?utm_source=x",
+      "cleaned": "https://ex.org/p"
+    },
+    {
+      "url": "https://ex.org/p?a=1&&gclid=2&b",
+      "cleaned": "https://ex.org/p?a=1&b"
+    },
+    {
+      "url": "https://youtu.be/abc?si=XYZ&t=42",
+      "cleaned": "https://youtu.be/abc?t=42"
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=abc&feature=shared&si=q",
+      "cleaned": "https://www.youtube.com/watch?v=abc"
+    },
+    {
+      "url": "https://open.spotify.com/track/1?si=abc",
+      "cleaned": "https://open.spotify.com/track/1"
+    },
+    {
+      "url": "https://x.com/user/status/1?s=20&t=abc",
+      "cleaned": "https://x.com/user/status/1"
+    },
+    {
+      "url": "https://www.amazon.de/Some-Thing/dp/B0ABC/ref=sr_1_3?keywords=k&qid=1&sr=8-3&pd_rd_w=x&pf_rd_p=y",
+      "cleaned": "https://www.amazon.de/Some-Thing/dp/B0ABC?keywords=k"
+    },
+    {
+      "url": "https://www.instagram.com/p/xyz/?igsh=abc",
+      "cleaned": "https://www.instagram.com/p/xyz/"
+    },
+    {
+      "url": "https://ex.org/?s=search&t=1",
+      "cleaned": "https://ex.org/?s=search&t=1"
+    },
+    {
+      "url": "https://user:pw@Sub.YouTube.com:8080/v?si=1",
+      "cleaned": "https://user:pw@Sub.YouTube.com:8080/v"
+    },
+    {
+      "url": "mailto:a@b.c?utm_source=x",
+      "cleaned": "mailto:a@b.c?utm_source=x"
+    },
+    {
+      "url": "http://ex.org/path%20with?ref_src=twsrc&keep=%C3%A4",
+      "cleaned": "http://ex.org/path%20with?keep=%C3%A4"
+    }
+  ],
+  "texts": [
+    {
+      "text": "look www.x.com/?utm_campaign=a and https://y.org?gclid=1.",
+      "cleanedText": "look www.x.com/ and https://y.org."
+    },
+    {
+      "text": "nothing to clean: https://z.org/?id=1",
+      "cleanedText": "nothing to clean: https://z.org/?id=1"
+    }
+  ]
+}

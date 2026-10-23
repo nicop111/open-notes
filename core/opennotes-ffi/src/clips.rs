@@ -105,6 +105,7 @@ pub struct Settings {
     pub show_subfolder_notes: Option<bool>,
     pub start_with_title: Option<bool>,
     pub sort_checked_items: Option<bool>,
+    pub clean_links: Option<bool>,
     pub views: HashMap<String, ListView>,
     pub revision: i64,
 }
@@ -118,6 +119,7 @@ impl From<r::Settings> for Settings {
             show_subfolder_notes: s.show_subfolder_notes,
             start_with_title: s.start_with_title,
             sort_checked_items: s.sort_checked_items,
+            clean_links: s.clean_links,
             views: s.views.into_iter().map(|(k, v)| (k, v.into())).collect(),
             revision: s.revision,
         }
@@ -134,6 +136,7 @@ impl From<Settings> for r::Settings {
             show_subfolder_notes: s.show_subfolder_notes,
             start_with_title: s.start_with_title,
             sort_checked_items: s.sort_checked_items,
+            clean_links: s.clean_links,
             views: s.views.into_iter().map(|(k, v)| (k, v.into())).collect(),
             revision: s.revision,
         }
@@ -203,6 +206,11 @@ pub fn settings_start_with_title(settings: Settings) -> bool {
 #[uniffi::export]
 pub fn settings_sort_checked_items(settings: Settings) -> bool {
     r::Settings::from(settings).sort_checked_items()
+}
+
+#[uniffi::export]
+pub fn settings_clean_links(settings: Settings) -> bool {
+    r::Settings::from(settings).clean_links()
 }
 
 /// The view of list `key` (see the `list_key_*` functions), or the default.

@@ -2,7 +2,7 @@
 //! `UPDATE_VECTORS=1 cargo test --test vectors` rewrites the expected values of the document and
 //! record vectors (review the diff – a changed expectation is a format change).
 
-use opennotes_core::{codec, crypto, markdown, structure};
+use opennotes_core::{codec, crypto, links, markdown, structure};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -139,5 +139,50 @@ fn record_vectors() {
         if update_mode() {
             write_vector("records", &name, &vector);
         }
+    }
+}
+
+#[test]
+fn link_vectors() {
+    let mut detect = vectors("links")
+        .into_iter()
+        .find(|(n, _)| n == "detect.json")
+        .unwrap()
+        .1;
+    for case in detect["cases"].as_array_mut().unwrap() {
+        let found: Vec<Value> = links::detect_links(case["text"].as_str().unwrap())
+            .into_iter()
+            .map(|l| json!({ "start": l.start, "end": l.end, "url": l.url }))
+            .collect();
+        if update_mode() {
+            case["links"] = json!(found);
+        } else {
+            assert_eq!(json!(found), case["links"], "{}", case["text"]);
+        }
+    }
+    let mut clean = vectors("links")
+        .into_iter()
+        .find(|(n, _)| n == "clean.json")
+        .unwrap()
+        .1;
+    for case in clean["urls"].as_array_mut().unwrap() {
+        let cleaned = links::clean_url(case["url"].as_str().unwrap());
+        if update_mode() {
+            case["cleaned"] = json!(cleaned);
+        } else {
+            assert_eq!(json!(cleaned), case["cleaned"], "{}", case["url"]);
+        }
+    }
+    for case in clean["texts"].as_array_mut().unwrap() {
+        let cleaned = links::clean_links_in_text(case["text"].as_str().unwrap());
+        if update_mode() {
+            case["cleanedText"] = json!(cleaned);
+        } else {
+            assert_eq!(json!(cleaned), case["cleanedText"], "{}", case["text"]);
+        }
+    }
+    if update_mode() {
+        write_vector("links", "detect.json", &detect);
+        write_vector("links", "clean.json", &clean);
     }
 }

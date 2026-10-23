@@ -114,6 +114,38 @@ pub fn extract_tags(text: &str) -> Vec<String> {
     derived::extract_tags(text)
 }
 
+/// Web addresses in `text`: `[{ start, end, url }]` with UTF-16 offsets.
+#[wasm_bindgen(js_name = detectLinks)]
+pub fn detect_links(text: &str) -> JsResult<JsValue> {
+    #[derive(serde::Serialize)]
+    struct Link {
+        start: usize,
+        end: usize,
+        url: String,
+    }
+    let links: Vec<Link> = opennotes_core::links::detect_links(text)
+        .into_iter()
+        .map(|l| Link {
+            start: l.start,
+            end: l.end,
+            url: l.url,
+        })
+        .collect();
+    to_js(&links)
+}
+
+/// The address without tracking parameters ("Cleanup links").
+#[wasm_bindgen(js_name = cleanUrl)]
+pub fn clean_url(url: &str) -> String {
+    opennotes_core::links::clean_url(url)
+}
+
+/// `text` with every address in it cleaned (for pasting).
+#[wasm_bindgen(js_name = cleanLinksInText)]
+pub fn clean_links_in_text(text: &str) -> String {
+    opennotes_core::links::clean_links_in_text(text)
+}
+
 /// Number per block for `numbered` paragraphs, `null` otherwise.
 #[wasm_bindgen(js_name = listNumbers)]
 pub fn list_numbers(doc: JsValue) -> JsResult<JsValue> {

@@ -220,7 +220,7 @@ user, with the fixed id `settings`.
 ```json
 { "id": "settings", "createdAt": 0, "updatedAt": 0, "revision": 3,
   "clipLifetimeMinutes": 30, "showSubfolderNotes": false, "startWithTitle": true,
-  "sortCheckedItems": false,
+  "sortCheckedItems": false, "cleanLinks": true,
   "views": { "folder:4f1…": { "sort": "title", "group": true }, "all": { "sort": "created", "group": false } } }
 ```
 
@@ -229,7 +229,8 @@ user, with the fixed id `settings`.
 | `clipLifetimeMinutes` | Lifetime of new and pushed clips; values outside 1–1440 are clamped. | 60 |
 | `showSubfolderNotes` | A folder also lists (and counts) the notes of its subfolders. | `true` |
 | `startWithTitle` | New notes start with a title line. | `true` |
-| `sortCheckedItems` | Checked checklist items move to the end of their list. | `false` |
+| `sortCheckedItems` | Checked checklist items move to the end of their list (a note's own `sortChecked` overrides it). | `false` |
+| `cleanLinks` | "Cleanup links": remove tracking parameters from web addresses pasted into a note or the clipboard ([Links in text](#links-in-text)). | `true` |
 | `views` | Sort and grouping per note list (see below). | `{}` |
 
 - **Every field is optional**; a missing field means the default. A device creates the record
@@ -245,6 +246,40 @@ user, with the fixed id `settings`.
 - The record is never deleted.
 - Unknown fields of newer clients are dropped like on every record; device-specific preferences
   (theme, text size, …) are not part of it.
+
+## Links in text
+
+Apps make web addresses in note text and clips clickable, also where the text has no `link`
+span. Detection is derived at display time and never written into the document. Both rules below
+are pinned down by [test-vectors/links/](test-vectors/links/).
+
+**Detection.** An address starts with `https://`, `http://` (both case-insensitive) or `www.`,
+not directly after a letter, digit, `_`, `-`, `.`, `/` or `@`, and is followed by a letter or
+digit. It runs up to the next whitespace, control character, `<`, `>`, `"` or `` ` ``. Then
+trailing `. , : ; ! ? ' * …` are cut, and closing `)`, `]`, `}` while the address holds more of
+them than of their opening counterpart (repeated until nothing changes). Offsets are UTF-16. A
+`www.` address opens as `https://` + the address.
+
+**Cleanup links** (setting `cleanLinks`, on by default). When text is pasted into a note or the
+clipboard, every detected `http`/`https` address loses its tracking query parameters. Everything
+else of the address stays byte for byte (no re-encoding; the fragment is kept; an empty query
+loses its `?`; empty `&&` parts are dropped). Removed parameters, names compared
+case-insensitively:
+
+- on every site: names starting with `utm_`, and `fbclid gclid gclsrc dclid gbraid wbraid msclkid
+  yclid twclid ttclid li_fat_id mc_cid mc_eid igshid igsh _hsenc _hsmi __hssc __hstc __hsfp
+  hsctatracking mkt_tok oly_anon_id oly_enc_id rb_clickid s_cid vero_id vero_conv wickedid
+  _openstat ref_src ref_url srsltid epik`;
+- per site (the domain and its subdomains): `youtube.com` – `si feature pp`; `youtu.be` – `si
+  feature`; `spotify.com` – `si context`; `x.com`, `twitter.com` – `s t`; `instagram.com` – `igsh
+  igshid img_index`; `tiktok.com` – `_r _t is_from_webapp sender_device`; `linkedin.com` – `trk
+  trackingid lipi rcm`; `reddit.com` – `share_id rdt`; any host with a label `amazon` – `ref ref_
+  _encoding content-id psc qid sr sprefix crid dib dib_tag th`, names starting with `pd_rd_` or
+  `pf_rd_`, and a `/ref=…` path segment.
+
+Tracking parameters tie a click to the place it came from and, once the address is synced to
+your other devices and opened there, link those devices together for the tracker. The list may
+grow; apps get it from the shared core.
 
 ## Backup archive
 

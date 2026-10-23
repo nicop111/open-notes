@@ -1,0 +1,93 @@
+{
+  "description": "Detected links (FORMAT.md, \"Links in text\"): start/end are UTF-16 offsets, url is the address to open. Expected values come from the reference implementation.",
+  "cases": [
+    {
+      "text": "See https://example.org/a_(b). And www.test.de!",
+      "links": [
+        {
+          "start": 4,
+          "end": 29,
+          "url": "https://example.org/a_(b)"
+        },
+        {
+          "start": 35,
+          "end": 46,
+          "url": "https://www.test.de"
+        }
+      ]
+    },
+    {
+      "text": "(https://x.org/y)",
+      "links": [
+        {
+          "start": 1,
+          "end": 16,
+          "url": "https://x.org/y"
+        }
+      ]
+    },
+    {
+      "text": "Wiki: https://en.wikipedia.org/wiki/Rust_(programming_language), done",
+      "links": [
+        {
+          "start": 6,
+          "end": 63,
+          "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        }
+      ]
+    },
+    {
+      "text": "mail me: ann@www.example.org, http:// nothing, www. nothing",
+      "links": []
+    },
+    {
+      "text": "😀 http://a.b and HTTPS://UPPER.example/X?q=1#frag",
+      "links": [
+        {
+          "start": 3,
+          "end": 13,
+          "url": "http://a.b"
+        },
+        {
+          "start": 18,
+          "end": 50,
+          "url": "HTTPS://UPPER.example/X?q=1#frag"
+        }
+      ]
+    },
+    {
+      "text": "\"https://quoted.org\" <https://angle.org> link:https://after.colon/x",
+      "links": [
+        {
+          "start": 1,
+          "end": 19,
+          "url": "https://quoted.org"
+        },
+        {
+          "start": 22,
+          "end": 39,
+          "url": "https://angle.org"
+        },
+        {
+          "start": 46,
+          "end": 67,
+          "url": "https://after.colon/x"
+        }
+      ]
+    },
+    {
+      "text": "Ends with dots... https://x.org/a... and ok?",
+      "links": [
+        {
+          "start": 18,
+          "end": 33,
+          "url": "https://x.org/a"
+        }
+      ]
+    },
+    {
+      "text": "no links here: example.org, ftp://x.org",
+      "links": []
+    }
+  ]
+}

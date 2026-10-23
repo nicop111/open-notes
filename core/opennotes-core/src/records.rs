@@ -292,6 +292,8 @@ pub struct Settings {
     pub start_with_title: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_checked_items: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_links: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, ListView>,
     #[serde(default)]
@@ -324,6 +326,11 @@ impl Settings {
 
     pub fn sort_checked_items(&self) -> bool {
         self.sort_checked_items.unwrap_or(false)
+    }
+
+    /// "Cleanup links": remove tracking parameters from pasted addresses.
+    pub fn clean_links(&self) -> bool {
+        self.clean_links.unwrap_or(true)
     }
 
     /// The view of the list `key` ([`list_key`]), or the default.
