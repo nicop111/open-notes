@@ -7,6 +7,7 @@ import com.example.opennotes.ffi.ListSort
 import com.example.opennotes.ffi.ListView
 import com.example.opennotes.ffi.Settings
 import com.example.opennotes.ffi.emptySettings
+import com.example.opennotes.ffi.settingsCleanLinks
 import com.example.opennotes.ffi.settingsClipLifetimeMinutes
 import com.example.opennotes.ffi.settingsShowSubfolderNotes
 import com.example.opennotes.ffi.settingsSortCheckedItems
@@ -27,6 +28,7 @@ data class SyncedSettings(val raw: Settings = emptySettings()) {
     val showSubfolderNotes: Boolean get() = settingsShowSubfolderNotes(raw)
     val startWithTitle: Boolean get() = settingsStartWithTitle(raw)
     val sortCheckedItems: Boolean get() = settingsSortCheckedItems(raw)
+    val cleanLinks: Boolean get() = settingsCleanLinks(raw)
 
     /** Sort and group of the list with [key] (see `NoteFilter.listKey`). */
     fun view(key: String): ListView = settingsView(raw, key)
@@ -60,6 +62,7 @@ class SyncedSettingsRepository(private val db: AppDatabase) {
     suspend fun setShowSubfolderNotes(value: Boolean) = update { it.copy(showSubfolderNotes = value) }
     suspend fun setStartWithTitle(value: Boolean) = update { it.copy(startWithTitle = value) }
     suspend fun setSortCheckedItems(value: Boolean) = update { it.copy(sortCheckedItems = value) }
+    suspend fun setCleanLinks(value: Boolean) = update { it.copy(cleanLinks = value) }
 
     suspend fun setView(key: String, sort: ListSort? = null, group: Boolean? = null) = update {
         val current = settingsView(it, key)

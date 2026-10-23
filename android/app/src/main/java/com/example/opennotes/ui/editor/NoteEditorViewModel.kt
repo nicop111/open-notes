@@ -60,6 +60,9 @@ class NoteEditorViewModel(
     var sortChecked by mutableStateOf(false)
         private set
 
+    /** "Cleanup links" (synced setting): pasted addresses lose their tracking parameters. */
+    private var cleanLinks = true
+
     /**
      * The document as last read from or written to the database. If the stored one differs when
      * saving, sync changed the note meanwhile and the edits are merged with it by block.
@@ -76,7 +79,12 @@ class NoteEditorViewModel(
         viewModelScope.launch {
             val entity = repo.getNote(noteId) ?: return@launch
             note = entity
-            launch { app.container.syncedSettings.settings.collect { sortChecked = it.sortCheckedItems } }
+            launch {
+                app.container.syncedSettings.settings.collect {
+                    sortChecked = it.sortCheckedItems
+                    cleanLinks = it.cleanLinks
+                }
+            }
             launch {
                 repo.observeNote(noteId).collect {
                     if (it == null) return@collect
@@ -99,7 +107,7 @@ class NoteEditorViewModel(
     }
 
     private fun show(document: NoteDocument) {
-        val state = EditorState(document, sortCheckedItems = { sortChecked })
+        val state = EditorState(document, sortCheckedItems = { sortChecked }, cleanLinks = { cleanLinks })
         loaded = document
         savedVersion = state.contentVersion
         editor = state

@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.Mark
 import com.example.opennotes.core.model.RichText
+import com.example.opennotes.core.text.Links
 
 /** Colors used to render inline marks. */
 @Immutable
@@ -91,14 +92,20 @@ class RichTextTransformation(
     /** Rendered formulas; each one's source is shown as one placeholder (see Formulas.kt). */
     private val formulas: List<FormulaSlot> = emptyList(),
 ) : VisualTransformation {
+    private val autoLinks by lazy { Links.find(rich.text) }
+
     override fun filter(text: AnnotatedString): TransformedText {
         val offset = if (sentinel) 1 else 0
         // The IME may briefly hold text that differs from our model; render it unstyled then.
         if (text.text.length != rich.length + offset) return TransformedText(text, OffsetMapping.Identity)
         var styled = rich.toAnnotatedString(colors, offset, if (sentinel) SENTINEL.toString() else "")
-        if (matches.isNotEmpty() || selection != null) {
+        if (matches.isNotEmpty() || selection != null || autoLinks.isNotEmpty()) {
             styled = buildAnnotatedString {
                 append(styled)
+                // Web addresses typed as plain text look like links (spec/FORMAT.md, "Links in text").
+                for (link in autoLinks) {
+                    addStyle(SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline), link.start + offset, link.end + offset)
+                }
                 selection?.let { addStyle(SpanStyle(background = colors.link.copy(alpha = 0.3f)), it.first + offset, it.last + 1 + offset) }
                 for (m in matches) {
                     val background = if (m == current) colors.link.copy(alpha = 0.45f) else colors.search

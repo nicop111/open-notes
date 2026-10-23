@@ -4,22 +4,23 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import com.example.opennotes.core.model.BackupManifest
-import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.example.opennotes.core.model.AttachmentBlock
+import com.example.opennotes.core.model.BackupManifest
 import com.example.opennotes.core.model.NoteDocument
+import com.example.opennotes.core.text.Links
 import com.example.opennotes.data.settings.Settings
 import com.example.opennotes.ui.AppNavigation
 import com.example.opennotes.ui.StartScreen
-import kotlinx.coroutines.flow.first
 import com.example.opennotes.ui.theme.OpenNotesTheme
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
@@ -101,8 +102,10 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private suspend fun createSharedNote(text: String, streams: List<Uri>): String {
+    private suspend fun createSharedNote(shared: String, streams: List<Uri>): String {
         val notes = container.notes
+        // Text shared into the app counts as pasted: "Cleanup links" applies.
+        val text = if (container.syncedSettings.current().cleanLinks) Links.cleanText(shared) else shared
         val base = if (text.isBlank()) NoteDocument.new() else NoteDocument.fromPlainText(text.trim())
         val id = notes.createNote(folderId = null, document = base)
         if (streams.isNotEmpty()) {

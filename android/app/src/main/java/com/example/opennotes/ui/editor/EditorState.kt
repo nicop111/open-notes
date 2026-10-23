@@ -17,6 +17,7 @@ import com.example.opennotes.core.model.noteLinkUrl
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.RichText
 import com.example.opennotes.core.model.TextBlock
+import com.example.opennotes.core.text.Links
 import com.example.opennotes.core.text.MarkdownShortcuts
 import com.example.opennotes.core.text.hiddenByCollapse
 
@@ -30,7 +31,11 @@ data class FocusRequest(val field: RichFieldState, val selection: TextRange, val
  * Holds the blocks of the note being edited and implements all editing operations
  * (splitting/merging paragraphs, list behaviour, formatting, tables, undo/redo).
  */
-class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Boolean = { false }) {
+class EditorState(
+    document: NoteDocument,
+    private val sortCheckedItems: () -> Boolean = { false },
+    private val cleanLinks: () -> Boolean = { false },
+) {
     val blocks = mutableStateListOf<EditorBlock>()
 
     /** The note's own "sort checked items" choice; `null` follows the setting. */
@@ -154,11 +159,34 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
         }
 
         val previousLength = field.rich.length
-        applyEdit(field, text, selection, composition)
+        val pasted = cleanPastedLinks(field.rich.text, text, selection)
+        if (pasted != null) {
+            applyEdit(field, pasted.first, pasted.second, null)
+        } else {
+            applyEdit(field, text, selection, composition)
+        }
         applyShortcut(block)
         detectNoteLinkTrigger(field, previousLength)
         detectMentionTrigger(field, previousLength)
         changed()
+    }
+
+    /**
+     * "Cleanup links": when more than one character arrives at once (a paste) and holds a web
+     * address, its tracking parameters go. Returns the new text and selection, or null.
+     */
+    private fun cleanPastedLinks(old: String, new: String, selection: TextRange): Pair<String, TextRange>? {
+        if (!cleanLinks()) return null
+        val prefix = old.commonPrefixWith(new).length
+        val suffix = old.substring(prefix).commonSuffixWith(new.substring(prefix)).length
+        val inserted = new.substring(prefix, new.length - suffix)
+        if (inserted.length < 2) return null
+        val cleaned = Links.cleanText(inserted)
+        if (cleaned == inserted) return null
+        val delta = cleaned.length - inserted.length
+        val insertedEnd = prefix + inserted.length
+        fun shift(i: Int) = if (i >= insertedEnd) i + delta else i.coerceAtMost(prefix + cleaned.length)
+        return new.substring(0, prefix) + cleaned + new.substring(insertedEnd) to TextRange(shift(selection.start), shift(selection.end))
     }
 
     /** Typing ">>" asks the UI to pick a note to link to (like Apple Notes). */

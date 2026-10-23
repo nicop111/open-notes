@@ -1,6 +1,7 @@
 package com.example.opennotes.data.clipboard
 
 import android.content.Context
+import com.example.opennotes.core.text.Links
 import com.example.opennotes.data.db.AppDatabase
 import com.example.opennotes.data.repo.toEntity
 import com.example.opennotes.data.repo.toFfi
@@ -34,10 +35,15 @@ class ClipboardRepository(
     /** Living clips, newest first (callers drop those expired since, see [Clip.expiresAt]). */
     val clips: Flow<List<Clip>> = dao.observeClips().map { rows -> rows.map { it.toFfi() } }
 
-    /** Adds [text] with the lifetime from the settings; false if it is blank or too long. */
+    /**
+     * Adds [text] with the lifetime from the settings; false if it is blank or too long. With
+     * "Cleanup links" its web addresses lose their tracking parameters first.
+     */
     suspend fun add(text: String): Boolean {
-        if (text.isBlank() || text.toByteArray().size > clipMaxBytes().toInt()) return false
-        val clip = newClip(text, System.currentTimeMillis(), settings.current().clipLifetimeMinutes)
+        val current = settings.current()
+        val cleaned = if (current.cleanLinks) Links.cleanText(text) else text
+        if (cleaned.isBlank() || cleaned.toByteArray().size > clipMaxBytes().toInt()) return false
+        val clip = newClip(cleaned, System.currentTimeMillis(), current.clipLifetimeMinutes)
         dao.upsert(clip.toEntity())
         return true
     }

@@ -168,6 +168,15 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 SwitchRow("Sort checked items", "Move checked items to the bottom of a checklist", synced.sortCheckedItems) {
                     scope.launch { syncedRepo.setSortCheckedItems(it) }
                 }
+                SwitchRow(
+                    "Cleanup links",
+                    "Removes tracking parameters (like utm_source or fbclid) from links you paste into a note or the " +
+                        "clipboard. Websites use them to recognize where a click came from – removing them keeps a link " +
+                        "you open on another device from tying your devices together.",
+                    synced.cleanLinks,
+                ) {
+                    scope.launch { syncedRepo.setCleanLinks(it) }
+                }
                 SwitchRow("Show notes of subfolders", "A folder also lists the notes of its subfolders", synced.showSubfolderNotes) {
                     scope.launch { syncedRepo.setShowSubfolderNotes(it) }
                 }
@@ -249,31 +258,14 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
-                    headlineContent = { Text("Your notes are encrypted") },
-                    supportingContent = {
-                        Text(
-                            "Notes, folders, the search index and all attachments are stored encrypted on this " +
-                                "device (AES-256). The key is protected by this phone's secure hardware, so the " +
-                                "app opens without a password.",
-                        )
-                    },
+                    headlineContent = { Text("Encrypted on this phone") },
+                    supportingContent = { Text(LOCAL_PRIVACY) },
                     leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
-                    headlineContent = { Text("Sync is end-to-end encrypted") },
-                    supportingContent = {
-                        Text(
-                            (if (syncAccount != null) "" else "When you turn on sync: ") +
-                                "notes, folders, attachments, clipboard snippets and settings are encrypted on this phone (AES-256) " +
-                                "before they are sent, with an account key only your devices have. The server " +
-                                "stores ciphertext; it never sees note content, folder names, tags or file " +
-                                "names – only your username, device names, sizes and timing. New devices get the key through " +
-                                "a one-time pairing code or your recovery passphrase, which never leaves you. " +
-                                "Lose all devices and the passphrase, and nobody – not even the server's " +
-                                "operator – can read the notes.",
-                        )
-                    },
+                    headlineContent = { Text("End-to-end encrypted sync") },
+                    supportingContent = { Text(SYNC_PRIVACY) },
                     leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
@@ -390,6 +382,27 @@ private fun ExportOption(selected: Boolean, title: String, description: String, 
 }
 
 
+
+/** What is encrypted on the phone (same wording as on the desktop). */
+private const val LOCAL_PRIVACY =
+    "Everything you keep in Open Notes – notes, folders, attachments, clipboard snippets and the search " +
+        "index – is encrypted with AES-256 before it is written to this phone's storage. Nothing is ever " +
+        "stored in readable form.\n\n" +
+        "The key is protected by the phone's secure hardware (Android Keystore), so the app opens without a " +
+        "password of its own. Only exports you make yourself – Markdown, plain backups, shared notes or photos " +
+        "saved to the gallery – leave the app unencrypted."
+
+/** What sync encrypts and what the server can see (same wording as on the desktop). */
+private const val SYNC_PRIVACY =
+    "With sync, everything is encrypted on your device before it is sent – notes, folders, attachments, " +
+        "clipboard snippets and settings. The key exists only on your devices; the server stores data it " +
+        "cannot read.\n\n" +
+        "The server sees only what it needs to pass data on: your username, the names of your devices, how " +
+        "much is stored and when something changes. It never sees the text of a note, folder names, tags or " +
+        "file names.\n\n" +
+        "A new device gets the key from one of your devices through a one-time pairing code, or from your " +
+        "recovery passphrase, which no device and no server ever stores. If you lose all your devices and the " +
+        "passphrase, nobody can read your notes any more – not even the server's operator."
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {

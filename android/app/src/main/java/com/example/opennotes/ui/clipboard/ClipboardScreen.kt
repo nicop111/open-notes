@@ -65,25 +65,33 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.core.text.Links
 import com.example.opennotes.data.settings.SyncedSettings
 import com.example.opennotes.ffi.Clip
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Lifetimes offered for snippets (minutes), 1 minute to 24 hours. */
 val ClipLifetimes = listOf(1, 5, 15, 30, 60, 120, 360, 720, 1440)
@@ -275,8 +283,10 @@ private fun ClipCard(clip: Clip, now: Long, onCopy: () -> Unit, onPush: () -> Un
                 .combinedClickable(onClick = onCopy, onLongClick = { menu = true }, onLongClickLabel = "Options"),
         ) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+                val linkColor = MaterialTheme.colorScheme.primary
+                val text = remember(clip.text, linkColor) { withLinks(clip.text.trimEnd(), linkColor) }
                 Text(
-                    clip.text.trimEnd(),
+                    text,
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 8,
                     overflow = TextOverflow.Ellipsis,
@@ -430,4 +440,13 @@ fun ClipLifetimeDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Uni
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** [text] with its web addresses as links that open in the browser (a tap elsewhere copies). */
+private fun withLinks(text: String, color: Color): AnnotatedString = buildAnnotatedString {
+    append(text)
+    val style = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+    for (link in Links.find(text)) {
+        addLink(LinkAnnotation.Url(link.url, style), link.start, link.end)
+    }
 }
