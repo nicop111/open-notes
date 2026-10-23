@@ -57,6 +57,8 @@ pub struct SyncDialog {
     admin: Cell<bool>,
     admin_group: Option<adw::PreferencesGroup>,
     admin_rows: RefCell<Vec<adw::ActionRow>>,
+    /// The account's other devices (from the last device list).
+    others: RefCell<Vec<DeviceInfo>>,
     /// The page showing a pairing code, while one runs.
     pairing: RefCell<Option<PairingPage>>,
     /// A passphrase is on screen: the dialog must not close until it was confirmed.
@@ -286,6 +288,7 @@ impl SyncDialog {
             admin: Cell::new(false),
             admin_group,
             admin_rows: RefCell::default(),
+            others: RefCell::default(),
             pairing: RefCell::default(),
             showing_passphrase: Cell::new(false),
             fields,
@@ -454,6 +457,10 @@ impl SyncDialog {
         let weak = self.weak();
         logout.connect_clicked(move |button| {
             let Some(this) = weak.upgrade() else { return };
+            // The administrator device can only leave as the last device (decision 0011).
+            if this.admin.get() && !this.others.borrow().is_empty() {
+                return this.push_hand_over_page();
+            }
             let confirm = adw::AlertDialog::new(
                 Some("Log Out of Sync?"),
                 Some("This device stops syncing. Its notes stay here; the other devices keep theirs."),
@@ -470,6 +477,50 @@ impl SyncDialog {
         });
         buttons.append(&logout);
         buttons.append(&sync_now);
+    }
+
+    /// Logging out the administrator device while others remain: explains that the role has to
+    /// move first and offers each other device ("make it the administrator, then log out").
+    fn push_hand_over_page(&self) {
+        let content = column();
+        let group = adw::PreferencesGroup::builder()
+            .title("Hand Over the Administrator Role First")
+            .description(
+                "This device is the administrator device. It can’t be removed, so it can only log \
+                 out as the last device – otherwise nobody could regenerate the passphrase or \
+                 protect the account. Choose the device that becomes the administrator; this \
+                 device then logs out. Its notes stay here.",
+            )
+            .build();
+        for device in self.others.borrow().iter() {
+            let row = nav_row(
+                &device.name,
+                "Make it the administrator, then log out",
+                "security-high-symbolic",
+            );
+            let (id, name, weak) = (device.id.clone(), device.name.clone(), self.weak());
+            row.connect_activated(move |row| {
+                let (id, weak) = (id.clone(), weak.clone());
+                crate::dialogs::confirm_identity(
+                    row,
+                    &format!("Make “{name}” the Administrator"),
+                    move || {
+                        let Some(this) = weak.upgrade() else { return };
+                        this.nav.pop();
+                        this.set_busy(true);
+                        // One worker runs the commands in order: the logout only happens once
+                        // the role has moved (otherwise it fails and the error shows).
+                        this.with_sync(|s| {
+                            s.set_admin(&id);
+                            s.logout();
+                        });
+                    },
+                );
+            });
+            group.add(&row);
+        }
+        content.append(&group);
+        self.nav.push(&page("Log Out", &content));
     }
 
     /// "Add a Device" as the last entry of the devices list (after a gap): a menu with the ways
@@ -1045,6 +1096,7 @@ impl SyncDialog {
             }
             Ok(list) => {
                 self.admin.set(list.iter().any(|d| d.current && d.admin));
+                *self.others.borrow_mut() = list.iter().filter(|d| !d.current).cloned().collect();
                 self.update_admin_rows();
                 let mut list = list.clone();
                 list.sort_by_key(|d| (!d.current, !d.admin, -d.last_seen_at));

@@ -110,6 +110,8 @@ private sealed interface SyncPage {
     data class Passphrase(val takeover: Boolean) : SyncPage
     /** Waiting for the other device, showing a code if this side made one. */
     data class Pairing(val title: String) : SyncPage
+    /** Logging out the administrator device: hand the role to one of the [others] first. */
+    data class HandOver(val others: List<SyncDevice>) : SyncPage
     /** A new passphrase, shown once. */
     data class NewPassphrase(val words: List<String>, val regenerated: Boolean) : SyncPage
 }
@@ -272,6 +274,7 @@ fun SyncScreen(onBack: () -> Unit) {
                             is SyncPage.Passphrase -> "Recovery passphrase"
                             is SyncPage.Pairing -> p.title
                             is SyncPage.NewPassphrase -> "Recovery passphrase"
+                            is SyncPage.HandOver -> "Log out"
                         },
                     )
                 },
@@ -310,6 +313,7 @@ fun SyncScreen(onBack: () -> Unit) {
                         onScan = { scan() },
                         onEnterCode = { error = null; page = SyncPage.EnterCode(signedIn = true) },
                         onTakeOver = { error = null; page = SyncPage.Passphrase(takeover = true) },
+                        onHandOver = { error = null; page = SyncPage.HandOver(it) },
                         onRegenerate = {
                             busy = true
                             scope.launch {
@@ -387,6 +391,23 @@ fun SyncScreen(onBack: () -> Unit) {
                         }
                     }
                     if (p.takeover) confirmWithDeviceLock(context, "Become the administrator device") { run() } else run()
+                }
+
+                is SyncPage.HandOver -> HandOverSection(p.others, busy, error) { device ->
+                    confirmWithDeviceLock(context, "Make “${device.name}” the administrator") {
+                        busy = true
+                        scope.launch {
+                            // The logout only works once the role has moved.
+                            runCatching {
+                                sync.setAdminDevice(device.id)
+                                sync.logout()
+                            }.onSuccess {
+                                toMain()
+                                Toast.makeText(context, "Logged out – “${device.name}” is now the administrator device", Toast.LENGTH_LONG).show()
+                            }.onFailure(::failed)
+                            busy = false
+                        }
+                    }
                 }
 
                 is SyncPage.Pairing -> PairingSection(code, waitingFor, onExpired = { toMain("The code has expired. Start again for a new one.") })
@@ -705,6 +726,7 @@ private fun AccountSection(
     onScan: () -> Unit,
     onEnterCode: () -> Unit,
     onTakeOver: () -> Unit,
+    onHandOver: (List<SyncDevice>) -> Unit,
     onRegenerate: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -717,7 +739,9 @@ private fun AccountSection(
     var confirmRegenerate by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
-    LaunchedEffect(account, devicesVersion, reload) {
+    // Changes made on another device (devices, roles) arrive as account notifications.
+    val accountChanges by sync.accountChanges.collectAsStateWithLifecycle()
+    LaunchedEffect(account, devicesVersion, reload, accountChanges) {
         runCatching { sync.devices() }
             .onSuccess {
                 devices = it.sortedWith(
@@ -743,7 +767,11 @@ private fun AccountSection(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            OutlinedButton(onClick = { confirmLogout = true }) { Text("Log out") }
+            OutlinedButton(onClick = {
+                // The administrator device can only leave as the last device (decision 0011).
+                val others = devices.orEmpty().filter { !it.current }
+                if (admin && others.isNotEmpty()) onHandOver(others) else confirmLogout = true
+            }) { Text("Log out") }
             FilledTonalButton(onClick = { sync.requestSync() }, enabled = status != SyncStatus.Syncing) { Text("Sync now") }
         }
     }
@@ -896,7 +924,8 @@ private fun AccountSection(
 private fun DeviceRow(device: SyncDevice, isAdmin: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
     val now = System.currentTimeMillis()
     var seen = if (device.current) "This device" else
-        "Last seen " + DateUtils.getRelativeTimeSpanString(device.lastSeenAt, now, DateUtils.MINUTE_IN_MILLIS)
+        // The server's clock may be a little ahead of the phone's: never "in 0 minutes".
+        "Last seen " + DateUtils.getRelativeTimeSpanString(minOf(device.lastSeenAt, now), now, DateUtils.MINUTE_IN_MILLIS)
     if (device.admin) seen += " · Administrator device"
     // Desktop clients name themselves "Open Notes on <host>".
     val phone = !device.name.startsWith("Open Notes on")
@@ -926,4 +955,36 @@ private fun DeviceRow(device: SyncDevice, isAdmin: Boolean, onRemove: () -> Unit
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+}
+
+/** The administrator device wants to log out: explains why another device takes the role first. */
+@Composable
+private fun HandOverSection(others: List<SyncDevice>, busy: Boolean, error: String?, onPick: (SyncDevice) -> Unit) {
+    GroupedCard(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Hand over the administrator role first", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "This phone is the administrator device. It can't be removed, so it can only log out as the " +
+                    "last device – otherwise nobody could regenerate the passphrase or protect the account. " +
+                    "Choose the device that becomes the administrator; this phone then logs out. Its notes stay here.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+    SectionHeader("Make the administrator, then log out")
+    GroupedCard {
+        for (device in others) {
+            val phone = !device.name.startsWith("Open Notes on")
+            NavRow(
+                if (phone) Icons.Outlined.PhoneAndroid else Icons.Outlined.Computer,
+                device.name,
+                "Becomes the administrator device",
+                !busy,
+            ) { onPick(device) }
+        }
+    }
+    if (busy) {
+        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    }
+    ErrorText(error)
 }

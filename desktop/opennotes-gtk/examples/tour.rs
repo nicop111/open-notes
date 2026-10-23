@@ -184,7 +184,9 @@ fn main() -> glib::ExitCode {
                             .iter()
                             .filter_map(|b| b.as_text())
                             .filter(|t| t.style.is_list())
-                            .map(|t| format!("{}{}", "  ".repeat(t.indent as usize), t.content.text))
+                            .map(|t| {
+                                format!("{}{}", "  ".repeat(t.indent as usize), t.content.text)
+                            })
                             .collect::<Vec<_>>()
                             .join(" | ")
                     };

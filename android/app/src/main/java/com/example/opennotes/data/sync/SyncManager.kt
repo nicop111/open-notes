@@ -87,6 +87,11 @@ class SyncManager(
         .map { it?.let { a -> SyncAccountInfo(a.serverUrl, a.username, a.deviceId) } }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    private val _accountChanges = MutableStateFlow(0)
+
+    /** Counts `account` notifications: another device added or removed a device or moved a role. */
+    val accountChanges: StateFlow<Int> = _accountChanges.asStateFlow()
+
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Off)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
@@ -297,6 +302,12 @@ class SyncManager(
                             // The connection to the server broke: a pass shows at once whether
                             // the server is still reachable (and marks us offline if not).
                             is SyncListenerEvent.Disconnected -> requestSync()
+                            // Devices or roles changed: screens reload them; a pass notices if
+                            // this phone was removed.
+                            is SyncListenerEvent.AccountChanged -> {
+                                _accountChanges.value++
+                                requestSync()
+                            }
                         }
                     }
                 })

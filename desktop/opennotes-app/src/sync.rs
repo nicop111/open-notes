@@ -589,6 +589,12 @@ impl Worker {
                             last_seq = seq;
                             let _ = commands.send(Command::SyncNow);
                         }
+                        // Another device changed devices or roles: refresh the list (a pass
+                        // also notices if this device was removed).
+                        events::Event::Account => {
+                            let _ = commands.send(Command::ListDevices);
+                            let _ = commands.send(Command::SyncNow);
+                        }
                         _ => {}
                     },
                 );
