@@ -58,7 +58,7 @@ sealed interface SyncStatus {
     data class Offline(val message: String) : SyncStatus
     /** The server refused this device (logged out elsewhere): add it again. */
     data object LoggedOut : SyncStatus
-    /** The admin device removed this phone; its sync data is gone, the notes stay. */
+    /** Another device removed this phone; its sync data is gone, the notes stay. */
     data object Removed : SyncStatus
     data class Failed(val message: String) : SyncStatus
 }
@@ -197,7 +197,7 @@ class SyncManager(
     }
 
     /**
-     * Creates an account (this phone becomes its admin device) and returns the 12 words of the
+     * Creates an account (this phone becomes its administrator device) and returns the 12 words of the
      * recovery passphrase to show once. Runs in the app scope: the screen that started it must
      * not cancel the first pass.
      */
@@ -211,8 +211,9 @@ class SyncManager(
         }.await()
 
     /** Joins an account with its recovery passphrase. */
-    suspend fun login(server: String, username: String, passphrase: String) = scope.async(Dispatchers.IO) {
-        engine.withLock { syncLogin(store, server, username, passphrase, deviceName()) }
+    /** Passphrase login; with [claimAdmin] this phone also becomes the administrator device. */
+    suspend fun login(server: String, username: String, passphrase: String, claimAdmin: Boolean) = scope.async(Dispatchers.IO) {
+        engine.withLock { syncLogin(store, server, username, passphrase, deviceName(), claimAdmin) }
         joined()
     }.await()
 
@@ -270,7 +271,7 @@ class SyncManager(
     suspend fun takeOverAdmin(passphrase: String) = withContext(Dispatchers.IO) { syncTakeOverAdmin(store, passphrase) }
 
     /**
-     * New recovery passphrase and account key (admin device only); returns the words to show
+     * New recovery passphrase and account key (administrator device only); returns the words to show
      * once. Syncs first so the rotation starts from the newest key, then re-encrypts.
      */
     suspend fun regenerate(): List<String> = scope.async(Dispatchers.IO) {

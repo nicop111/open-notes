@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -72,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -103,7 +106,7 @@ private sealed interface SyncPage {
     data object Create : SyncPage
     /** Type a pairing code: the one a synced device shows, or (signed in) a new device's. */
     data class EnterCode(val signedIn: Boolean) : SyncPage
-    /** Type the recovery passphrase: to log in, or to become the admin device. */
+    /** Type the recovery passphrase: to log in, or to become the administrator device. */
     data class Passphrase(val takeover: Boolean) : SyncPage
     /** Waiting for the other device, showing a code if this side made one. */
     data class Pairing(val title: String) : SyncPage
@@ -114,8 +117,9 @@ private sealed interface SyncPage {
 /**
  * Sync settings (decision 0011). Without sync: add this phone to an account (scan or type the
  * code a synced device shows, show a code for a computer, or use the recovery passphrase) or
- * create an account. With sync: the account, its devices (the admin device removes them and
- * hands its role on), adding devices, regenerating the passphrase and key.
+ * create an account. With sync: the account, its devices (any device removes the others except
+ * the administrator device, which also hands its role on), adding devices, regenerating the
+ * passphrase and key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -359,7 +363,7 @@ fun SyncScreen(onBack: () -> Unit) {
                     }
                 }
 
-                is SyncPage.Passphrase -> PassphraseSection(p.takeover, busy, error) { words ->
+                is SyncPage.Passphrase -> PassphraseSection(p.takeover, busy, error) { words, claimAdmin ->
                     val problem = checkPassphrase(words)
                     if (problem != null) {
                         error = problem.replaceFirstChar { it.uppercase() }
@@ -372,17 +376,17 @@ fun SyncScreen(onBack: () -> Unit) {
                                 if (p.takeover) {
                                     sync.takeOverAdmin(words)
                                 } else {
-                                    sync.login(sync.normalize(server.trim()), username.trim(), words)
+                                    sync.login(sync.normalize(server.trim()), username.trim(), words, claimAdmin)
                                 }
                             }.onSuccess {
                                 devicesVersion++
                                 toMain()
-                                if (p.takeover) Toast.makeText(context, "This is now the admin device", Toast.LENGTH_SHORT).show()
+                                if (p.takeover || claimAdmin) Toast.makeText(context, "This is now the administrator device", Toast.LENGTH_SHORT).show()
                             }.onFailure { error = it.friendly() }
                             busy = false
                         }
                     }
-                    if (p.takeover) confirmWithDeviceLock(context, "Become the admin device") { run() } else run()
+                    if (p.takeover) confirmWithDeviceLock(context, "Become the administrator device") { run() } else run()
                 }
 
                 is SyncPage.Pairing -> PairingSection(code, waitingFor, onExpired = { toMain("The code has expired. Start again for a new one.") })
@@ -568,7 +572,7 @@ private fun JoinSection(
     }
     SectionHeader("New account")
     GroupedCard {
-        NavRow(Icons.Outlined.PersonAdd, "Create an account", "This phone becomes its admin device", !busy, onCreate)
+        NavRow(Icons.Outlined.PersonAdd, "Create an account", "This phone becomes its administrator device", !busy, onCreate)
     }
 }
 
@@ -625,12 +629,13 @@ private fun CodeSection(signedIn: Boolean, error: String?, onSubmit: (String) ->
 }
 
 @Composable
-private fun PassphraseSection(takeover: Boolean, busy: Boolean, error: String?, onSubmit: (String) -> Unit) {
+private fun PassphraseSection(takeover: Boolean, busy: Boolean, error: String?, onSubmit: (String, Boolean) -> Unit) {
     var words by remember { mutableStateOf("") }
+    var claimAdmin by remember { mutableStateOf(false) }
     GroupedCard(Modifier.padding(top = 8.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                if (takeover) "Type the 12 words of the recovery passphrase to make this phone the admin device."
+                if (takeover) "Type the 12 words of the recovery passphrase to make this phone the administrator device."
                 else "Type the 12 words of the account's recovery passphrase. The first 4 letters of each word are enough.",
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -638,7 +643,25 @@ private fun PassphraseSection(takeover: Boolean, busy: Boolean, error: String?, 
                 words, { words = it }, Modifier.fillMaxWidth().height(140.dp), label = { Text("12 words") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             )
-            BusyButton(busy, if (takeover) "Become admin device" else "Log in") { onSubmit(words) }
+            if (!takeover) {
+                // A passphrase login usually means the other devices are gone, the administrator
+                // device with them.
+                Row(
+                    Modifier.fillMaxWidth().toggleable(claimAdmin, onValueChange = { claimAdmin = it }, role = Role.Switch),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Make this the administrator device", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "For when the administrator device is lost or no longer used",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(claimAdmin, onCheckedChange = null)
+                }
+            }
+            BusyButton(busy, if (takeover) "Become administrator device" else "Log in") { onSubmit(words, claimAdmin) }
         }
     }
     ErrorText(error)
@@ -740,7 +763,7 @@ private fun AccountSection(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
             else -> list.forEach { device ->
-                DeviceRow(device, canManage = admin, onRemove = { removing = device }, onMakeAdmin = { promoting = device })
+                DeviceRow(device, isAdmin = admin, onRemove = { removing = device }, onMakeAdmin = { promoting = device })
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -762,7 +785,7 @@ private fun AccountSection(
                 confirmRegenerate = true
             }
         } else {
-            NavRow(Icons.Outlined.AdminPanelSettings, "Become the admin device", "With the recovery passphrase, e.g. if the admin device is lost", !busy, onTakeOver)
+            NavRow(Icons.Outlined.AdminPanelSettings, "Become the administrator device", "With the recovery passphrase, e.g. if the administrator device is lost", !busy, onTakeOver)
         }
     }
     if (busy) {
@@ -775,8 +798,13 @@ private fun AccountSection(
             title = { Text("Remove “${device.name}”?") },
             text = {
                 Text(
-                    "It stops syncing; its notes stay on it. If it may have been lost or stolen, also regenerate " +
-                        "the passphrase and key so it can't read what is on the server.",
+                    if (admin) {
+                        "It stops syncing; its notes stay on it. If it may have been lost or stolen, also regenerate " +
+                            "the passphrase and key so it can't read what is on the server."
+                    } else {
+                        "It stops syncing; its notes stay on it. If it may have been lost or stolen, also regenerate " +
+                            "the passphrase and key on the administrator device."
+                    },
                 )
             },
             confirmButton = {
@@ -790,7 +818,7 @@ private fun AccountSection(
                             }
                         }
                     }) { Text("Remove") }
-                    TextButton(onClick = {
+                    if (admin) TextButton(onClick = {
                         removing = null
                         confirmWithDeviceLock(context, "Remove and regenerate") {
                             scope.launch {
@@ -808,23 +836,23 @@ private fun AccountSection(
     promoting?.let { device ->
         AlertDialog(
             onDismissRequest = { promoting = null },
-            title = { Text("Make “${device.name}” the admin device?") },
+            title = { Text("Make “${device.name}” the administrator device?") },
             text = {
                 Text(
-                    "Only the admin device can remove devices and regenerate the passphrase. " +
+                    "The administrator device can't be removed, and only it can regenerate the passphrase. " +
                         "This phone can take the role back with the passphrase.",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     promoting = null
-                    confirmWithDeviceLock(context, "Hand over the admin role") {
+                    confirmWithDeviceLock(context, "Hand over the administrator role") {
                         scope.launch {
                             runCatching { sync.setAdminDevice(device.id) }.onFailure { devicesError = it.friendly() }
                             reload++
                         }
                     }
-                }) { Text("Make admin") }
+                }) { Text("Make administrator") }
             },
             dismissButton = { TextButton(onClick = { promoting = null }) { Text("Cancel") } },
         )
@@ -865,11 +893,11 @@ private fun AccountSection(
 }
 
 @Composable
-private fun DeviceRow(device: SyncDevice, canManage: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
+private fun DeviceRow(device: SyncDevice, isAdmin: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
     val now = System.currentTimeMillis()
     var seen = if (device.current) "This device" else
         "Last seen " + DateUtils.getRelativeTimeSpanString(device.lastSeenAt, now, DateUtils.MINUTE_IN_MILLIS)
-    if (device.admin) seen += " · Admin device"
+    if (device.admin) seen += " · Administrator device"
     // Desktop clients name themselves "Open Notes on <host>".
     val phone = !device.name.startsWith("Open Notes on")
     var menu by remember { mutableStateOf(false) }
@@ -880,13 +908,16 @@ private fun DeviceRow(device: SyncDevice, canManage: Boolean, onRemove: () -> Un
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (device.admin) {
-                    Icon(Icons.Outlined.AdminPanelSettings, "Admin device", tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Outlined.AdminPanelSettings, "Administrator device", tint = MaterialTheme.colorScheme.primary)
                 }
-                if (canManage && !device.current) {
+                // Any device removes the others, but nobody removes the administrator device.
+                if (!device.current && !device.admin) {
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Device options") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Make admin device") }, onClick = { menu = false; onMakeAdmin() })
+                            if (isAdmin) {
+                                DropdownMenuItem(text = { Text("Make administrator device") }, onClick = { menu = false; onMakeAdmin() })
+                            }
                             DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onRemove() })
                         }
                     }

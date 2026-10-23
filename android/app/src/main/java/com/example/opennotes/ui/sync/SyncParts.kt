@@ -177,7 +177,7 @@ private tailrec fun Context.fragmentActivity(): FragmentActivity? = when (this) 
 
 /**
  * Asks for the fingerprint or the screen lock (PIN, pattern, password) before [action]
- * (decision 0011: showing a new passphrase, regenerating, removing devices, the admin role).
+ * (decision 0011: showing a new passphrase, regenerating, removing devices, the administrator role).
  * Without any screen lock it runs [action] directly – the confirmation dialogs still apply.
  */
 fun confirmWithDeviceLock(context: Context, title: String, action: () -> Unit) {
