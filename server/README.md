@@ -73,7 +73,7 @@ docker compose logs opennotes
 ### Connect the apps
 
 1. Check the server: `curl https://notes.example.org/v1/info` shows `"protocol":2`.
-2. In the app, open **Sync** (Android: Settings → Sync; desktop: main menu → Sync…). Enter
+2. In the app, open **Sync** (Android: Settings → Sync; desktop: gear button → Sync). Enter
    `https://notes.example.org` and a username, choose **Create an account** and paste the
    invite code.
 3. Write down the **recovery passphrase** (12 words, shown once). You need it only if all your
@@ -82,8 +82,9 @@ docker compose logs opennotes
    code", then scan or type it on the new device.
 
 The first account is the **server admin** and can create invites. Each account has its own
-**admin device**, by default the one that created it. It can remove devices and regenerate the
-passphrase and key.
+**administrator device** ("admin device" in the protocol), by default the one that created it.
+Nobody can remove it; it regenerates the passphrase and key. Any device can remove the other
+devices.
 
 ## Configuration
 

@@ -252,7 +252,7 @@ wrapped keyring), used only when no other device is at hand.
 
 ### Regenerating passphrase and key
 
-Only the admin device can do this (after a fingerprint or screen-lock check on Android, fingerprint or login password on
+Only the administrator device can do this (after a fingerprint or screen-lock check on Android, fingerprint or login password on
 the desktop). The old
 passphrase stops working at once, removed devices get nothing, and everything on the server is
 re-encrypted with the new key.

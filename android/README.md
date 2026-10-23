@@ -15,8 +15,13 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - Paragraph styles: Title, Heading, Subheading, Body, Monospaced, Block quote
   - Bold, italic, underline, strikethrough, highlight, inline code, links
   - Inline formulas (LaTeX with live preview, Σ in the formatting panel; tap a formula to edit it)
-  - Bulleted, dashed and numbered lists, **checklists** (optionally auto-sorting checked items),
-    indentation (also Tab / Shift+Tab on hardware keyboards)
+  - Bulleted, dashed and numbered lists, **checklists** (auto-sorting checked items: a setting,
+    and per note "Standard / Off / On" in the note menu), indentation (also Tab / Shift+Tab on
+    hardware keyboards); inside a list item, arrows in the bottom bar move it (with its
+    indented children) up or down among its siblings
+  - Web addresses are recognised as links (tap one, then the link chip above the bar opens it);
+    **Cleanup links** (Settings, on by default) strips tracking parameters from pasted or
+    shared links
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
   - **Tables** (add/remove rows and columns, header row)
   - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer;
@@ -47,7 +52,9 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   (you get a 12-word recovery passphrase, shown once) or add the phone to one by scanning or
   typing the one-time code another device shows; a phone can also show a code for a computer to
   type ("Add a device" at the end of the device list, after a fingerprint or screen-lock check).
-  The admin device removes devices and regenerates the passphrase and key (after the same check); any device becomes the admin device with the passphrase
+  Any device removes the others except the administrator device; the administrator device also
+  regenerates the passphrase and key (after the same check); any device becomes the
+  administrator device with the passphrase, also right when logging in with it
 - **Clipboard**: text snippets for your other devices, with a share target, lifetimes and
   countdowns (can be turned off)
 - Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for

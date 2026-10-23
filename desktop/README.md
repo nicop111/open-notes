@@ -52,29 +52,33 @@ text options (paragraph styles, marks, lists, indentation), table, attachments (
 divider) and drawing. Tables are editable (cells, rows, columns, header row – the tools appear
 while the cursor is in the table); drawings are stored as PNG images like on Android; file
 attachments open in the default app; clicking an image shows it full screen (Save As…, Esc
-closes); links open with a click (hand cursor on hover).
+closes); links open with a click (hand cursor on hover), also web addresses typed or pasted as
+plain text, in notes and clipboard snippets. **Cleanup Links** (Settings, on by default) strips
+tracking parameters from pasted links. **Alt+Up / Alt+Down** (or the right-click menu) move a
+list item with its indented children among its siblings. The note menu has "Sort Checked
+Items" per note (Standard / Off / On).
 
 Select several notes with Ctrl/Shift-click to pin, move (also by dragging them onto a folder)
 or delete them together (right click or the Delete key). Find in note with Ctrl+F or the search
 button in the bottom bar. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
-**Settings** (main menu → Settings, Ctrl+comma) are laid out like on Android: style (system,
+**Settings** (gear button above the folders, Ctrl+comma) are laid out like on Android: style (system,
 light, dark), text size, the synced note preferences (new notes start with a title, sort checked
-items to the bottom, notes of subfolders), the clipboard lifetime, sync, backup export and
-import, and what is encrypted where.
+items to the bottom, cleanup links, notes of subfolders), the clipboard lifetime, sync, backup
+export and import, about, and what is encrypted where.
 
-**Sync** (main menu → Sync…): create an account on an Open Notes server
+**Sync** (Settings → Sync): create an account on an Open Notes server
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
 once – or add this computer to an account: type the code a synced device shows, show a code
 (and QR code) for a phone to type or scan, or use the passphrase. Synced devices add others
-with “Add a Device” at the end of the device list; the admin device removes devices, hands its
-role on and regenerates the passphrase and key; any device becomes the admin device with the
-passphrase. Each of these first asks for your fingerprint (fprintd) or login password.
+with “Add a Device” at the end of the device list; any device removes the others except the
+administrator device, which also hands its role on and regenerates the passphrase and key; any
+device becomes the administrator device with the passphrase (also right at a passphrase login). Each of these first asks for your fingerprint (fprintd) or login password.
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);
 offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
-devices change the same paragraph, both versions are kept one below the other. The button next
-to the main menu shows the status.
+devices change the same paragraph, both versions are kept one below the other. The icon next
+to undo and redo shows the status.
 
 Not yet: editing smart folders, image captions.
 
