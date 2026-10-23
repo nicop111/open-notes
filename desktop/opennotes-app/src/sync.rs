@@ -112,6 +112,7 @@ enum Command {
         server_url: String,
         username: String,
         passphrase: Zeroizing<String>,
+        claim_admin: bool,
     },
     /// A pairing thread joined this device to an account.
     Joined,
@@ -188,12 +189,14 @@ impl SyncWorker {
         });
     }
 
-    /// Joins an existing account with its recovery passphrase.
-    pub fn login(&self, server_url: &str, username: &str, passphrase: &str) {
+    /// Joins an existing account with its recovery passphrase; with `claim_admin` this device
+    /// also becomes the administrator device.
+    pub fn login(&self, server_url: &str, username: &str, passphrase: &str, claim_admin: bool) {
         let _ = self.commands.send(Command::Login {
             server_url: opennotes_sync_client::normalize_server_url(server_url),
             username: username.into(),
             passphrase: Zeroizing::new(passphrase.into()),
+            claim_admin,
         });
     }
 
@@ -450,6 +453,7 @@ impl Worker {
                     server_url,
                     username,
                     passphrase,
+                    claim_admin,
                 } => {
                     let result = account::login(
                         &mut self.store,
@@ -457,6 +461,7 @@ impl Worker {
                         &username,
                         &passphrase,
                         &self.device_name,
+                        claim_admin,
                     );
                     self.joined(result.map(|_| ()));
                 }

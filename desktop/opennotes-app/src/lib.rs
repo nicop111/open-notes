@@ -442,7 +442,7 @@ mod tests {
         wait(&a_events, "registration", &|e| {
             matches!(e, SyncEvent::Account(Some(_)))
         });
-        b_sync.login(&server.url, "ann", &passphrase);
+        b_sync.login(&server.url, "ann", &passphrase, false);
         wait(&b_events, "login", &|e| {
             matches!(e, SyncEvent::Account(Some(_)))
         });

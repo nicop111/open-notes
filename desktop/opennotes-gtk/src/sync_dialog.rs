@@ -1,7 +1,8 @@
 //! The sync dialog (spec/SYNC.md, decision 0011). Without sync: add this device to an account
 //! (type the code a synced device shows, show a code for it to type, or use the recovery
-//! passphrase) or create an account. With sync: the account and its status, the devices (the
-//! admin device removes them and hands the role on), adding a device, regenerating the
+//! passphrase) or create an account. With sync: the account and its status, the devices (any
+//! device removes the others except the administrator device, which also hands its role on),
+//! adding a device, regenerating the
 //! passphrase and key, and logging out.
 //!
 //! Pages live in an `adw::NavigationView`; the worker's answers come in through
@@ -242,7 +243,7 @@ impl SyncDialog {
                 adw::PreferencesGroup::builder()
                     .title("Devices")
                     .description(
-                        "The admin device can remove devices and hand its role to another one.",
+                        "Any device can remove the others, except the administrator device – so a lost or stolen device can’t lock you out.",
                     )
                     .build(),
             );
@@ -386,7 +387,7 @@ impl SyncDialog {
             .build();
         let new = nav_row(
             "Create an Account",
-            "This device becomes its admin device",
+            "This device becomes its administrator device",
             "list-add-symbolic",
         );
         create.add(&new);
@@ -560,18 +561,22 @@ impl SyncDialog {
             row
         } else {
             let row = nav_row(
-                "Become the Admin Device",
-                "With the recovery passphrase, e.g. if the admin device is lost",
+                "Become the Administrator Device",
+                "With the recovery passphrase, e.g. if the administrator device is lost",
                 "security-high-symbolic",
             );
             let weak = self.weak();
             row.connect_activated(move |row| {
                 let weak = weak.clone();
-                crate::dialogs::confirm_identity(row, "Become the Admin Device", move || {
-                    if let Some(this) = weak.upgrade() {
-                        this.push_passphrase_entry(true);
-                    }
-                });
+                crate::dialogs::confirm_identity(
+                    row,
+                    "Become the Administrator Device",
+                    move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.push_passphrase_entry(true);
+                        }
+                    },
+                );
             });
             row
         };
@@ -650,14 +655,14 @@ impl SyncDialog {
         code.connect_entry_activated(move |c| submit(c));
     }
 
-    /// Type the recovery passphrase: to log in (`takeover` = false) or to become the admin
-    /// device.
+    /// Type the recovery passphrase: to log in (`takeover` = false; a switch can claim the
+    /// administrator role right away) or to become the administrator device.
     fn push_passphrase_entry(&self, takeover: bool) {
         let content = column();
         content.append(
             &gtk::Label::builder()
                 .label(if takeover {
-                    "Type the 12 words of the recovery passphrase to make this the admin device."
+                    "Type the 12 words of the recovery passphrase to make this the administrator device."
                 } else {
                     "Type the 12 words of the account’s recovery passphrase. The first 4 letters of each word are enough."
                 })
@@ -683,9 +688,20 @@ impl SyncDialog {
             .visible(false)
             .build();
         content.append(&error);
+        // Logging in with the passphrase usually means the other devices are gone, the
+        // administrator device with them.
+        let claim = adw::SwitchRow::builder()
+            .title("Make This the Administrator Device")
+            .subtitle("For when the administrator device is lost or no longer used")
+            .build();
+        if !takeover {
+            let group = adw::PreferencesGroup::new();
+            group.add(&claim);
+            content.append(&group);
+        }
         let go = button(
             if takeover {
-                "_Become Admin Device"
+                "_Become Administrator Device"
             } else {
                 "_Log In"
             },
@@ -719,7 +735,8 @@ impl SyncDialog {
             if takeover {
                 this.with_sync(|s| s.take_over_admin(&words));
             } else if let Some((server, username)) = this.server_and_user() {
-                this.with_sync(|s| s.login(&server, &username, &words));
+                let claim = claim.is_active();
+                this.with_sync(|s| s.login(&server, &username, &words, claim));
             }
         });
     }
@@ -1009,7 +1026,8 @@ impl SyncDialog {
         }
     }
 
-    /// Shows the account's devices; the admin device gets a menu on the others.
+    /// Shows the account's devices; every other device but the administrator device gets a menu
+    /// (remove; on the administrator device also hand over the role and remove and regenerate).
     pub fn set_devices(&self, devices: &Result<Vec<DeviceInfo>, String>) {
         let Some(group) = &self.devices else { return };
         for row in self.device_rows.borrow_mut().drain(..) {
@@ -1052,7 +1070,7 @@ impl SyncDialog {
             format!("Last seen {seen}")
         };
         if device.admin {
-            subtitle.push_str(" · Admin device");
+            subtitle.push_str(" · Administrator device");
         }
         // Desktop clients call themselves "Open Notes on <host>".
         let icon = if device.name.starts_with("Open Notes on") {
@@ -1067,12 +1085,15 @@ impl SyncDialog {
         row.add_prefix(&gtk::Image::from_icon_name(icon));
         if device.admin {
             let badge = gtk::Image::from_icon_name("security-high-symbolic");
-            badge.set_tooltip_text(Some("Admin device"));
+            badge.set_tooltip_text(Some("Administrator device"));
             row.add_suffix(&badge);
         }
-        if self.admin.get() && !device.current {
+        if !device.current && !device.admin {
+            let is_admin = self.admin.get();
             let menu = gtk::gio::Menu::new();
-            menu.append(Some("Make Admin Device"), Some("device.admin"));
+            if is_admin {
+                menu.append(Some("Make Administrator Device"), Some("device.admin"));
+            }
             menu.append(Some("Remove…"), Some("device.remove"));
             let more = gtk::MenuButton::builder()
                 .icon_name("view-more-symbolic")
@@ -1089,14 +1110,14 @@ impl SyncDialog {
                 move |_, _| {
                     let Some(this) = weak.upgrade() else { return };
                     let confirm = adw::AlertDialog::new(
-                        Some(&format!("Make “{name}” the Admin Device?")),
-                        Some("Only the admin device can remove devices and regenerate the passphrase. This device can take the role back with the passphrase."),
+                        Some(&format!("Make “{name}” the Administrator Device?")),
+                        Some("The administrator device can’t be removed, and only it can regenerate the passphrase. This device can take the role back with the passphrase."),
                     );
-                    confirm.add_responses(&[("cancel", "_Cancel"), ("admin", "_Make Admin")]);
+                    confirm.add_responses(&[("cancel", "_Cancel"), ("admin", "_Make Administrator")]);
                     let (id, weak, anchor) = (id.clone(), Rc::downgrade(&this), more.clone());
                     confirm.connect_response(Some("admin"), move |_, _| {
                         let (id, weak) = (id.clone(), weak.clone());
-                        crate::dialogs::confirm_identity(&anchor, "Hand Over the Admin Role", move || {
+                        crate::dialogs::confirm_identity(&anchor, "Hand Over the Administrator Role", move || {
                             if let Some(this) = weak.upgrade() {
                                 this.set_busy(true);
                                 this.with_sync(|s| s.set_admin(&id));
@@ -1113,18 +1134,20 @@ impl SyncDialog {
                     let Some(this) = weak.upgrade() else { return };
                     let confirm = adw::AlertDialog::new(
                         Some(&format!("Remove “{name}”?")),
-                        Some(
+                        Some(if is_admin {
                             "It stops syncing; its notes stay on it. If it may have been lost or stolen, also \
-                             regenerate the passphrase and key so it can’t read what is on the server.",
-                        ),
+                             regenerate the passphrase and key so it can’t read what is on the server."
+                        } else {
+                            "It stops syncing; its notes stay on it. If it may have been lost or stolen, also \
+                             regenerate the passphrase and key on the administrator device."
+                        }),
                     );
-                    confirm.add_responses(&[
-                        ("cancel", "_Cancel"),
-                        ("remove", "_Remove"),
-                        ("both", "Remove and _Regenerate"),
-                    ]);
+                    confirm.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
                     confirm.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-                    confirm.set_response_appearance("both", adw::ResponseAppearance::Destructive);
+                    if is_admin {
+                        confirm.add_response("both", "Remove and _Regenerate");
+                        confirm.set_response_appearance("both", adw::ResponseAppearance::Destructive);
+                    }
                     let (id, weak, anchor) = (id.clone(), Rc::downgrade(&this), more.clone());
                     let name = name.clone();
                     confirm.connect_response(None, move |_, response| {
@@ -1152,7 +1175,9 @@ impl SyncDialog {
                     confirm.present(Some(&more));
                 }
             });
-            actions.add_action(&admin);
+            if is_admin {
+                actions.add_action(&admin);
+            }
             actions.add_action(&remove);
             more.insert_action_group("device", Some(&actions));
             row.add_suffix(&more);
