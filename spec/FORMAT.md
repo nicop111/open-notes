@@ -74,6 +74,14 @@ A paragraph never contains a line break (`\n`); each line is its own block.
 Numbering of `numbered` items is derived: consecutive numbered items at the same indent
 count up from 1; any non-list block restarts numbering.
 
+**Moving list items** (an editing rule, so every app behaves alike). Consecutive blocks with a
+list style (`bullet`, `dashed`, `numbered`, `checklist`, mixed) form a list. A list item's
+children are the list items right after it that are indented deeper. Moving an item up or down
+swaps it, children included, with its previous or next sibling (the nearest item at the same
+indent before or after it, with that sibling's children), so an item never leaves its list or its
+parent: the first sibling can't move up, the last can't move down. Ids, styles and checked states
+travel with the blocks. Pinned down by [test-vectors/editing/](test-vectors/editing/).
+
 #### `table`
 
 ```json

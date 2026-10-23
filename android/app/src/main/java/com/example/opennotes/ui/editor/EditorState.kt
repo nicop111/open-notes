@@ -18,6 +18,8 @@ import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.RichText
 import com.example.opennotes.core.model.TextBlock
 import com.example.opennotes.core.text.Links
+import com.example.opennotes.core.text.ListMove
+import com.example.opennotes.core.text.listItemMoveByIndent
 import com.example.opennotes.core.text.MarkdownShortcuts
 import com.example.opennotes.core.text.hiddenByCollapse
 
@@ -667,6 +669,33 @@ class EditorState(
         }
         changed()
     }
+
+    // region Moving list items
+
+    /** How the focused list item would move ([up] or down), or null if it can't. */
+    fun listMove(up: Boolean): ListMove? {
+        val block = focusedTextBlock ?: return null
+        if (!block.style.isList) return null
+        val indents = blocks.map { b -> (b as? TextEditorBlock)?.takeIf { it.style.isList }?.indent }
+        return listItemMoveByIndent(indents, blocks.indexOf(block), up)
+    }
+
+    /**
+     * Swaps the focused list item, children included, with its previous or next sibling
+     * (spec/FORMAT.md, "Moving list items"). The cursor stays where it was in the moved item.
+     */
+    fun moveListItem(up: Boolean) {
+        val block = focusedTextBlock ?: return
+        val move = listMove(up) ?: return
+        val selection = block.field.selection
+        val moved = blocks.subList(move.start, move.end).toList()
+        blocks.removeRange(move.start, move.end)
+        blocks.addAll(move.to, moved)
+        requestFocus(block.field, selection)
+        changed()
+    }
+
+    // endregion
 
     fun indent(delta: Int) {
         val targets = formatTargets

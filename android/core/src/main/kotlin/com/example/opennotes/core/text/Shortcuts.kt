@@ -94,3 +94,38 @@ fun hiddenByCollapse(blocks: List<Block>): BooleanArray {
     }
     return hidden
 }
+
+/** Moving a list item: blocks [start] until [end] (the item and its children) move to begin at [to]. */
+data class ListMove(val start: Int, val end: Int, val to: Int)
+
+/**
+ * The list item at [index] with its children swaps places with its previous ([up]) or next
+ * sibling (spec/FORMAT.md, "Moving list items"; mirrors the core's `list_item_move`). [indents]
+ * holds, per block, its indent if it is a list item and null otherwise. null if it can't move.
+ */
+fun listItemMoveByIndent(indents: List<Int?>, index: Int, up: Boolean): ListMove? {
+    fun item(i: Int) = indents.getOrNull(i)?.coerceIn(0, TextBlock.MAX_INDENT)
+    val indent = item(index) ?: return null
+    fun subtreeEnd(i: Int): Int {
+        var end = i + 1
+        while ((item(end) ?: -1) > indent) end++
+        return end
+    }
+    val end = subtreeEnd(index)
+    if (up) {
+        var i = index - 1
+        while (i >= 0) {
+            val d = item(i) ?: return null
+            if (d == indent) return ListMove(index, end, i)
+            if (d < indent) return null
+            i--
+        }
+        return null
+    }
+    if (item(end) != indent) return null
+    return ListMove(index, end, index + (subtreeEnd(end) - end))
+}
+
+/** [listItemMove] for document blocks. */
+fun listItemMove(blocks: List<Block>, index: Int, up: Boolean): ListMove? =
+    listItemMoveByIndent(blocks.map { b -> (b as? TextBlock)?.takeIf { it.style.isList }?.indent }, index, up)

@@ -17,32 +17,32 @@ import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.DocumentScanner
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material3.AssistChip
-import androidx.compose.ui.text.style.TextOverflow
-import com.example.opennotes.core.model.noteIdFromLink
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatClear
-import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconToggleButton
@@ -51,13 +51,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,9 +65,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.Mark
+import com.example.opennotes.core.model.noteIdFromLink
 
 /**
  * Bottom toolbar of the editor, shown above the keyboard. The "Aa" button expands a
@@ -126,6 +128,15 @@ fun EditorToolbar(
                 IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }
                 IconToggleButton(checked = findOpen, onCheckedChange = { onToggleFind() }) {
                     Icon(Icons.Outlined.Search, if (findOpen) "Close find in note" else "Find in note")
+                }
+                // In a list item: move it (with its children) among its siblings.
+                if (state.focusedTextBlock?.style?.isList == true) {
+                    IconButton(onClick = { state.moveListItem(up = true) }, enabled = state.listMove(up = true) != null) {
+                        Icon(Icons.Filled.ArrowUpward, "Move item up")
+                    }
+                    IconButton(onClick = { state.moveListItem(up = false) }, enabled = state.listMove(up = false) != null) {
+                        Icon(Icons.Filled.ArrowDownward, "Move item down")
+                    }
                 }
             }
         }

@@ -22,7 +22,7 @@ use gtk::{gdk, glib, pango};
 
 use crate::formula::{self, FormulaResponse, FormulaView};
 use opennotes_app::opennotes_core::structure::{
-    list_numbers, match_markdown_shortcut, number_label,
+    ListMove, list_item_move, list_numbers, match_markdown_shortcut, number_label,
 };
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, MAX_INDENT, Mark, NoteDocument, RichText,
@@ -1587,19 +1587,37 @@ impl Editor {
             last += 1;
         }
         let Some(items) = (first..=last)
-            .map(|l| Some((self.line_id(l)?, self.line_meta(l), self.line_rich_text(l))))
+            .map(|l| Some((self.line_id(l)?, self.line_meta(l))))
             .collect::<Option<Vec<_>>>()
         else {
             return;
         };
-        let (mut sorted, checked): (Vec<_>, Vec<_>) = items
-            .iter()
-            .cloned()
-            .partition(|(_, meta, _)| !meta.checked);
-        sorted.extend(checked);
-        if sorted.iter().map(|i| &i.0).eq(items.iter().map(|i| &i.0)) {
+        let (mut order, checked): (Vec<_>, Vec<_>) = (first..=last)
+            .zip(&items)
+            .map(|(l, (_, meta))| (l, meta.checked))
+            .partition(|(_, checked)| !checked);
+        order.extend(checked);
+        self.reorder_lines(first, order.into_iter().map(|(l, _)| l).collect());
+    }
+
+    /// Rebuilds the lines from `first` on in `order` (old line numbers), keeping block ids,
+    /// properties and the cursor's place in its block. Irreversible: GTK's undo would bring the
+    /// lines back without their block ids and styles, so the history is cleared instead.
+    fn reorder_lines(self: &Rc<Self>, first: i32, order: Vec<i32>) {
+        let last = first + order.len() as i32 - 1;
+        if order.iter().copied().eq(first..=last) {
             return;
         }
+        let Some(items) = (first..=last)
+            .map(|l| Some((l, self.line_id(l)?, self.line_rich_text(l))))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let sorted: Vec<_> = order
+            .iter()
+            .filter_map(|l| items.iter().find(|(line, _, _)| line == l).cloned())
+            .collect();
         // The cursor stays in its block.
         let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
         let cursor_at = (first..=last).contains(&cursor.line()).then(|| {
@@ -1612,7 +1630,7 @@ impl Editor {
 
         self.busy.set(true);
         self.buffer.begin_irreversible_action();
-        for (id, _, _) in &items {
+        for (_, id, _) in &items {
             if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
                 self.buffer.delete_mark(&mark);
             }
@@ -1620,7 +1638,7 @@ impl Editor {
         let (mut start, _) = self.line_bounds(first).unwrap();
         let (_, mut end) = self.line_bounds(last).unwrap();
         self.buffer.delete(&mut start, &mut end);
-        for (i, (id, _, rich)) in sorted.iter().enumerate() {
+        for (i, (_, id, rich)) in sorted.iter().enumerate() {
             let line = first + i as i32;
             if i > 0 {
                 let (_, mut end) = self.line_bounds(line - 1).unwrap();
@@ -1646,6 +1664,46 @@ impl Editor {
         self.buffer.end_irreversible_action();
         self.busy.set(false);
         self.notify();
+    }
+
+    /// How the list item at the cursor would move (spec/FORMAT.md, "Moving list items").
+    fn list_move(&self, up: bool) -> Option<ListMove> {
+        let line = self.cursor_line();
+        let blocks: Vec<Block> = (0..self.buffer.line_count())
+            .map(|l| {
+                if self.block_anchor_on_line(l).is_some() {
+                    return Block::Divider(DividerBlock { id: String::new() });
+                }
+                let meta = self.line_meta(l);
+                let mut text = TextBlock::new(meta.style, RichText::default());
+                text.indent = meta.indent;
+                Block::Text(text)
+            })
+            .collect();
+        list_item_move(&blocks, line as usize, up)
+    }
+
+    /// Whether the list item at the cursor can move up or down (for the menu and the buttons).
+    pub fn can_move_list_item(&self, up: bool) -> bool {
+        self.list_move(up).is_some()
+    }
+
+    /// Swaps the list item at the cursor, children included, with its previous or next sibling;
+    /// the cursor stays where it was in the item.
+    pub fn move_list_item(self: &Rc<Self>, up: bool) -> bool {
+        let Some(m) = self.list_move(up) else {
+            return false;
+        };
+        let (start, end, to) = (m.start as i32, m.end as i32, m.to as i32);
+        let len = end - start;
+        let (first, order): (i32, Vec<i32>) = if up {
+            (to, (start..end).chain(to..start).collect())
+        } else {
+            (start, (end..to + len).chain(start..end).collect())
+        };
+        self.reorder_lines(first, order);
+        self.view.scroll_mark_onscreen(&self.buffer.get_insert());
+        true
     }
 
     // endregion
@@ -1999,6 +2057,16 @@ impl Editor {
             let Some(this) = this.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            // Alt+Up / Alt+Down move a list item with its children (like moving lines in code
+            // editors); the right-click menu offers the same.
+            if this.view.is_editable()
+                && state.contains(gdk::ModifierType::ALT_MASK)
+                && matches!(key, gdk::Key::Up | gdk::Key::Down)
+                && this.line_meta(this.cursor_line()).style.is_list()
+            {
+                this.move_list_item(key == gdk::Key::Up);
+                return glib::Propagation::Stop;
+            }
             if this.view.is_editable() && (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab) {
                 let style = this.line_meta(this.cursor_line()).style;
                 if style.is_list() || style == BlockStyle::Quote {
@@ -2011,6 +2079,48 @@ impl Editor {
             glib::Propagation::Proceed
         });
         self.view.add_controller(keys);
+        self.add_list_menu();
+    }
+
+    /// "Move Item Up" / "Move Item Down" in the text's right-click menu, enabled where the list
+    /// item at the cursor can move.
+    fn add_list_menu(self: &Rc<Self>) {
+        let actions = gtk::gio::SimpleActionGroup::new();
+        let mut moves = Vec::new();
+        for (name, up) in [("move-up", true), ("move-down", false)] {
+            let action = gtk::gio::SimpleAction::new(name, None);
+            let this = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(this) = this.upgrade() {
+                    this.move_list_item(up);
+                }
+            });
+            actions.add_action(&action);
+            moves.push((action, up));
+        }
+        self.view.insert_action_group("list", Some(&actions));
+        let menu = gtk::gio::Menu::new();
+        let section = gtk::gio::Menu::new();
+        for (label, action, accel) in [
+            ("Move Item _Up", "list.move-up", "<Alt>Up"),
+            ("Move Item _Down", "list.move-down", "<Alt>Down"),
+        ] {
+            let item = gtk::gio::MenuItem::new(Some(label), Some(action));
+            item.set_attribute_value("accel", Some(&accel.to_variant()));
+            section.append_item(&item);
+        }
+        menu.append_section(None, &section);
+        self.view.set_extra_menu(Some(&menu));
+        let this = Rc::downgrade(self);
+        self.buffer.connect_cursor_position_notify(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            if this.busy.get() {
+                return;
+            }
+            for (action, up) in &moves {
+                action.set_enabled(this.view.is_editable() && this.can_move_list_item(*up));
+            }
+        });
     }
 
     fn before_insert(
@@ -2636,6 +2746,11 @@ impl Editor {
     #[doc(hidden)]
     pub fn reveal_dates(&self) {
         self.dates_revealer.set_reveal_child(true);
+    }
+
+    #[doc(hidden)]
+    pub fn test_cursor_line_text(&self) -> String {
+        self.line_rich_text(self.cursor_line()).text
     }
 
     #[doc(hidden)]

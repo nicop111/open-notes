@@ -156,6 +156,54 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "04c3b-list-move",
+                Box::new(|w| {
+                    let e = w.editor();
+                    e.grab_focus();
+                    e.move_to_end();
+                    e.type_text("\n");
+                    e.type_text("*");
+                    e.type_text(" ");
+                    e.type_text("Fruit");
+                    e.type_text("\n");
+                    e.indent(1);
+                    e.type_text("Apples");
+                    e.type_text("\n");
+                    e.type_text("Pears");
+                    e.type_text("\n");
+                    e.indent(-1);
+                    e.type_text("Bread");
+                    e.type_text("\n");
+                    e.type_text("Cheese");
+                    e.type_text("\n");
+                    e.type_text("\n");
+                    e.type_text("Visit www.example.org/page?utm_source=news&id=7 today");
+                    let order = |e: &opennotes_gtk::editor::Editor| {
+                        e.document()
+                            .blocks
+                            .iter()
+                            .filter_map(|b| b.as_text())
+                            .filter(|t| t.style.is_list())
+                            .map(|t| format!("{}{}", "  ".repeat(t.indent as usize), t.content.text))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    };
+                    println!("list before: {}", order(e));
+                    e.select_text("Pears");
+                    println!("Pears up: {}", e.move_list_item(true));
+                    println!("Pears up again (first child): {}", e.move_list_item(true));
+                    println!("list after Pears up: {}", order(e));
+                    e.select_text("Fruit");
+                    println!("Fruit down: {}", e.move_list_item(false));
+                    println!("list after Fruit down: {}", order(e));
+                    println!("cursor stayed in: {:?}", e.test_cursor_line_text());
+                    println!("Fruit down again: {}", e.move_list_item(false));
+                    println!("Fruit down (last): {}", e.move_list_item(false));
+                    println!("list at the end: {}", order(e));
+                    println!("auto link: {:?}", e.link_at_text("example.org"));
+                }),
+            ),
+            (
                 "04c4-formula",
                 Box::new(|w| {
                     let e = w.editor();

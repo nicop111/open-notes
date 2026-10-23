@@ -8,6 +8,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | `document/` | [FORMAT.md](../FORMAT.md) – note documents, derived values, Markdown export |
 | `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder, clip, settings and manifest JSON |
 | `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
+| `editing/` | [FORMAT.md](../FORMAT.md#text--a-paragraph) – moving list items up and down |
 | `links/` | [FORMAT.md](../FORMAT.md#links-in-text) – detected links in text, "Cleanup links" |
 | `sync/` | [SYNC.md](../SYNC.md), [CRYPTO.md](../CRYPTO.md#accounts-protocol-2) – passphrase, keyring, key boxes, pairing, envelopes and blobs, three-way merge |
 
@@ -18,7 +19,7 @@ Who runs them:
 | Rust core, `core/opennotes-core/tests/vectors.rs` (**reference**, `cargo test`) | all |
 | Rust sync crate, `core/opennotes-sync/tests/vectors.rs` (**reference**, `cargo test`) | sync |
 | Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto, links |
-| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links |
+| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links, editing |
 | Android, `android/app/.../CryptoVectorsTest.kt` | crypto |
 
 ## `document/*.json`
@@ -44,6 +45,13 @@ A client may skip keys for features it doesn't have yet, but never `encoded`.
 **Changing vectors:** add or edit the `input`, then regenerate the expected values from the
 reference implementation with `UPDATE_VECTORS=1 cargo test --test vectors` (repo root) and
 **review the diff** – a changed expectation is a format change and must match the spec text.
+
+## `editing/*.json`
+
+`list-move.json`: `cases` of `{ "blocks": [ [style, indent] … ], "queries": [ { "index", "up",
+"expected" } ] }`. `expected` is `null` (the item can't move that way, or the block is no list
+item) or `{ "start", "end", "to" }`: blocks `start..end` (the item and its children) move to
+begin at index `to` of the resulting list. Regenerated with the document vectors.
 
 ## `links/*.json`
 

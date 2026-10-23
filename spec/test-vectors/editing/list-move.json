@@ -1,0 +1,397 @@
+{
+  "description": "Moving list items up and down (FORMAT.md, \"Moving list items\"): blocks are [style, indent]; each query gives the block index and the direction, the result is null (no move) or { start, end, to }: blocks start..end move to begin at index to of the result. Expected values come from the reference implementation.",
+  "cases": [
+    {
+      "name": "flat list: swap with neighbours; first can't go up, last can't go down",
+      "blocks": [
+        [
+          "title",
+          0
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "body",
+          0
+        ]
+      ],
+      "queries": [
+        {
+          "index": 0,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 0,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": false,
+          "expected": {
+            "start": 1,
+            "end": 2,
+            "to": 2
+          }
+        },
+        {
+          "index": 2,
+          "up": true,
+          "expected": {
+            "start": 2,
+            "end": 3,
+            "to": 1
+          }
+        },
+        {
+          "index": 2,
+          "up": false,
+          "expected": {
+            "start": 2,
+            "end": 3,
+            "to": 3
+          }
+        },
+        {
+          "index": 3,
+          "up": true,
+          "expected": {
+            "start": 3,
+            "end": 4,
+            "to": 2
+          }
+        },
+        {
+          "index": 3,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": false,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "children move with their item and are skipped as a whole",
+      "blocks": [
+        [
+          "bullet",
+          0
+        ],
+        [
+          "bullet",
+          1
+        ],
+        [
+          "bullet",
+          2
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "bullet",
+          1
+        ],
+        [
+          "bullet",
+          0
+        ]
+      ],
+      "queries": [
+        {
+          "index": 0,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 0,
+          "up": false,
+          "expected": {
+            "start": 0,
+            "end": 3,
+            "to": 2
+          }
+        },
+        {
+          "index": 1,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 2,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 2,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 3,
+          "up": true,
+          "expected": {
+            "start": 3,
+            "end": 5,
+            "to": 0
+          }
+        },
+        {
+          "index": 3,
+          "up": false,
+          "expected": {
+            "start": 3,
+            "end": 5,
+            "to": 4
+          }
+        },
+        {
+          "index": 4,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 5,
+          "up": true,
+          "expected": {
+            "start": 5,
+            "end": 6,
+            "to": 3
+          }
+        },
+        {
+          "index": 5,
+          "up": false,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "children stay inside their parent; mixed list kinds form one list",
+      "blocks": [
+        [
+          "numbered",
+          0
+        ],
+        [
+          "checklist",
+          1
+        ],
+        [
+          "checklist",
+          1
+        ],
+        [
+          "dashed",
+          0
+        ],
+        [
+          "checklist",
+          1
+        ]
+      ],
+      "queries": [
+        {
+          "index": 0,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 0,
+          "up": false,
+          "expected": {
+            "start": 0,
+            "end": 3,
+            "to": 2
+          }
+        },
+        {
+          "index": 1,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": false,
+          "expected": {
+            "start": 1,
+            "end": 2,
+            "to": 2
+          }
+        },
+        {
+          "index": 2,
+          "up": true,
+          "expected": {
+            "start": 2,
+            "end": 3,
+            "to": 1
+          }
+        },
+        {
+          "index": 2,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 3,
+          "up": true,
+          "expected": {
+            "start": 3,
+            "end": 5,
+            "to": 0
+          }
+        },
+        {
+          "index": 3,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": false,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "a non-list block ends the list; indented body lines are no children",
+      "blocks": [
+        [
+          "bullet",
+          0
+        ],
+        [
+          "body",
+          1
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "bullet",
+          0
+        ],
+        [
+          "quote",
+          0
+        ],
+        [
+          "bullet",
+          0
+        ]
+      ],
+      "queries": [
+        {
+          "index": 0,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 0,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 1,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 2,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 2,
+          "up": false,
+          "expected": {
+            "start": 2,
+            "end": 3,
+            "to": 3
+          }
+        },
+        {
+          "index": 3,
+          "up": true,
+          "expected": {
+            "start": 3,
+            "end": 4,
+            "to": 2
+          }
+        },
+        {
+          "index": 3,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 4,
+          "up": false,
+          "expected": null
+        },
+        {
+          "index": 5,
+          "up": true,
+          "expected": null
+        },
+        {
+          "index": 5,
+          "up": false,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

@@ -98,6 +98,67 @@ fn roman(n: u32) -> String {
     out
 }
 
+/// Moving a list item one place up or down: the blocks `start..end` (the item and its children)
+/// move so that they begin at index `to` of the resulting list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListMove {
+    pub start: usize,
+    pub end: usize,
+    pub to: usize,
+}
+
+/// The list item at `index`, with its children (the list items right after it that are indented
+/// deeper), swaps places with its previous (`up`) or next sibling – the nearest list item at the
+/// same indent within the same list and parent, together with that sibling's children. `None`
+/// if the block is no list item or has no such sibling (first or last of its level).
+pub fn list_item_move(blocks: &[Block], index: usize, up: bool) -> Option<ListMove> {
+    let item = |i: usize| {
+        blocks
+            .get(i)
+            .and_then(Block::as_text)
+            .filter(|t| t.style.is_list())
+            .map(|t| t.indent.clamp(0, MAX_INDENT))
+    };
+    let indent = item(index)?;
+    // End of the subtree that starts at `i` (whose indent is `indent`).
+    let subtree_end = |i: usize| {
+        let mut end = i + 1;
+        while item(end).is_some_and(|d| d > indent) {
+            end += 1;
+        }
+        end
+    };
+    let end = subtree_end(index);
+    if up {
+        let mut i = index;
+        while i > 0 {
+            i -= 1;
+            match item(i) {
+                Some(d) if d > indent => continue,
+                Some(d) if d == indent => {
+                    return Some(ListMove {
+                        start: index,
+                        end,
+                        to: i,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    } else {
+        if item(end) != Some(indent) {
+            return None;
+        }
+        let next_end = subtree_end(end);
+        Some(ListMove {
+            start: index,
+            end,
+            to: index + (next_end - end),
+        })
+    }
+}
+
 /// Prefixes that turn a body paragraph into another style while typing, checked in order.
 pub const MARKDOWN_SHORTCUTS: &[(&str, BlockStyle)] = &[
     ("[] ", BlockStyle::Checklist),

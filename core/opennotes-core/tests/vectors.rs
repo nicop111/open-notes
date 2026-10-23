@@ -186,3 +186,39 @@ fn link_vectors() {
         write_vector("links", "clean.json", &clean);
     }
 }
+
+#[test]
+fn list_move_vectors() {
+    use opennotes_core::{Block, BlockStyle, RichText, TextBlock};
+    for (name, mut vector) in vectors("editing") {
+        for case in vector["cases"].as_array_mut().unwrap() {
+            let blocks: Vec<Block> = case["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    let style: BlockStyle = serde_json::from_value(b[0].clone()).unwrap();
+                    let mut text = TextBlock::new(style, RichText::default());
+                    text.indent = b[1].as_i64().unwrap() as i32;
+                    Block::Text(text)
+                })
+                .collect();
+            for query in case["queries"].as_array_mut().unwrap() {
+                let index = query["index"].as_u64().unwrap() as usize;
+                let up = query["up"].as_bool().unwrap();
+                let actual = match structure::list_item_move(&blocks, index, up) {
+                    Some(m) => json!({ "start": m.start, "end": m.end, "to": m.to }),
+                    None => Value::Null,
+                };
+                if update_mode() {
+                    query["expected"] = actual;
+                } else {
+                    assert_eq!(actual, query["expected"], "{name}: {query}");
+                }
+            }
+        }
+        if update_mode() {
+            write_vector("editing", &name, &vector);
+        }
+    }
+}
