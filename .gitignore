@@ -3,3 +3,10 @@ CLAUDE.local.md
 .claude/settings.local.json
 /target
 /server/dist
+# Secrets (also refused by .githooks/pre-commit)
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.pem
+.env

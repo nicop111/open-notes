@@ -1,0 +1,9 @@
+# gitleaks configuration: the default rules, minus known test data.
+# Used by .githooks/pre-commit and by `gitleaks git` in the repo root.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Spec test vectors hold fixed, published test keys and passphrases"
+paths = ['''^spec/test-vectors/''']
