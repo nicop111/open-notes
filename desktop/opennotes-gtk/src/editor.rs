@@ -124,6 +124,8 @@ pub struct Editor {
     sort_checked: Cell<bool>,
     /// The note's own choice (`sortChecked` of the document); `None` follows the setting.
     note_sort_checked: Cell<Option<bool>>,
+    /// "Cleanup links": pasted addresses lose their tracking parameters (synced setting).
+    clean_links: Cell<bool>,
     /// Find in note: the hits as character offsets and the current one.
     find: RefCell<(Vec<(i32, i32)>, usize)>,
     host: Rc<dyn EditorHost>,
@@ -255,6 +257,7 @@ impl Editor {
             zoom: Cell::new(1.0),
             sort_checked: Cell::new(false),
             note_sort_checked: Cell::new(None),
+            clean_links: Cell::new(true),
             find: RefCell::new((Vec::new(), 0)),
             host,
         });
@@ -285,10 +288,9 @@ impl Editor {
                 tag.set_foreground_rgba(Some(&on_current));
             }
             buffer.tag_table().foreach(|tag| {
-                if tag
-                    .name()
-                    .is_some_and(|n| n.starts_with("m:link") || n.starts_with("m:mention"))
-                {
+                if tag.name().is_some_and(|n| {
+                    n.starts_with("m:link") || n.starts_with("m:mention") || n == "autolink"
+                }) {
                     tag.set_foreground_rgba(Some(&link_color()));
                 }
             });
@@ -557,6 +559,14 @@ impl Editor {
         }
         self.update_geometry();
         let (hit, current, on_current) = find_colors();
+        // Web addresses typed as plain text (spec/FORMAT.md, "Links in text"): display only.
+        table.add(
+            &gtk::TextTag::builder()
+                .name("autolink")
+                .foreground_rgba(&link_color())
+                .underline(pango::Underline::Single)
+                .build(),
+        );
         table.add(
             &gtk::TextTag::builder()
                 .name("find")
@@ -591,6 +601,10 @@ impl Editor {
 
     pub fn set_sort_checked_items(&self, sort: bool) {
         self.sort_checked.set(sort);
+    }
+
+    pub fn set_clean_links(&self, clean: bool) {
+        self.clean_links.set(clean);
     }
 
     /// The open note's own "sort checked items" choice; `None` follows the setting.
@@ -1826,8 +1840,16 @@ impl Editor {
                 .remove_tag(&self.tag(&format!("hang:{n}")), &s, &e);
         }
         self.buffer.remove_tag(&self.tag("checked"), &s, &e);
+        self.buffer.remove_tag(&self.tag("autolink"), &s, &e);
         if !text_line {
             return;
+        }
+        for (start, end, _) in self.detected_links(line) {
+            self.buffer.apply_tag(
+                &self.tag("autolink"),
+                &self.buffer.iter_at_offset(start),
+                &self.buffer.iter_at_offset(end),
+            );
         }
         self.buffer
             .apply_tag(&self.tag(&style_tag_name(meta.style)), &s, &e);
@@ -1881,6 +1903,7 @@ impl Editor {
     // region Editing signals
 
     fn connect_signals(self: &Rc<Self>) {
+        self.connect_paste();
         let this = Rc::downgrade(self);
         self.buffer.connect_insert_text(move |buffer, iter, text| {
             let Some(this) = this.upgrade() else { return };
@@ -2372,9 +2395,49 @@ impl Editor {
         if bx < location.x() || bx > location.x() + location.width().max(1) {
             return None;
         }
+        self.link_at_iter(&iter)
+    }
+
+    /// The URL of a link mark at `iter`, or of an address typed as plain text.
+    fn link_at_iter(&self, iter: &gtk::TextIter) -> Option<String> {
         Self::marks_of(&iter.tags())
             .into_iter()
             .find_map(|(mark, value)| if mark == Mark::Link { value } else { None })
+            .or_else(|| {
+                let offset = iter.offset();
+                self.detected_links(iter.line())
+                    .into_iter()
+                    .find(|(start, end, _)| (*start..*end).contains(&offset))
+                    .map(|(_, _, url)| url)
+            })
+    }
+
+    /// Web addresses in the line's text as buffer offsets (`start`, `end`) and the URL to open.
+    fn detected_links(&self, line: i32) -> Vec<(i32, i32, String)> {
+        let Some((start, end)) = self.line_bounds(line) else {
+            return Vec::new();
+        };
+        let text = self.buffer.slice(&start, &end, true);
+        let links = opennotes_app::opennotes_core::links::detect_links(&text);
+        if links.is_empty() {
+            return Vec::new();
+        }
+        // The core counts UTF-16 units; the buffer counts characters.
+        let mut char_at = Vec::with_capacity(text.len() + 1);
+        for (i, c) in text.chars().enumerate() {
+            char_at.extend(std::iter::repeat_n(i as i32, c.len_utf16()));
+        }
+        char_at.push(text.chars().count() as i32);
+        links
+            .into_iter()
+            .map(|l| {
+                (
+                    start.offset() + char_at[l.start],
+                    start.offset() + char_at[l.end],
+                    l.url,
+                )
+            })
+            .collect()
     }
 
     /// The URL of the link at the cursor or selection start, if any.
@@ -2387,6 +2450,33 @@ impl Editor {
             .into_iter()
             .find(|(m, _)| *m == Mark::Link)
             .and_then(|(_, v)| v)
+    }
+
+    /// Pastes plain text with its addresses cleaned ("Cleanup links"); without the setting GTK
+    /// pastes on its own.
+    fn connect_paste(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.view.connect_paste_clipboard(move |view| {
+            let Some(this) = this.upgrade() else { return };
+            if !this.clean_links.get() {
+                return;
+            }
+            view.stop_signal_emission_by_name("paste-clipboard");
+            let weak = Rc::downgrade(&this);
+            view.clipboard()
+                .read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
+                    let (Some(this), Ok(Some(text))) = (weak.upgrade(), text) else {
+                        return;
+                    };
+                    let cleaned = opennotes_app::opennotes_core::links::clean_links_in_text(&text);
+                    let editable = this.view.is_editable();
+                    this.buffer.begin_user_action();
+                    this.buffer.delete_selection(true, editable);
+                    this.buffer.insert_interactive_at_cursor(&cleaned, editable);
+                    this.buffer.end_user_action();
+                    this.view.scroll_mark_onscreen(&this.buffer.get_insert());
+                });
+        });
     }
 
     pub fn has_selection(&self) -> bool {

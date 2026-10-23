@@ -2,8 +2,8 @@
 //! clipboard, sync, backup and about (with what is encrypted where).
 //!
 //! Every preference is a stateful window action (`win.theme`, `win.zoom`, `win.start-with-title`,
-//! `win.sort-checked`, `win.subfolder-notes`, `win.clip-lifetime`); the rows read and change
-//! those, so menus, shortcuts and this dialog always agree. [`SettingsDialog::refresh`] puts
+//! `win.sort-checked`, `win.clean-links`, `win.subfolder-notes`, `win.clip-lifetime`); the rows
+//! read and change those, so menus, shortcuts and this dialog always agree. [`SettingsDialog::refresh`] puts
 //! changes made elsewhere (another device, Ctrl+plus, sync status) back into the rows.
 
 use std::cell::Cell;
@@ -27,6 +27,29 @@ const TEXT_SIZES: [(&str, &str); 4] = [
     ("150", "Large"),
     ("175", "Larger"),
 ];
+/// What is encrypted locally (same wording as on Android).
+const LOCAL_PRIVACY: &str = "Everything you keep in Open Notes – notes, folders, attachments, \
+clipboard snippets and the search index – is encrypted with AES-256 before it is written to \
+this computer’s disk. Nothing is ever stored in readable form.
+
+The key is kept in your system keyring, which your login unlocks, so the app opens without a \
+password of its own. Only exports you make yourself – Markdown files, plain backups or shared \
+notes – leave the app unencrypted.";
+
+/// What sync encrypts and what the server can see (same wording as on Android).
+const SYNC_PRIVACY: &str = "With sync, everything is encrypted on your device before it is sent \
+– notes, folders, attachments, clipboard snippets and settings. The key exists only on your \
+devices; the server stores data it cannot read.
+
+The server sees only what it needs to pass data on: your username, the names of your devices, \
+how much is stored and when something changes. It never sees the text of a note, folder names, \
+tags or file names.
+
+A new device gets the key from one of your devices through a one-time pairing code, or from \
+your recovery passphrase, which no device and no server ever stores. If you lose all your \
+devices and the passphrase, nobody can read your notes any more – not even the server’s \
+operator.";
+
 const SYNC_OFF: &str = "Keep your notes in sync with your other devices – end-to-end encrypted";
 
 pub struct SettingsDialog {
@@ -35,6 +58,7 @@ pub struct SettingsDialog {
     text_size: adw::ComboRow,
     start_with_title: adw::SwitchRow,
     sort_checked: adw::SwitchRow,
+    clean_links: adw::SwitchRow,
     subfolder_notes: adw::SwitchRow,
     clip_lifetime: adw::ComboRow,
     sync: adw::ActionRow,
@@ -128,8 +152,17 @@ impl SettingsDialog {
             "Show Notes of Subfolders",
             "A folder also lists the notes of its subfolders",
         );
+        let clean_links = switch(
+            "Cleanup Links",
+            "Removes tracking parameters (like utm_source or fbclid) from links you paste into a \
+             note or the clipboard. Websites use them to recognize where a click came from – \
+             removing them keeps a link you open on another device from tying your devices \
+             together.",
+        );
+        clean_links.set_subtitle_lines(0);
         notes.add(&start_with_title);
         notes.add(&sort_checked);
+        notes.add(&clean_links);
         notes.add(&subfolder_notes);
         page.add(&notes);
 
@@ -171,21 +204,13 @@ impl SettingsDialog {
         about.add(&about_row);
         about.add(&info_row(
             "channel-secure-symbolic",
-            "Your Notes Are Encrypted",
-            "Notes, folders, the search index and all attachments are stored encrypted on this \
-             computer (AES-256). The key is kept in your system keyring, so the app opens \
-             without a password.",
+            "Encrypted on This Computer",
+            LOCAL_PRIVACY,
         ));
         about.add(&info_row(
             "emblem-synchronizing-symbolic",
-            "Sync Is End-to-End Encrypted",
-            "Notes, folders, attachments, clipboard snippets and settings are encrypted on this \
-             computer (AES-256) before they are sent, with an account key only your devices \
-             have. The server stores ciphertext; it never sees note content, folder names, tags \
-             or file names – only your username, device names, sizes and timing. New devices get \
-             the key through a one-time pairing code or your recovery passphrase, which never \
-             leaves you. Lose all devices and the passphrase, and nobody – not even the \
-             server's operator – can read the notes.",
+            "End-to-End Encrypted Sync",
+            SYNC_PRIVACY,
         ));
         page.add(&about);
 
@@ -202,6 +227,7 @@ impl SettingsDialog {
             text_size,
             start_with_title,
             sort_checked,
+            clean_links,
             subfolder_notes,
             clip_lifetime,
             sync,
@@ -254,6 +280,7 @@ impl SettingsDialog {
         for (row, name) in [
             (&self.start_with_title, "start-with-title"),
             (&self.sort_checked, "sort-checked"),
+            (&self.clean_links, "clean-links"),
             (&self.subfolder_notes, "subfolder-notes"),
         ] {
             let change = change.clone();
@@ -308,6 +335,8 @@ impl SettingsDialog {
             .set_active(bool_state(window, "start-with-title"));
         self.sort_checked
             .set_active(bool_state(window, "sort-checked"));
+        self.clean_links
+            .set_active(bool_state(window, "clean-links"));
         self.subfolder_notes
             .set_active(bool_state(window, "subfolder-notes"));
         self.sync

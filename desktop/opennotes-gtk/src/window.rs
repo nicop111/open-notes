@@ -63,6 +63,7 @@ pub struct Window {
     clip_lifetime_action: gio::SimpleAction,
     start_with_title_action: gio::SimpleAction,
     sort_checked_action: gio::SimpleAction,
+    clean_links_action: gio::SimpleAction,
     /// Color scheme of this installation ("system", "light", "dark").
     theme_action: gio::SimpleAction,
     /// Note lists | clipboard, right of the folders column.
@@ -320,6 +321,8 @@ impl Window {
         apply_theme(&this.prefs.borrow().theme);
         this.editor
             .set_sort_checked_items(this.settings.borrow().sort_checked_items());
+        this.editor
+            .set_clean_links(this.settings.borrow().clean_links());
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
         this.start_clip_timer();
@@ -344,22 +347,10 @@ impl Window {
         let new_folder = icon_button("folder-new-symbolic", "New Folder");
         new_folder.set_action_name(Some("win.new-folder"));
         sidebar_header.pack_start(&new_folder);
-        // Everything else (backups, notes, clipboard, appearance) lives in Settings, as on Android.
-        let primary_menu = gio::Menu::new();
-        let settings_section = gio::Menu::new();
-        settings_section.append(Some("_Settings"), Some("win.settings"));
-        settings_section.append(Some("S_ync…"), Some("win.sync"));
-        primary_menu.append_section(None, &settings_section);
-        let about_section = gio::Menu::new();
-        about_section.append(Some("_About Open Notes"), Some("app.about"));
-        primary_menu.append_section(None, &about_section);
-        let menu_button = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .menu_model(&primary_menu)
-            .primary(true)
-            .tooltip_text("Main Menu")
-            .build();
-        sidebar_header.pack_end(&menu_button);
+        // Everything else (sync, backups, appearance, about) lives in Settings, as on Android.
+        let settings_button = icon_button("emblem-system-symbolic", "Settings (Ctrl+,)");
+        settings_button.set_action_name(Some("win.settings"));
+        sidebar_header.pack_end(&settings_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_css_class("folders-pane");
         sidebar_view.add_top_bar(&sidebar_header);
@@ -653,6 +644,11 @@ impl Window {
                 "sort-checked",
                 None,
                 &settings.sort_checked_items().to_variant(),
+            ),
+            clean_links_action: gio::SimpleAction::new_stateful(
+                "clean-links",
+                None,
+                &settings.clean_links().to_variant(),
             ),
             theme_action: gio::SimpleAction::new_stateful(
                 "theme",
@@ -2288,6 +2284,9 @@ impl Window {
             .set_state(&settings.sort_checked_items().to_variant());
         self.editor
             .set_sort_checked_items(settings.sort_checked_items());
+        self.clean_links_action
+            .set_state(&settings.clean_links().to_variant());
+        self.editor.set_clean_links(settings.clean_links());
         drop(settings);
         self.refresh_settings_dialog();
     }
@@ -2756,6 +2755,15 @@ impl Window {
                 this.update_settings(|s| s.sort_checked_items = Some(on));
             });
         let this = Rc::downgrade(self);
+        self.clean_links_action
+            .connect_change_state(move |_, value| {
+                let (Some(this), Some(on)) = (this.upgrade(), value.and_then(|v| v.get::<bool>()))
+                else {
+                    return;
+                };
+                this.update_settings(|s| s.clean_links = Some(on));
+            });
+        let this = Rc::downgrade(self);
         self.theme_action
             .connect_change_state(move |action, value| {
                 let (Some(this), Some(theme)) = (this.upgrade(), value.and_then(|v| v.str()))
@@ -2773,6 +2781,7 @@ impl Window {
         self.window.add_action(&self.clip_lifetime_action);
         self.window.add_action(&self.start_with_title_action);
         self.window.add_action(&self.sort_checked_action);
+        self.window.add_action(&self.clean_links_action);
         // The open note's own choice; its state is read when the note menu opens.
         let note_sort_checked = gio::SimpleAction::new_stateful(
             "note-sort-checked",
@@ -2824,6 +2833,12 @@ impl Window {
         let this = Rc::downgrade(self);
         callbacks.add = Some(Box::new(move |text| {
             if let Some(this) = this.upgrade() {
+                // "Cleanup links": pasted (or typed) addresses lose their tracking parameters.
+                let text = if this.settings.borrow().clean_links() {
+                    opennotes_app::opennotes_core::links::clean_links_in_text(&text)
+                } else {
+                    text
+                };
                 let result = this.session.borrow_mut().store.add_clip(&text);
                 this.after_clip_change(result.map(|_| ()));
             }

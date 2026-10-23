@@ -110,6 +110,32 @@ fn preview(label: &gtk::Label, text: &str) -> String {
     }
 }
 
+/// Pango markup of `shown` (the start of `full`, maybe ending with "…") with the web addresses
+/// as links; a link cut by the preview still opens the whole address.
+fn with_links(shown: &str, full: &str) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for link in opennotes_app::opennotes_core::links::detect_links(full) {
+        let start = opennotes_app::opennotes_core::text::byte_index(full, link.start);
+        let end = opennotes_app::opennotes_core::text::byte_index(full, link.end);
+        // The preview is a prefix of the text (trimmed, maybe with "…" appended).
+        let shown_end = shown.trim_end_matches('…').len();
+        if start >= shown_end || !shown.is_char_boundary(start) {
+            break;
+        }
+        let end = end.min(shown_end);
+        out.push_str(&glib::markup_escape_text(&shown[last..start]));
+        out.push_str(&format!(
+            "<a href=\"{}\">{}</a>",
+            glib::markup_escape_text(&link.url),
+            glib::markup_escape_text(&shown[start..end])
+        ));
+        last = end;
+    }
+    out.push_str(&glib::markup_escape_text(&shown[last..]));
+    out
+}
+
 /// Called with a clip's text (copy) or id (push, delete).
 type ClipCallback = Option<Box<dyn Fn(&str)>>;
 
@@ -352,7 +378,7 @@ impl ClipboardPage {
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .vexpand(true)
                 .build();
-            text.set_label(&preview(&text, &clip.text));
+            text.set_markup(&with_links(&preview(&text, &clip.text), &clip.text));
             let time = gtk::Label::builder()
                 .label(countdown(clip.expires_at - now))
                 .css_classes(["caption", "dim-label", "numeric"])
