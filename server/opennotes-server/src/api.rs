@@ -159,7 +159,7 @@ impl Authed {
         } else {
             Err(ApiError::forbidden(
                 error_code::ADMIN_DEVICE,
-                "only the admin device can do this",
+                "only the administrator device can do this",
             ))
         }
     }
@@ -469,7 +469,7 @@ async fn logout(State(state): AppStateRef, authed: Authed) -> ApiResult<StatusCo
         if devices.len() > 1 {
             return Err(ApiError::forbidden(
                 error_code::ADMIN_DEVICE,
-                "hand the admin role to another device before logging out",
+                "hand the administrator role to another device before logging out",
             ));
         }
     }
@@ -602,7 +602,9 @@ async fn rotate(
         )));
     }
     if !request.key_boxes.contains_key(&authed.device.id) {
-        return Err(ApiError::bad_request("the admin device needs a key box"));
+        return Err(ApiError::bad_request(
+            "the administrator device needs a key box",
+        ));
     }
     let auth_key = auth_key_bytes(&request.auth_key)?;
     let keyring = check_keyring(&state, &request.keyring)?;
@@ -662,11 +664,12 @@ async fn delete_device(
     authed: Authed,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    authed.require_admin_device()?;
-    if id == authed.device.id {
+    // Any device may remove another one, but nobody removes the administrator device: a stolen
+    // device must not be able to lock the owner out (decision 0011).
+    if authed.account.admin_device_id.as_deref() == Some(id.as_str()) {
         return Err(ApiError::forbidden(
             error_code::ADMIN_DEVICE,
-            "the admin device can't be removed",
+            "the administrator device can't be removed",
         ));
     }
     let found = storage(&state, move |s| s.delete_device(&authed.account.id, &id)).await?;

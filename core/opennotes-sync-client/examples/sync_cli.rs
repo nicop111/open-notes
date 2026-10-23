@@ -85,7 +85,7 @@ fn main() {
             println!("{:?}", sync_once(&mut store).unwrap());
         }
         "login" => {
-            account::login(&mut store, &args[2], &args[3], &args[4], "sync_cli").unwrap();
+            account::login(&mut store, &args[2], &args[3], &args[4], "sync_cli", false).unwrap();
             println!("{:?}", sync_once(&mut store).unwrap());
         }
         "add" => {

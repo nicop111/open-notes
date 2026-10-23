@@ -60,15 +60,16 @@ is in [CRYPTO.md](CRYPTO.md#accounts-protocol-2).
   - normally by [pairing](#pairing) with a one-time code (QR code or typed);
   - otherwise by logging in with username and passphrase, after which the device fetches the
     passphrase-wrapped keyring and stores its own key box.
-- **Admin device.** Exactly one device of the account (the one that created it) is the admin
-  device. Only it can:
-  - remove devices;
+- **Administrator device** ("admin device" in the protocol). Exactly one device of the account
+  (the one that created it) is the administrator device. Only it can:
   - [rotate](#key-rotation) (new passphrase + new key);
   - hand the role to another device.
 
-  The admin device itself can't be removed, and may log out only as the last device. Any device
-  can take the role over with the passphrase. If an account has no device left, the next
-  passphrase login becomes the admin device.
+  **Any device can remove any other device except the administrator device**, which can't be
+  removed at all and may log out only as the last device – so a stolen device can't lock the
+  owner out. Any device can take the role over with the passphrase, also right when it logs in
+  with the passphrase (the client calls the takeover with the same auth key after the login). If
+  an account has no device left, the next passphrase login becomes the administrator device.
 - **Removed devices** get `401` from then on. A client that gets `401` with a stored account
   deletes its sync data (account, keyring, device key, sync state) and keeps its notes.
 
@@ -145,7 +146,7 @@ response fields.
 | `GET /v1/account/keyring` | → `{ "keyVersion", "keyring" }`: the wrapped keyring. |
 | `GET /v1/devices/current/key-box` | → `{ "keyVersion", "keyBox" }`, 404 if this device has none yet. |
 | `PUT /v1/devices/current/key-box` | `{ "keyVersion", "keyBox" }` → 204. Only for the current `keyVersion`. |
-| `DELETE /v1/devices/{id}` | → 204. Admin device only; not the admin device itself (`403 admin_device`). |
+| `DELETE /v1/devices/{id}` | → 204. Any device of the account; never the admin device (`403 admin_device`). |
 | `PUT /v1/account/admin` | `{ "deviceId" }` → 204. Admin device only: hands the role to another device of the account. |
 | `POST /v1/account/admin/takeover` | `{ "authKey" }` → 204. Any device that knows the passphrase becomes the admin device. |
 | `POST /v1/account/rotate` | `{ "authKey", "keyring", "keyVersion", "keyBoxes": { deviceId: keyBox } }` → 204. Admin device only, see [Key rotation](#key-rotation). |

@@ -518,7 +518,8 @@ pub fn sync_register(
     })
 }
 
-/// Logs this device in with the recovery passphrase and starts syncing.
+/// Logs this device in with the recovery passphrase and starts syncing; with `claim_admin` it
+/// also becomes the administrator device.
 #[uniffi::export]
 pub fn sync_login(
     store: Arc<dyn SyncStore>,
@@ -526,6 +527,7 @@ pub fn sync_login(
     username: String,
     passphrase: String,
     device_name: String,
+    claim_admin: bool,
 ) -> SyncResult<SyncAccountInfo> {
     let passphrase = Zeroizing::new(passphrase);
     let mut adapter = Adapter(store);
@@ -535,6 +537,7 @@ pub fn sync_login(
         &username,
         &passphrase,
         &device_name,
+        claim_admin,
     )?
     .into())
 }
@@ -1203,6 +1206,7 @@ mod tests {
             "ann".into(),
             passphrase.text().to_string(),
             "b".into(),
+            false,
         )
         .unwrap();
         assert_eq!(info.username, "ann");

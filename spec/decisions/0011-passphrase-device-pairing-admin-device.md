@@ -252,3 +252,16 @@ Removing a device revokes its token and leaves it out of all future key boxes.
   fingerprint (fprintd) or the login password (PAM) for the same actions.
 - The exact endpoints and messages are in `spec/SYNC.md` ("Server and accounts", "Pairing", "Key
   rotation") and `spec/CRYPTO.md` ("Accounts (protocol 2)").
+
+## Changes by the owner (2026-10-23)
+
+- **Any device removes any other device, except the administrator device.** Only the
+  administrator device is protected (it can't be removed by anyone), so a stolen device still
+  can't lock the owner out, but a lost phone can be removed from any other device. Regenerating
+  and handing over the role stay with the administrator device. This replaces "only it may
+  remove devices" in section 5 and answer 2.
+- **Claiming the role at passphrase login.** The login with the recovery passphrase offers to
+  make the new device the administrator device right away (the client runs the takeover with
+  the same auth key); off by default, so the role still never moves silently.
+- **Naming in the apps:** "administrator" instead of "admin". The protocol keeps its field
+  names (`adminDevice`, `admin_device`).

@@ -419,11 +419,21 @@ fn admin_device_and_rotation() {
     let tablet_key = keys::DeviceKey::generate();
     let (_, tablet_session) = login(&anon, "ann", &creds.passphrase, &tablet_key);
     let tablet = anon.with_token(&token(&tablet_session));
-    let tablet_id = tablet_session["deviceId"].as_str().unwrap().to_owned();
 
-    // Only the admin device removes devices, and nobody removes the admin device.
-    assert_eq!(phone.delete(&format!("/v1/devices/{tablet_id}")), 403);
+    // Nobody removes the administrator device, not even itself.
+    assert_eq!(phone.delete(&format!("/v1/devices/{laptop_id}")), 403);
     assert_eq!(laptop.delete(&format!("/v1/devices/{laptop_id}")), 403);
+    // Any other device may remove a normal device.
+    let (_, watch_session) = login(
+        &anon,
+        "ann",
+        &creds.passphrase,
+        &keys::DeviceKey::generate(),
+    );
+    let watch = anon.with_token(&token(&watch_session));
+    let watch_id = watch_session["deviceId"].as_str().unwrap().to_owned();
+    assert_eq!(phone.delete(&format!("/v1/devices/{watch_id}")), 204);
+    assert_eq!(watch.get("/v1/account").0, 401, "removed by the phone");
     assert_eq!(laptop.delete("/v1/sessions/current"), 403);
     // Handing over and taking back with the passphrase.
     assert_eq!(

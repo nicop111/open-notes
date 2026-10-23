@@ -54,7 +54,15 @@ fn joined_pair(server: &TestServer) -> (Device, Device) {
     let mut a = device();
     let passphrase = register(&mut a.store, &server.url);
     let mut b = device();
-    account::login(&mut b.store, &server.url, "Ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "Ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     (a, b)
 }
 
@@ -100,11 +108,20 @@ fn records_and_attachments_reach_the_other_device() {
             &server.url,
             "ann",
             &opennotes_sync_client::opennotes_sync::keys::Passphrase::generate().text(),
-            "phone"
+            "phone",
+            false
         ),
         Err(SyncError::WrongCredentials)
     ));
-    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     let report = sync_once(&mut b.store).unwrap();
     assert_eq!(report.blobs_downloaded, 1, "{report:?}");
     assert_eq!(texts(&b.store, &note), ["Groceries", "Milk", "Eggs"]);
@@ -266,7 +283,15 @@ fn a_joining_device_brings_its_own_notes() {
         .store
         .create_note(None, &NoteDocument::from_plain_text("From phone"))
         .unwrap();
-    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     sync_once(&mut b.store).unwrap();
     sync_once(&mut a.store).unwrap();
     assert_eq!(a.store.notes(&NoteFilter::All).unwrap().len(), 2);
@@ -356,7 +381,15 @@ fn devices_can_be_listed_and_removed() {
     let mut a = device();
     let passphrase = register(&mut a.store, &server.url);
     let mut b = device();
-    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     let devices = account::devices(&a.store).unwrap();
     assert_eq!(devices.len(), 2);
     let me = devices.iter().find(|d| d.current).unwrap();
@@ -364,11 +397,29 @@ fn devices_can_be_listed_and_removed() {
     let phone = devices.iter().find(|d| !d.current).unwrap();
     assert_eq!(phone.name, "phone");
     assert!(me.admin && !phone.admin);
-    // Only the admin device removes devices; it can't leave while others are there.
+    // Nobody removes the administrator device; it can't leave while others are there.
     assert!(matches!(
         account::remove_device(&b.store, &me.id),
         Err(SyncError::AdminDevice(_))
     ));
+    // Any device removes a normal one.
+    let mut c = device();
+    account::login(
+        &mut c.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "tablet",
+        false,
+    )
+    .unwrap();
+    let tablet = account::devices(&b.store)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "tablet")
+        .unwrap();
+    account::remove_device(&b.store, &tablet.id).unwrap();
+    assert!(matches!(sync_once(&mut c.store), Err(SyncError::Removed)));
     assert!(matches!(
         account::logout(&mut a.store),
         Err(SyncError::AdminDevice(_))
@@ -384,9 +435,24 @@ fn devices_can_be_listed_and_removed() {
     assert!(b.store.account().unwrap().is_none());
     assert_eq!(texts(&b.store, &note), ["Still here"]);
     sync_once(&mut a.store).unwrap();
-    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     sync_once(&mut b.store).unwrap();
     assert_eq!(account::devices(&a.store).unwrap().len(), 2);
+
+    // Logging in with the passphrase can claim the administrator role right away.
+    let mut d = device();
+    account::login(&mut d.store, &server.url, "ann", &passphrase, "new", true).unwrap();
+    let devices = account::devices(&d.store).unwrap();
+    assert!(devices.iter().find(|d| d.current).unwrap().admin);
+    assert!(!devices.iter().find(|d| d.name == "laptop").unwrap().admin);
 }
 
 #[test]
@@ -444,7 +510,15 @@ fn a_server_restored_from_a_backup_gets_everything_again() {
 
     // A new device gets everything from the restored server.
     let mut b = device();
-    account::login(&mut b.store, &server.url, "ann", &passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     sync_once(&mut b.store).unwrap();
     assert_eq!(texts(&b.store, &first), texts(&a.store, &first));
     assert_eq!(texts(&b.store, &second), ["Second"]);
@@ -472,7 +546,15 @@ fn external_server() {
     let report = sync_once(&mut a.store).unwrap();
     assert_eq!(report.blobs_uploaded, 1);
     let mut b = device();
-    account::login(&mut b.store, &url, &username, &passphrase.text(), "b").unwrap();
+    account::login(
+        &mut b.store,
+        &url,
+        &username,
+        &passphrase.text(),
+        "b",
+        false,
+    )
+    .unwrap();
     let report = sync_once(&mut b.store).unwrap();
     assert_eq!(report.blobs_downloaded, 1, "{report:?}");
     assert_eq!(texts(&b.store, &note), ["Over Docker"]);
@@ -678,7 +760,15 @@ fn regenerating_moves_everything_to_a_new_key() {
     let old_passphrase = register(&mut a.store, &server.url);
     sync_once(&mut a.store).unwrap();
     let mut b = device();
-    account::login(&mut b.store, &server.url, "ann", &old_passphrase, "phone").unwrap();
+    account::login(
+        &mut b.store,
+        &server.url,
+        "ann",
+        &old_passphrase,
+        "phone",
+        false,
+    )
+    .unwrap();
     sync_once(&mut b.store).unwrap();
     let mut c = device();
     account::login(
@@ -687,6 +777,7 @@ fn regenerating_moves_everything_to_a_new_key() {
         "ann",
         &old_passphrase,
         "stolen tablet",
+        false,
     )
     .unwrap();
     sync_once(&mut c.store).unwrap();
@@ -723,7 +814,14 @@ fn regenerating_moves_everything_to_a_new_key() {
     assert!(matches!(sync_once(&mut c.store), Err(SyncError::Removed)));
     let mut d = device();
     assert!(matches!(
-        account::login(&mut d.store, &server.url, "ann", &old_passphrase, "new"),
+        account::login(
+            &mut d.store,
+            &server.url,
+            "ann",
+            &old_passphrase,
+            "new",
+            false
+        ),
         Err(SyncError::WrongCredentials)
     ));
     account::login(
@@ -732,6 +830,7 @@ fn regenerating_moves_everything_to_a_new_key() {
         "ann",
         &new_passphrase.text(),
         "new",
+        false,
     )
     .unwrap();
     sync_once(&mut d.store).unwrap();

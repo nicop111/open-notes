@@ -20,7 +20,7 @@ fn normalized(username: &str) -> String {
 }
 
 /// Creates an account with a new keyring and recovery passphrase and starts syncing this device
-/// with it (it becomes the admin device). Show the returned passphrase once.
+/// with it (it becomes the administrator device). Show the returned passphrase once.
 pub fn register(
     store: &mut dyn SyncStorage,
     server_url: &str,
@@ -80,13 +80,15 @@ pub fn register_with_params(
 
 /// Logs this device in with the recovery passphrase (when no other device can pair it) and starts
 /// syncing. The device keeps its local data key; its notes are merged into the account on the
-/// first sync.
+/// first sync. With `claim_admin` it also becomes the administrator device (the passphrase
+/// proves the right to it, as with [`take_over_admin`]).
 pub fn login(
     store: &mut dyn SyncStorage,
     server_url: &str,
     username: &str,
     passphrase: &str,
     device_name: &str,
+    claim_admin: bool,
 ) -> Result<SyncAccount> {
     let passphrase = Passphrase::parse(passphrase)?;
     let mut client = HttpClient::new(server_url, None);
@@ -109,6 +111,9 @@ pub fn login(
         key_version: keyring.current_version(),
         key_box: keys::seal_key_box(&keyring, &device.public_base64())?,
     })?;
+    if claim_admin {
+        client.take_over_admin(&derived.auth_key_base64())?;
+    }
     let account = SyncAccount {
         server_url: client.server_url().to_owned(),
         username: normalized(username),
@@ -172,13 +177,14 @@ pub fn devices(store: &dyn SyncStorage) -> Result<Vec<DeviceInfo>> {
     Ok(account_info(store)?.devices)
 }
 
-/// Removes another device (admin device only). It can't sync any more; offer
+/// Removes another device (any device may, but not the administrator device). It can't sync any
+/// more; offer
 /// [`regenerate`] afterwards so it can't read what is stored on the server from then on.
 pub fn remove_device(store: &dyn SyncStorage, device_id: &str) -> Result<()> {
     client(store)?.1.delete_device(device_id)
 }
 
-/// Hands the admin role to another device (admin device only).
+/// Hands the admin role to another device (administrator device only).
 pub fn set_admin_device(store: &dyn SyncStorage, device_id: &str) -> Result<()> {
     client(store)?.1.set_admin(device_id)
 }
@@ -191,7 +197,7 @@ pub fn take_over_admin(store: &dyn SyncStorage, passphrase: &str) -> Result<()> 
     client.take_over_admin(&derived.auth_key_base64())
 }
 
-/// "Regenerate secret" (admin device only): a new passphrase and a new account key; every device
+/// "Regenerate secret" (administrator device only): a new passphrase and a new account key; every device
 /// except those in `remove` gets the new key, the removed ones are logged out. Sync passes then
 /// re-encrypt what is on the server. Show the returned passphrase once.
 pub fn regenerate(store: &mut dyn SyncStorage, remove: &[String]) -> Result<Passphrase> {
