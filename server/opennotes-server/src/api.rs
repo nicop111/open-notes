@@ -30,6 +30,8 @@ use opennotes_sync::protocol::{
 };
 use serde::Deserialize;
 
+use crate::events::HubEvent;
+
 use crate::AppState;
 use crate::auth::{self, now_ms};
 use crate::blobs::PutOutcome;
@@ -453,6 +455,7 @@ async fn login(
     })
     .await?;
     let account = account.ok_or_else(|| ApiError::not_found("no such account"))?;
+    state.hub.account_changed(&account.id);
     Ok(Json(SessionResponse {
         admin_device: account.admin_device_id.as_deref() == Some(device.id.as_str()),
         account_id: account.id,
@@ -473,10 +476,12 @@ async fn logout(State(state): AppStateRef, authed: Authed) -> ApiResult<StatusCo
             ));
         }
     }
+    let account_id = authed.account.id.clone();
     storage(&state, move |s| {
         s.delete_device(&authed.account.id, &authed.device.id)
     })
     .await?;
+    state.hub.account_changed(&account_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -554,11 +559,13 @@ async fn set_admin(
     Json(request): Json<SetAdminRequest>,
 ) -> ApiResult<StatusCode> {
     authed.require_admin_device()?;
+    let account_id = authed.account.id.clone();
     let found = storage(&state, move |s| {
         s.set_admin_device(&authed.account.id, &request.device_id)
     })
     .await?;
     if found {
+        state.hub.account_changed(&account_id);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("no such device"))
@@ -577,6 +584,7 @@ async fn take_over_admin(
     })
     .await?;
     tracing::info!(account = %authed.account.id, "admin device taken over with the passphrase");
+    state.hub.account_changed(&authed.account.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -623,6 +631,8 @@ async fn rotate(
     state
         .hub
         .publish(&authed.account.id, seq, &authed.device.id);
+    // Removed devices are gone from the list.
+    state.hub.account_changed(&authed.account.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -672,8 +682,11 @@ async fn delete_device(
             "the administrator device can't be removed",
         ));
     }
+    let account_id = authed.account.id.clone();
     let found = storage(&state, move |s| s.delete_device(&authed.account.id, &id)).await?;
     if found {
+        // The other devices update their lists; the removed one learns it on its next request.
+        state.hub.account_changed(&account_id);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("no such device"))
@@ -1151,6 +1164,7 @@ async fn approve_pairing(
     })
     .await?;
     tracing::info!(account = %authed.account.id, device = %device.id, "device added by pairing");
+    state.hub.account_changed(&authed.account.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1169,7 +1183,11 @@ async fn events(State(state): AppStateRef, authed: Authed, ws: WebSocketUpgrade)
 }
 
 fn seq_message(seq: i64) -> Message {
-    let json = serde_json::to_string(&ServerMessage::Seq { seq }).expect("serializable");
+    server_message(&ServerMessage::Seq { seq })
+}
+
+fn server_message(message: &ServerMessage) -> Message {
+    let json = serde_json::to_string(message).expect("serializable");
     Message::Text(json.into())
 }
 
@@ -1189,9 +1207,14 @@ async fn run_socket(mut socket: WebSocket, state: Arc<AppState>, authed: Authed)
     loop {
         tokio::select! {
             event = events.recv() => match event {
-                Ok(event) if event.origin_device == authed.device.id => {}
-                Ok(event) => {
-                    if socket.send(seq_message(event.seq)).await.is_err() {
+                Ok(HubEvent::Seq { origin_device, .. }) if origin_device == authed.device.id => {}
+                Ok(HubEvent::Seq { seq, .. }) => {
+                    if socket.send(seq_message(seq)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(HubEvent::Account) => {
+                    if socket.send(server_message(&ServerMessage::Account)).await.is_err() {
                         break;
                     }
                 }

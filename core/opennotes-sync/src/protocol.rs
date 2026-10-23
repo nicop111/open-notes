@@ -374,6 +374,9 @@ pub mod error_code {
 pub enum ServerMessage {
     /// The account's sequence number advanced; pull everything after the last known seq.
     Seq { seq: i64 },
+    /// The account itself changed: a device was added or removed, the administrator role
+    /// moved, or the key was rotated. Reload the device list (`GET /v1/account`).
+    Account,
     /// A message type this version does not know (later: presence, collaboration ops).
     #[serde(other)]
     Unknown,

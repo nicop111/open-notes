@@ -320,10 +320,15 @@ stored on the server from then on.
 
 - `GET /v1/events` upgrades to a WebSocket. Authentication: the `Authorization` header, or
   `?token=` for clients that cannot set headers (browsers).
-- Server → client: JSON text messages with a `type`. v1 sends only
-  `{ "type": "seq", "seq": 1234 }`: once right after connecting and whenever the account's seq
-  advances by a write from **another** device. No content, no record ids. The client then pulls
-  everything after its last seq.
+- Server → client: JSON text messages with a `type`:
+  - `{ "type": "seq", "seq": 1234 }`: once right after connecting and whenever the account's seq
+    advances by a write from **another** device. No content, no record ids. The client then
+    pulls everything after its last seq.
+  - `{ "type": "account" }` (protocol 2): the account itself changed – a device joined, left or
+    was removed, the administrator role moved, or the key was rotated. Sent to **every**
+    connected device of the account, including the one that made the change. Clients reload
+    `GET /v1/account` (device lists on screen update at once; a removed device gets `401`
+    there and leaves).
 - Client → server: none in v1 (the server ignores what it receives). Both sides ignore message
   types they don't know; this is where presence and collaboration messages go later.
 - The server pings every 30 s; clients reconnect with exponential backoff (1 s up to 60 s) and

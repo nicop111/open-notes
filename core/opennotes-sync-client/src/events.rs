@@ -17,6 +17,8 @@ pub enum Event {
     Connected,
     /// The account's seq advanced by a write of another device.
     Seq(i64),
+    /// Devices, the administrator role or the key changed; reload the account.
+    Account,
     /// The connection was lost; reconnecting.
     Disconnected(String),
     /// The token was refused; the listener stops.
@@ -159,8 +161,10 @@ fn run_connection(
         match socket.read() {
             Ok(Message::Text(text)) => {
                 last_message = Instant::now();
-                if let Ok(ServerMessage::Seq { seq }) = serde_json::from_str(&text) {
-                    on_event(Event::Seq(seq));
+                match serde_json::from_str(&text) {
+                    Ok(ServerMessage::Seq { seq }) => on_event(Event::Seq(seq)),
+                    Ok(ServerMessage::Account) => on_event(Event::Account),
+                    _ => {}
                 }
             }
             Ok(Message::Close(_)) => return Ended::Lost("closed by the server".into()),

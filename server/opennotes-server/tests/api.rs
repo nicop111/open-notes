@@ -224,6 +224,21 @@ fn next_seq(socket: &mut Socket) -> Option<i64> {
     }
 }
 
+/// Whether an `account` message arrives before the read timeout (other messages are skipped).
+fn next_account(socket: &mut Socket) -> bool {
+    loop {
+        match socket.read() {
+            Ok(tungstenite::Message::Text(text)) => {
+                if serde_json::from_str::<ServerMessage>(&text).unwrap() == ServerMessage::Account {
+                    return true;
+                }
+            }
+            Ok(_) => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
 #[test]
 fn accounts_records_and_notifications() {
     let dir = tempfile::tempdir().unwrap();
@@ -299,6 +314,20 @@ fn accounts_records_and_notifications() {
     assert_eq!(next_seq(&mut phone_events), Some(0));
     let mut laptop_events = connect_events(&server, laptop.token.as_ref().unwrap());
     assert_eq!(next_seq(&mut laptop_events), Some(0));
+
+    // A device joining (and leaving) tells every connected device to reload its device list.
+    let (_, watch) = login(
+        &anon,
+        "ann",
+        &creds.passphrase,
+        &keys::DeviceKey::generate(),
+    );
+    assert!(next_account(&mut phone_events));
+    assert!(next_account(&mut laptop_events));
+    let watch_id = watch["deviceId"].as_str().unwrap().to_owned();
+    assert_eq!(phone.delete(&format!("/v1/devices/{watch_id}")), 204);
+    assert!(next_account(&mut phone_events));
+    assert!(next_account(&mut laptop_events));
 
     let key = &creds.keyring;
     let (status, pushed) = laptop.post(

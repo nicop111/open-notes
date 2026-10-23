@@ -843,6 +843,8 @@ pub enum SyncListenerEvent {
     Seq {
         seq: i64,
     },
+    /// Devices, the administrator role or the key changed; reload the device list.
+    AccountChanged,
     Disconnected {
         reason: String,
     },
@@ -876,6 +878,7 @@ impl SyncListener {
                 callback.on_event(match event {
                     client::events::Event::Connected => SyncListenerEvent::Connected,
                     client::events::Event::Seq(seq) => SyncListenerEvent::Seq { seq },
+                    client::events::Event::Account => SyncListenerEvent::AccountChanged,
                     client::events::Event::Disconnected(reason) => {
                         SyncListenerEvent::Disconnected { reason }
                     }

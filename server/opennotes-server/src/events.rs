@@ -9,18 +9,20 @@ use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 #[derive(Clone, Debug)]
-pub struct SeqEvent {
-    pub seq: i64,
-    pub origin_device: String,
+pub enum HubEvent {
+    /// A write moved the account to `seq`; not sent back to the device that wrote.
+    Seq { seq: i64, origin_device: String },
+    /// Devices, the administrator role or the key changed; sent to every device.
+    Account,
 }
 
 #[derive(Default)]
 pub struct Hub {
-    accounts: Mutex<HashMap<String, broadcast::Sender<SeqEvent>>>,
+    accounts: Mutex<HashMap<String, broadcast::Sender<HubEvent>>>,
 }
 
 impl Hub {
-    pub fn subscribe(&self, account_id: &str) -> broadcast::Receiver<SeqEvent> {
+    pub fn subscribe(&self, account_id: &str) -> broadcast::Receiver<HubEvent> {
         let mut accounts = self.accounts.lock().unwrap_or_else(|p| p.into_inner());
         accounts
             .entry(account_id.to_owned())
@@ -29,12 +31,23 @@ impl Hub {
     }
 
     pub fn publish(&self, account_id: &str, seq: i64, origin_device: &str) {
-        let mut accounts = self.accounts.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(sender) = accounts.get(account_id) {
-            let event = SeqEvent {
+        self.send(
+            account_id,
+            HubEvent::Seq {
                 seq,
                 origin_device: origin_device.to_owned(),
-            };
+            },
+        );
+    }
+
+    /// Tells every connected device of the account that its devices or keys changed.
+    pub fn account_changed(&self, account_id: &str) {
+        self.send(account_id, HubEvent::Account);
+    }
+
+    fn send(&self, account_id: &str, event: HubEvent) {
+        let mut accounts = self.accounts.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(sender) = accounts.get(account_id) {
             if sender.send(event).is_err() {
                 // Nobody listens any more.
                 accounts.remove(account_id);
