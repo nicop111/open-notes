@@ -116,6 +116,8 @@ pub enum Block {
 pub struct NoteDocument {
     pub version: i32,
     pub blocks: Vec<Block>,
+    /// Per-note "sort checked items"; `None` follows the setting.
+    pub sort_checked: Option<bool>,
 }
 
 impl From<core::Span> for Span {
@@ -269,6 +271,7 @@ impl From<core::NoteDocument> for NoteDocument {
         NoteDocument {
             version: d.version,
             blocks: d.blocks.into_iter().map(Into::into).collect(),
+            sort_checked: d.sort_checked,
         }
     }
 }
@@ -284,6 +287,7 @@ impl TryFrom<NoteDocument> for core::NoteDocument {
                 .into_iter()
                 .map(TryInto::try_into)
                 .collect::<Result<_>>()?,
+            sort_checked: d.sort_checked,
         })
     }
 }

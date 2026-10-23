@@ -85,9 +85,9 @@ fun FfiBlock.toModel(): Block = when (this) {
     is FfiBlock.Unknown -> UnknownBlock(id, blockType, rawJson)
 }
 
-fun NoteDocument.toFfi() = com.example.opennotes.ffi.NoteDocument(version, blocks.map { it.toFfi() })
+fun NoteDocument.toFfi() = com.example.opennotes.ffi.NoteDocument(version, blocks.map { it.toFfi() }, sortChecked)
 
-fun com.example.opennotes.ffi.NoteDocument.toModel() = NoteDocument(version, blocks.map { it.toModel() })
+fun com.example.opennotes.ffi.NoteDocument.toModel() = NoteDocument(version, blocks.map { it.toModel() }, sortChecked)
 
 fun Folder.toFfi() = com.example.opennotes.ffi.Folder(id, name, parentId, sortOrder, createdAt, updatedAt, deletedAt, revision)
 

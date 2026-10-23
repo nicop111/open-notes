@@ -391,6 +391,7 @@ wherever both sides changed the same thing.
    with hyphens. (Canonical JSON: the block as the reference encoder writes it, keys sorted.)
    A copy that already exists in the document is not inserted twice.
 4. `version` of the merged document is the higher of both.
+5. Document-level options (`sortChecked`): local if it differs from base, otherwise remote.
 
 **Record fields** (all record types, including the note's fields outside `document`): per
 top-level JSON field, take local if it differs from base, otherwise remote. Then:

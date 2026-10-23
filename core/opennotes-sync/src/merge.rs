@@ -39,7 +39,7 @@ pub fn merge_documents(
 ) -> NoteDocument {
     let empty = NoteDocument {
         version: local.version,
-        blocks: Vec::new(),
+        ..NoteDocument::default()
     };
     let base = base.unwrap_or(&empty);
     let (b, l, r) = (index(base), index(local), index(remote));
@@ -126,9 +126,16 @@ pub fn merge_documents(
             blocks.push(copy);
         }
     }
+    // Note options: a local change wins, otherwise the remote value.
+    let sort_checked = if local.sort_checked != base.sort_checked {
+        local.sort_checked
+    } else {
+        remote.sort_checked
+    };
     NoteDocument {
         version: local.version.max(remote.version),
         blocks,
+        sort_checked,
     }
 }
 

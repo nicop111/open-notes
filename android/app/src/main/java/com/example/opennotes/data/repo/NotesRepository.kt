@@ -353,7 +353,7 @@ class NotesRepository(
         val doc = getDocument(id) ?: return null
         val folderId = notes.get(id)?.folderId
         // Fresh block ids so the copy is independent for future merging.
-        val copy = NoteDocument(blocks = doc.blocks.map { block ->
+        val copy = doc.copy(blocks = doc.blocks.map { block ->
             when (block) {
                 is TextBlock -> block.copy(id = newId())
                 is TableBlock -> block.copy(id = newId())

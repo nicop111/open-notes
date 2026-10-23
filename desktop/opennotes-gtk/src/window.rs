@@ -2645,6 +2645,20 @@ impl Window {
         share.append(Some("Share as Open Notes _File…"), Some("win.export-note"));
         share.append(Some("Export as _Markdown…"), Some("win.export-markdown"));
         menu.append_section(None, &share);
+        let sort_checked = gio::Menu::new();
+        for (label, value) in [
+            ("_Standard (Settings)", "standard"),
+            ("O_ff", "off"),
+            ("O_n", "on"),
+        ] {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(
+                Some("win.note-sort-checked"),
+                Some(&value.to_variant()),
+            );
+            sort_checked.append_item(&item);
+        }
+        menu.append_section(Some("Sort Checked Items"), &sort_checked);
         menu.append_section(Some("Text Size"), &zoom);
         let delete = gio::Menu::new();
         delete.append(Some("_Delete Note"), Some("win.delete-note"));
@@ -2759,6 +2773,37 @@ impl Window {
         self.window.add_action(&self.clip_lifetime_action);
         self.window.add_action(&self.start_with_title_action);
         self.window.add_action(&self.sort_checked_action);
+        // The open note's own choice; its state is read when the note menu opens.
+        let note_sort_checked = gio::SimpleAction::new_stateful(
+            "note-sort-checked",
+            Some(glib::VariantTy::STRING),
+            &"standard".to_variant(),
+        );
+        let this = Rc::downgrade(self);
+        note_sort_checked.connect_change_state(move |action, value| {
+            let (Some(this), Some(choice)) = (this.upgrade(), value.and_then(|v| v.str())) else {
+                return;
+            };
+            action.set_state(&choice.to_variant());
+            this.editor.set_note_sort_checked(match choice {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            });
+        });
+        let (action, editor) = (note_sort_checked.clone(), self.editor.clone());
+        self.note_menu_button
+            .connect_notify_local(Some("active"), move |button, _| {
+                if button.is_active() {
+                    let state = match editor.note_sort_checked() {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "standard",
+                    };
+                    action.set_state(&state.to_variant());
+                }
+            });
+        self.window.add_action(&note_sort_checked);
         self.window.add_action(&self.theme_action);
         self.connect_clipboard();
     }

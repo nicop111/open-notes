@@ -56,7 +56,9 @@ class NoteEditorViewModel(
     var legacyLocked by mutableStateOf(false)
         private set
 
-    private var sortChecked = false
+    /** The synced "sort checked items" setting, which notes without their own choice follow. */
+    var sortChecked by mutableStateOf(false)
+        private set
 
     /**
      * The document as last read from or written to the database. If the stored one differs when

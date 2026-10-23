@@ -122,6 +122,8 @@ pub struct Editor {
     zoom: Cell<f64>,
     /// Checking an item moves it to the end of its checklist (synced setting).
     sort_checked: Cell<bool>,
+    /// The note's own choice (`sortChecked` of the document); `None` follows the setting.
+    note_sort_checked: Cell<Option<bool>>,
     /// Find in note: the hits as character offsets and the current one.
     find: RefCell<(Vec<(i32, i32)>, usize)>,
     host: Rc<dyn EditorHost>,
@@ -252,6 +254,7 @@ impl Editor {
             images: RefCell::new(Vec::new()),
             zoom: Cell::new(1.0),
             sort_checked: Cell::new(false),
+            note_sort_checked: Cell::new(None),
             find: RefCell::new((Vec::new(), 0)),
             host,
         });
@@ -590,6 +593,30 @@ impl Editor {
         self.sort_checked.set(sort);
     }
 
+    /// The open note's own "sort checked items" choice; `None` follows the setting.
+    pub fn note_sort_checked(&self) -> Option<bool> {
+        self.note_sort_checked.get()
+    }
+
+    /// Changes the open note's choice (saved with the note); turning sorting on sorts its
+    /// checklists right away.
+    pub fn set_note_sort_checked(self: &Rc<Self>, sort: Option<bool>) {
+        if self.note_sort_checked.get() == sort {
+            return;
+        }
+        self.note_sort_checked.set(sort);
+        if self.sorts_checked() {
+            self.sort_all_checklists();
+        }
+        self.notify();
+    }
+
+    fn sorts_checked(&self) -> bool {
+        self.note_sort_checked
+            .get()
+            .unwrap_or(self.sort_checked.get())
+    }
+
     pub fn zoom(&self) -> f64 {
         self.zoom.get()
     }
@@ -790,6 +817,7 @@ impl Editor {
         self.tables.borrow_mut().clear();
         self.images.borrow_mut().clear();
         self.version.set(document.version);
+        self.note_sort_checked.set(document.sort_checked);
         *self.pending_marks.borrow_mut() = None;
         *self.pending_insert.borrow_mut() = None;
         *self.pending_unlist.borrow_mut() = None;
@@ -1083,6 +1111,7 @@ impl Editor {
         NoteDocument {
             version: self.version.get(),
             blocks,
+            sort_checked: self.note_sort_checked.get(),
         }
     }
 
@@ -1502,8 +1531,24 @@ impl Editor {
             let meta = this.line_meta(line);
             this.set_line_meta(line, LineMeta { checked, ..meta });
         });
-        if self.sort_checked.get() {
+        if self.sorts_checked() {
             self.sort_checklist(line);
+        }
+    }
+
+    /// Sorts every checklist of the note (after sorting was turned on for it).
+    fn sort_all_checklists(self: &Rc<Self>) {
+        let mut line = 0;
+        let mut in_list = false;
+        // Sorting keeps the number of lines, so the line numbers stay valid.
+        while line < self.buffer.line_count() {
+            let item = self.block_anchor_on_line(line).is_none()
+                && self.line_meta(line).style == BlockStyle::Checklist;
+            if item && !in_list {
+                self.sort_checklist(line);
+            }
+            in_list = item;
+            line += 1;
         }
     }
 

@@ -1371,6 +1371,344 @@
           }
         ]
       }
+    },
+    {
+      "name": "a note option changed on one side is kept",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ],
+        "sortChecked": true
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": true,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": true,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ],
+        "sortChecked": true
+      }
+    },
+    {
+      "name": "the remote side removing a note option wins when local left it alone",
+      "base": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ],
+        "sortChecked": true
+      },
+      "local": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ],
+        "sortChecked": true
+      },
+      "remote": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "blocks": [
+          {
+            "type": "text",
+            "id": "a",
+            "style": "title",
+            "content": {
+              "text": "Title",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "b",
+            "style": "checklist",
+            "content": {
+              "text": "milk",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          },
+          {
+            "type": "text",
+            "id": "c",
+            "style": "body",
+            "content": {
+              "text": "eggs",
+              "spans": []
+            },
+            "indent": 0,
+            "checked": false,
+            "collapsed": false
+          }
+        ]
+      }
     }
   ],
   "records": [

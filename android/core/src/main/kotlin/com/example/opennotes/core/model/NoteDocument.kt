@@ -13,6 +13,8 @@ import com.example.opennotes.ffi.encodeDocument
 data class NoteDocument(
     val version: Int = CURRENT_VERSION,
     val blocks: List<Block> = emptyList(),
+    /** The note's own "sort checked items" choice; `null` follows the setting. */
+    val sortChecked: Boolean? = null,
 ) {
     /** Derived values, computed once per (immutable) document by the core. */
     private val info: DocumentInfo by lazy { documentInfo(toFfi(), PREVIEW_LENGTH.toUInt()) }

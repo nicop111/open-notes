@@ -33,6 +33,10 @@ data class FocusRequest(val field: RichFieldState, val selection: TextRange, val
 class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Boolean = { false }) {
     val blocks = mutableStateListOf<EditorBlock>()
 
+    /** The note's own "sort checked items" choice; `null` follows the setting. */
+    var noteSortChecked by mutableStateOf<Boolean?>(null)
+        private set
+
     /** The field that currently has focus, used by the formatting toolbar. */
     var focusedField by mutableStateOf<RichFieldState?>(null)
         private set
@@ -61,13 +65,14 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
     }
 
     private fun load(document: NoteDocument) {
+        noteSortChecked = document.sortChecked
         blocks.clear()
         val loaded = document.blocks.map(EditorBlock::from)
         blocks.addAll(loaded.ifEmpty { listOf(TextEditorBlock(style = BlockStyle.Title)) })
         ensureTrailingParagraph()
     }
 
-    fun toDocument(): NoteDocument = NoteDocument(blocks = blocks.map { it.toBlock() })
+    fun toDocument(): NoteDocument = NoteDocument(blocks = blocks.map { it.toBlock() }, sortChecked = noteSortChecked)
 
     // region Focus
 
@@ -687,7 +692,25 @@ class EditorState(document: NoteDocument, private val sortCheckedItems: () -> Bo
 
     fun toggleChecked(block: TextEditorBlock) {
         block.checked = !block.checked
-        if (sortCheckedItems()) sortChecklistGroup(block)
+        if (sortsChecked()) sortChecklistGroup(block)
+        changed()
+    }
+
+    private fun sortsChecked() = noteSortChecked ?: sortCheckedItems()
+
+    /** Changes the note's own choice; turning sorting on sorts its checklists right away. */
+    fun chooseSortChecked(sort: Boolean?) {
+        if (sort == noteSortChecked) return
+        noteSortChecked = sort
+        if (sortsChecked()) {
+            var previous: EditorBlock? = null
+            for (block in blocks.toList()) {
+                val item = block is TextEditorBlock && block.style == BlockStyle.Checklist
+                val previousItem = previous is TextEditorBlock && previous.style == BlockStyle.Checklist
+                if (item && !previousItem) sortChecklistGroup(block as TextEditorBlock)
+                previous = block
+            }
+        }
         changed()
     }
 

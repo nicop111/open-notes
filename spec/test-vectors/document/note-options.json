@@ -1,0 +1,76 @@
+{
+  "description": "Note options: sortChecked is written when set (true or false) and omitted when missing.",
+  "input": {
+    "version": 1,
+    "sortChecked": false,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "o1",
+        "style": "title",
+        "content": {
+          "text": "Shopping"
+        }
+      },
+      {
+        "type": "text",
+        "id": "o2",
+        "style": "checklist",
+        "checked": true,
+        "content": {
+          "text": "Milk"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "o1",
+          "style": "title",
+          "content": {
+            "text": "Shopping",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "text",
+          "id": "o2",
+          "style": "checklist",
+          "content": {
+            "text": "Milk",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": true,
+          "collapsed": false
+        }
+      ],
+      "sortChecked": false
+    },
+    "title": "Shopping",
+    "plainText": "Shopping\nMilk",
+    "preview": "Milk",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 1,
+      "total": 1
+    },
+    "numbering": [
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false
+    ],
+    "markdown": "# Shopping\n\n- [x] Milk\n"
+  }
+}

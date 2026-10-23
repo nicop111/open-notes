@@ -432,19 +432,21 @@ fn current_version() -> i32 {
 
 /// The content of a note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NoteDocument {
     #[serde(default = "current_version")]
     pub version: i32,
     #[serde(default)]
     pub blocks: Vec<Block>,
+    /// Whether checked checklist items of this note move to the end of their list; `None`
+    /// follows the `sortCheckedItems` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_checked: Option<bool>,
 }
 
 impl Default for NoteDocument {
     fn default() -> Self {
-        NoteDocument {
-            version: CURRENT_VERSION,
-            blocks: Vec::new(),
-        }
+        NoteDocument::new(Vec::new())
     }
 }
 
@@ -453,6 +455,7 @@ impl NoteDocument {
         NoteDocument {
             version: CURRENT_VERSION,
             blocks,
+            sort_checked: None,
         }
     }
 
@@ -514,6 +517,7 @@ impl NoteDocument {
         NoteDocument {
             version: self.version,
             blocks,
+            sort_checked: self.sort_checked,
         }
     }
 
@@ -533,6 +537,7 @@ impl NoteDocument {
         NoteDocument {
             version: self.version,
             blocks,
+            sort_checked: self.sort_checked,
         }
     }
 }

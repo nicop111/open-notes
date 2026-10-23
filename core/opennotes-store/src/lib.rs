@@ -902,6 +902,7 @@ impl Store {
             &NoteDocument {
                 version: document.version,
                 blocks,
+                sort_checked: document.sort_checked,
             },
         )
     }

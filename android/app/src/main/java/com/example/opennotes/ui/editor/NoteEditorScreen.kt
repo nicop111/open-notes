@@ -5,9 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
 import android.widget.Toast
-import com.example.opennotes.core.model.BackupManifest
-import com.example.opennotes.core.model.noteIdFromLink
-import com.example.opennotes.ui.common.NotePickerSheet
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -16,14 +13,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.Surface
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,34 +26,31 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.outlined.Lock
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -70,7 +61,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -78,6 +71,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,19 +79,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.opennotes.OpenNotesApp
+import com.example.opennotes.core.model.BackupManifest
+import com.example.opennotes.core.model.noteIdFromLink
 import com.example.opennotes.ui.common.FolderPickerSheet
+import com.example.opennotes.ui.common.NotePickerSheet
 import com.example.opennotes.ui.common.formatFullDate
-import com.example.opennotes.ui.common.shareAttachment
 import com.example.opennotes.ui.common.openAttachment
+import com.example.opennotes.ui.common.shareAttachment
 import com.example.opennotes.ui.drawing.DrawingDialog
 import com.example.opennotes.ui.scan.DocumentScannerDialog
 import kotlinx.coroutines.launch
@@ -122,6 +127,7 @@ fun NoteEditorScreen(
     var showFormatting by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
+    var showSortChecked by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDrawing by remember { mutableStateOf(false) }
     /** Attachment id and image model of the photo shown full screen. */
@@ -238,6 +244,17 @@ fun NoteEditorScreen(
                                     state.startSelection()
                                     showFormatting = true
                                 },
+                            )
+                            if (state != null) DropdownMenuItem(
+                                text = { Text("Sort checked items") },
+                                leadingIcon = { Icon(Icons.Outlined.Checklist, null) },
+                                trailingIcon = {
+                                    Text(
+                                        when (state.noteSortChecked) { true -> "On"; false -> "Off"; null -> "Standard" },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = { menuOpen = false; showSortChecked = true },
                             )
                             if (!isLocked) DropdownMenuItem(
                                 text = { Text("Duplicate") },
@@ -396,6 +413,14 @@ fun NoteEditorScreen(
         }
     }
 
+    if (showSortChecked && state != null) {
+        SortCheckedDialog(
+            current = state.noteSortChecked,
+            standard = vm.sortChecked,
+            onPick = { state.chooseSortChecked(it); showSortChecked = false },
+            onDismiss = { showSortChecked = false },
+        )
+    }
     if (showMove) {
         FolderPickerSheet(
             currentFolderId = note?.folderId,
@@ -607,5 +632,42 @@ private fun LinkDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Strin
             if (initial.isNotEmpty()) TextButton(onClick = { onConfirm(null) }) { Text("Remove") }
             else TextButton(onClick = onDismiss) { Text("Cancel") }
         },
+    )
+}
+
+/** The note's own "sort checked items" choice: the setting ("Standard"), off or on. */
+@Composable
+private fun SortCheckedDialog(current: Boolean?, standard: Boolean, onPick: (Boolean?) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sort checked items") },
+        text = {
+            Column {
+                Text(
+                    "Move checked items to the bottom of their checklist in this note – handy for a shopping list, " +
+                        "but not for every list.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                for ((value, label) in listOf(
+                    null to "Standard (Settings: ${if (standard) "on" else "off"})",
+                    false to "Off",
+                    true to "On",
+                )) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(current == value, role = Role.RadioButton) { onPick(value) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(current == value, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }

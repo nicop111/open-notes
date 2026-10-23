@@ -24,9 +24,15 @@ types** when re-saving a note, so that older clients do not destroy content writ
 ```json
 {
   "version": 1,
-  "blocks": [ Block, ... ]
+  "blocks": [ Block, ... ],
+  "sortChecked": true
 }
 ```
+
+`sortChecked` (optional) – the note's own choice for moving checked checklist items to the end of
+their list: `true` on, `false` off, missing (or `null`) follows the `sortCheckedItems`
+[setting](#settings). Apps offer it per note as "Standard / Off / On". Writers omit it when it is
+missing.
 
 `version` is the document format version. A client that sees a higher version than it knows
 should open the note read-only (v1 Android currently opens it and preserves unknown parts).
