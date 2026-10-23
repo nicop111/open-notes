@@ -46,7 +46,7 @@ The first start may take a minute while Caddy gets the certificate.
 
 ## First account and devices
 
-1. In the Open Notes app, open **Sync** (Android: Settings → Sync, desktop: main menu → Sync…).
+1. In the Open Notes app, open **Sync** (Android: Settings → Sync, desktop: gear button → Sync).
 2. Enter `https://notes.example.org` and a username, choose **Create an account** and paste
    the invite code from the log.
 3. The app shows a **recovery passphrase** of 12 words, once. Write it down and keep it safe:
