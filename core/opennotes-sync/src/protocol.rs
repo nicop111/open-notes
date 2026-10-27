@@ -196,6 +196,35 @@ pub struct StaleResponse {
     pub more: bool,
 }
 
+/// `GET /v1/account/storage`: what the account stores on the server (spec/SYNC.md, "Storage
+/// and quotas").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageResponse {
+    pub used: StorageParts,
+    #[serde(default)]
+    pub count: StorageParts,
+    /// Bytes the account may store; `None` = no limit.
+    #[serde(default)]
+    pub limit: Option<u64>,
+}
+
+/// Bytes (or numbers) of records (envelopes: text) and blobs (attachments: images and files).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageParts {
+    #[serde(default)]
+    pub records: u64,
+    #[serde(default)]
+    pub blobs: u64,
+}
+
+impl StorageParts {
+    pub fn total(&self) -> u64 {
+        self.records + self.blobs
+    }
+}
+
 /// Most stale envelopes or blob ids in one answer.
 pub const MAX_STALE: usize = 100;
 
@@ -366,6 +395,8 @@ pub mod error_code {
     /// Push result: the envelope does not use the current key version.
     pub const STALE_KEY: &str = "stale_key";
     pub const UPGRADE_REQUIRED: &str = "upgrade_required";
+    /// The write would make the account's storage grow beyond its limit (507 for blobs).
+    pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
 }
 
 /// Messages on the `/v1/events` WebSocket, server → client.

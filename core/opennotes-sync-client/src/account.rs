@@ -177,6 +177,11 @@ pub fn devices(store: &dyn SyncStorage) -> Result<Vec<DeviceInfo>> {
     Ok(account_info(store)?.devices)
 }
 
+/// What the account stores on the server and its limit (spec/SYNC.md, "Storage and quotas").
+pub fn storage_usage(store: &dyn SyncStorage) -> Result<opennotes_sync::protocol::StorageResponse> {
+    client(store)?.1.storage()
+}
+
 /// Removes another device (any device may, but not the administrator device). It can't sync any
 /// more; offer
 /// [`regenerate`] afterwards so it can't read what is stored on the server from then on.

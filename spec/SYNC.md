@@ -130,8 +130,8 @@ response fields.
 **Errors**: HTTP status plus `{ "error": "<code>", "message": "…" }`. Codes: `bad_request` (400),
 `unauthorized` (401: missing/invalid token or wrong credentials), `forbidden` (403),
 `not_found` (404), `username_taken` (409), `registration_closed` (403), `invalid_invite` (403),
-`too_large` (413), `rate_limited` (429, with `Retry-After`), `unsupported` (400/422),
-`internal` (500). Clients treat unknown codes by status.
+`too_large` (413), `quota_exceeded` (507, [Storage and quotas](#storage-and-quotas)),
+`rate_limited` (429, with `Retry-After`), `unsupported` (400/422), `internal` (500). Clients treat unknown codes by status.
 
 ### Server and accounts
 
@@ -152,6 +152,7 @@ response fields.
 | `POST /v1/account/rotate` | `{ "authKey", "keyring", "keyVersion", "keyBoxes": { deviceId: keyBox } }` → 204. Admin device only, see [Key rotation](#key-rotation). |
 | `PUT /v1/account/key-boxes` | `{ "keyVersion", "keyBoxes": { deviceId: keyBox } }` → 204. Admin device only: replaces every device's box without a new key (drops old keys after re-encryption). `keyVersion` must be the current one, and every device needs a box. |
 | `GET /v1/account/stale` | → `{ "envelopes": [ … ], "blobs": [ id … ], "more" }`: up to 100 envelopes and 100 blob ids still encrypted with an older key. |
+| `GET /v1/account/storage` | → `{ "used": { "records", "blobs" }, "count": { "records", "blobs" }, "limit" }`, see [Storage and quotas](#storage-and-quotas). |
 | `POST /v1/invites` | server admin only, `{ "expiresInDays"? }` → `{ "code", "expiresAt" }` |
 
 A **session** response is `{ "accountId", "deviceId", "token", "adminDevice", "serverAdmin" }`.
@@ -235,6 +236,33 @@ and retry), `upgrade_required` (protocol 1 client).
 | `PUT /v1/blobs/{id}` | Body: the encrypted blob (`application/octet-stream`). 201 = stored, 200 = existed already (the body is ignored). With `?replace=true` an existing blob is overwritten (key rotation only). 413 if larger than the server's limit (default 100 MiB). The server reads the blob's `keyVersion` from its first 4 bytes. |
 | `GET /v1/blobs/{id}` | 200 with the blob, 404 if missing (not uploaded yet, or deleted). |
 | `HEAD /v1/blobs/{id}` | 200 / 404. |
+
+### Storage and quotas
+
+The server counts what an account stores in two parts it can tell apart without reading
+anything: **records** (the ciphertext bytes of all envelopes – notes, folders, settings, clips,
+attachment records, tombstones) and **blobs** (the encrypted attachment bytes – images and
+other files). `GET /v1/account/storage` answers
+
+```json
+{ "used": { "records": 81234, "blobs": 52428800 }, "count": { "records": 412, "blobs": 37 },
+  "limit": 1073741824 }
+```
+
+in bytes; `limit` is `null` when the account has no limit. Clients show records as "text" and
+blobs as "images and files" (the server can't tell images from other files; a client may split
+the blobs further with its own attachment records).
+
+- **Limit**: per account, set by the server operator (`opennotes-server quota <username>
+  <size | none | default>`); accounts without their own limit get the server's default
+  (`OPENNOTES_DEFAULT_QUOTA`, no limit unless set). Changing it never deletes data.
+- **Enforcement**: a write that makes the account's usage grow beyond its limit is refused – a
+  pushed envelope gets `rejected` with `error: "quota_exceeded"`, a blob upload
+  `507 quota_exceeded`. Writes that keep the size or shrink it (tombstones, smaller versions)
+  and blob replacement during key rotation are always accepted, so a full account can still
+  delete. An account over its limit (the limit was lowered) keeps all its data.
+- Clients keep refused changes and retry them on later passes (after the user deleted
+  something or the limit was raised) and tell the user that the cloud storage is full.
 
 ### Pairing
 
@@ -643,7 +671,8 @@ Lossless and lossy combine: a scaled-down JPEG can still be Lepton-compressed fo
    batching vs. latency.
 4. Background sync on Android: periodic only, or UnifiedPush as an optional add-on?
 5. An official hosted instance (and who runs/pays for it); admin web UI.
-6. Default quotas (storage, attachment size) and whether self-hosters can change them per user.
+6. Default quotas: storage limits per account exist (decision 0014); a default for an official
+   hosted instance and limits on the number of records/blobs are open.
 7. Tombstone garbage collection (after all devices have seen them).
 8. Attachment compression: lossless recompression of JPEG/PNG blobs is planned; whether photos
    should also be scaled down, and which variant – see

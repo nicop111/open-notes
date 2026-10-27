@@ -845,3 +845,73 @@ fn large_push_requests_are_accepted() {
     );
     assert_eq!(status, 200, "{body}");
 }
+
+#[test]
+fn storage_usage_and_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(opennotes_server::config::Config {
+        default_quota: Some(20_000),
+        ..testing::config(dir.path())
+    });
+    let anon = Client::new(&server);
+    let creds = credentials();
+    let (_, session) = register(&anon, "ann", &creds, None);
+    let client = anon.with_token(&token(&session));
+
+    let (status, body) = client.get("/v1/account/storage");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["limit"], 20_000);
+    assert_eq!(body["used"]["records"], 0);
+
+    // Random text does not compress, so the envelopes keep their size.
+    let text = |bytes: usize| -> String {
+        opennotes_core::crypto::random_bytes(bytes / 2)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let small = format!(r#"{{"id":"n1","text":"{}"}}"#, text(1_000));
+    let (_, body) = client.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&creds.keyring, "note", "n1", 0, &small)] }),
+    );
+    assert_eq!(body["results"][0]["status"], "ok", "{body}");
+    let big = format!(r#"{{"id":"n2","text":"{}"}}"#, text(60_000));
+    let (_, body) = client.post(
+        "/v1/records",
+        json!({ "envelopes": [snapshot(&creds.keyring, "note", "n2", 0, &big)] }),
+    );
+    assert_eq!(body["results"][0]["status"], "rejected", "{body}");
+    assert_eq!(body["results"][0]["error"], "quota_exceeded", "{body}");
+
+    // Blobs: refused beyond the limit (507).
+    let mut blob = vec![0, 0, 0, 1];
+    blob.extend(opennotes_core::crypto::random_bytes(25_000));
+    assert_eq!(client.put_bytes("/v1/blobs/a1", &blob), 507);
+    assert_eq!(client.put_bytes("/v1/blobs/a2", &blob[..5_000]), 201);
+
+    let (_, body) = client.get("/v1/account/storage");
+    assert!(body["used"]["records"].as_u64().unwrap() > 1_000, "{body}");
+    assert_eq!(body["used"]["blobs"], 5_000);
+    assert_eq!(body["count"]["records"], 1);
+    assert_eq!(body["count"]["blobs"], 1);
+
+    // A full account can still delete: a tombstone is smaller than the note.
+    let tombstone = serde_json::to_value(
+        envelope::seal_snapshot(
+            &creds.keyring,
+            &SnapshotInput {
+                record_type: "note",
+                id: "n1",
+                base_revision: 1,
+                deleted: true,
+                expires_at: None,
+                record_json: r#"{"id":"n1","deletedAt":1}"#,
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (_, body) = client.post("/v1/records", json!({ "envelopes": [tombstone] }));
+    assert_eq!(body["results"][0]["status"], "ok", "{body}");
+}

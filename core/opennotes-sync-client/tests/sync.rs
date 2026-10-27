@@ -846,3 +846,35 @@ fn regenerating_moves_everything_to_a_new_key() {
     let devices = account::devices(&b.store).unwrap();
     assert!(devices.iter().find(|d| d.current).unwrap().admin);
 }
+
+#[test]
+fn a_full_cloud_storage_keeps_changes_on_the_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(opennotes_server::config::Config {
+        default_quota: Some(50_000),
+        ..testing::config(dir.path())
+    });
+    let mut a = device();
+    register(&mut a.store, &server.url);
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Small"))
+        .unwrap();
+    // A photo larger than the whole storage: its record and blob wait on the device.
+    let photo = crypto::random_bytes(60_000);
+    a.store
+        .add_attachment(&note, &photo, "image/jpeg", "big.jpg", None, None)
+        .unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert!(report.storage_full, "{report:?}");
+    assert!(report.pushed >= 1, "the note went out: {report:?}");
+
+    let usage = account::storage_usage(&a.store).unwrap();
+    assert_eq!(usage.limit, Some(50_000));
+    assert_eq!(usage.used.blobs, 0);
+    assert!(usage.used.records > 0);
+    assert!(a.store.dirty_count().unwrap() > 0, "the attachment is still to be sent");
+
+    // Still full on the next pass, but nothing breaks.
+    assert!(sync_once(&mut a.store).unwrap().storage_full);
+}

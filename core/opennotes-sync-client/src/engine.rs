@@ -34,6 +34,9 @@ pub struct SyncReport {
     pub changed: Vec<(String, String)>,
     /// Records the server refused or envelopes that could not be read; sync goes on without them.
     pub problems: Vec<String>,
+    /// The account's cloud storage is full: some changes stayed on this device (they go out
+    /// on a later pass once there is space).
+    pub storage_full: bool,
 }
 
 impl SyncReport {
@@ -125,7 +128,16 @@ fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
         for record in outgoing.iter().filter(|r| r.needs_blob) {
             if let Some(bytes) = store.attachment_bytes(&record.id)? {
                 let blob = envelope::seal_blob(&key, &record.id, &bytes)?;
-                client.put_blob(&record.id, &blob)?;
+                match client.put_blob(&record.id, &blob) {
+                    Err(SyncError::Server { code, .. }) if code == error_code::QUOTA_EXCEEDED => {
+                        // No room for the bytes: the record waits too (it must not arrive
+                        // without its blob).
+                        report.storage_full = true;
+                        refused.insert((record.record_type.clone(), record.id.clone()));
+                        continue;
+                    }
+                    result => result?,
+                }
                 store.set_record_state(
                     record_type::ATTACHMENT,
                     &record.id,
@@ -136,6 +148,14 @@ fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                 )?;
                 report.blobs_uploaded += 1;
             }
+        }
+        let outgoing: Vec<_> = outgoing
+            .into_iter()
+            .filter(|r| !refused.contains(&(r.record_type.clone(), r.id.clone())))
+            .collect();
+        if outgoing.is_empty() {
+            // All waiting for room; the next round takes the records after them.
+            continue;
         }
         let envelopes = outgoing
             .iter()
@@ -190,6 +210,10 @@ fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                         refused.insert((record.record_type.clone(), record.id.clone()));
                     }
                     key = keyring(store)?;
+                }
+                PushResult::Rejected { error, .. } if error == error_code::QUOTA_EXCEEDED => {
+                    report.storage_full = true;
+                    refused.insert((record.record_type.clone(), record.id.clone()));
                 }
                 PushResult::Rejected { error, message } => {
                     refused.insert((record.record_type.clone(), record.id.clone()));

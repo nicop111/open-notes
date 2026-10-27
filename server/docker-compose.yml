@@ -17,6 +17,7 @@ services:
       OPENNOTES_PUBLIC_URL: https://${OPENNOTES_DOMAIN:?set OPENNOTES_DOMAIN in .env}
       OPENNOTES_REGISTRATION: ${OPENNOTES_REGISTRATION:-invite}
       OPENNOTES_MAX_BLOB_BYTES: ${OPENNOTES_MAX_BLOB_BYTES:-104857600}
+      OPENNOTES_DEFAULT_QUOTA: ${OPENNOTES_DEFAULT_QUOTA:-}
       OPENNOTES_LOG: ${OPENNOTES_LOG:-info}
     volumes:
       - ./data:/data            # SQLite database + encrypted blobs (back this up)

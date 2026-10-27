@@ -144,6 +144,13 @@ pub enum PairingField {
     Request,
 }
 
+/// Bytes and counts of an account's records and blobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StorageResponseParts {
+    pub bytes: opennotes_sync::protocol::StorageParts,
+    pub count: opennotes_sync::protocol::StorageParts,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub accounts: i64,
@@ -212,12 +219,15 @@ pub trait Storage: Send + Sync + 'static {
 
     /// Compare-and-swap writes in one transaction. Invalid envelopes arrive as `Err` with their
     /// rejection and are passed through; envelopes of an older key version are rejected with
-    /// `stale_key`. Returns one result per envelope and the account's seq.
+    /// `stale_key`. With a `limit` (bytes), envelopes that would make the account's usage grow
+    /// beyond it are rejected with `quota_exceeded`. Returns one result per envelope and the
+    /// account's seq.
     fn push(
         &self,
         account_id: &str,
         envelopes: Vec<Result<IncomingEnvelope, PushResult>>,
         now: i64,
+        limit: Option<u64>,
     ) -> StorageResult<(Vec<PushResult>, i64)>;
     /// Records written after `after`, without those expired at `now`.
     fn pull(
@@ -245,6 +255,14 @@ pub trait Storage: Send + Sync + 'static {
         now: i64,
     ) -> StorageResult<()>;
     fn remove_blob(&self, account_id: &str, id: &str) -> StorageResult<()>;
+
+    /// What the account stores (spec/SYNC.md, "Storage and quotas").
+    fn usage(&self, account_id: &str) -> StorageResult<StorageResponseParts>;
+    /// The account's own limit: `None` = the server default, `Some(None)` = no limit.
+    fn quota(&self, account_id: &str) -> StorageResult<Option<Option<u64>>>;
+    /// Sets the limit of the account with this username (`None` = the server default,
+    /// `Some(None)` = no limit); false if there is no such account.
+    fn set_quota(&self, username: &str, quota: Option<Option<u64>>) -> StorageResult<bool>;
 
     /// Opens a pairing (replacing any other of the account) and returns it.
     fn create_pairing(

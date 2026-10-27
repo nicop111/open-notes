@@ -46,6 +46,8 @@ pub struct Config {
     pub min_kdf: KdfParams,
     /// Argon2id cost of the server-side hash of auth keys.
     pub auth_hash: KdfParams,
+    /// Storage limit of accounts without their own (`opennotes-server quota`); `None` = none.
+    pub default_quota: Option<u64>,
 }
 
 pub const DEFAULT_MAX_BLOB_BYTES: u64 = 100 * 1024 * 1024;
@@ -71,6 +73,7 @@ impl Config {
             max_blob_bytes: DEFAULT_MAX_BLOB_BYTES,
             min_kdf: KdfParams::MINIMUM,
             auth_hash: AUTH_HASH_PARAMS,
+            default_quota: None,
         }
     }
 
@@ -104,8 +107,37 @@ impl Config {
                 .parse()
                 .map_err(|_| format!("OPENNOTES_MAX_BLOB_BYTES '{max}' is not a number"))?;
         }
+        if let Some(quota) = get("OPENNOTES_DEFAULT_QUOTA") {
+            config.default_quota = parse_size(&quota)
+                .map_err(|e| format!("OPENNOTES_DEFAULT_QUOTA: {e}"))?;
+        }
         Ok(config)
     }
+}
+
+/// A storage size like `500M`, `5G`, `1.5GiB` or `1048576` (binary units: K = 1024 bytes);
+/// `none` or `unlimited` = no limit.
+pub fn parse_size(text: &str) -> Result<Option<u64>, String> {
+    let text = text.trim().to_ascii_lowercase();
+    if text == "none" || text == "unlimited" {
+        return Ok(None);
+    }
+    let digits = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let factor: u64 = match unit.trim().trim_end_matches("ib").trim_end_matches('b') {
+        "" => 1,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        "t" => 1 << 40,
+        _ => return Err(format!("'{text}' is not a size like 500M or 5G")),
+    };
+    let number: f64 = number
+        .parse()
+        .map_err(|_| format!("'{text}' is not a size like 500M or 5G"))?;
+    Ok(Some((number * factor as f64) as u64))
 }
 
 /// `sqlite:///abs/path`, `sqlite://relative/path` or a plain path.
@@ -147,6 +179,16 @@ mod tests {
             config.public_url.as_deref(),
             Some("https://notes.example.org")
         );
+    }
+
+    #[test]
+    fn parses_sizes() {
+        assert_eq!(parse_size("1048576"), Ok(Some(1 << 20)));
+        assert_eq!(parse_size("500M"), Ok(Some(500 << 20)));
+        assert_eq!(parse_size("5 GB"), Ok(Some(5 << 30)));
+        assert_eq!(parse_size("1.5GiB"), Ok(Some(3 << 29)));
+        assert_eq!(parse_size("none"), Ok(None));
+        assert!(parse_size("lots").is_err());
     }
 
     #[test]

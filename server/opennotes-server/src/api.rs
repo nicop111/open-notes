@@ -25,7 +25,7 @@ use opennotes_sync::protocol::{
     MAX_PUSH_ENVELOPES, MAX_STALE, PAIRING_LIFETIME_MS, PAIRING_TICKET_HEADER, PairingCreated,
     PairingRequestBody, PairingSession, PairingState, PairingUsername, PakeBody, PreloginRequest,
     PullResponse, PushRequest, PushResponse, PushResult, RegisterRequest, ReplaceKeyBoxesRequest,
-    RotateRequest, ServerMessage, SessionResponse, SetAdminRequest, StaleResponse, TakeoverRequest,
+    RotateRequest, ServerMessage, SessionResponse, SetAdminRequest, StaleResponse, StorageResponse, TakeoverRequest,
     error_code,
 };
 use serde::Deserialize;
@@ -63,6 +63,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/account/rotate", post(rotate))
         .route("/account/key-boxes", put(replace_key_boxes))
         .route("/account/stale", get(stale))
+        .route("/account/storage", get(account_storage))
         .route(
             "/devices/current/key-box",
             get(own_key_box).put(set_own_key_box),
@@ -657,6 +658,28 @@ async fn replace_key_boxes(
     }
 }
 
+/// The account's storage limit: its own, or the server's default (spec/SYNC.md, "Storage and
+/// quotas").
+async fn storage_limit(state: &Arc<AppState>, account_id: &str) -> ApiResult<Option<u64>> {
+    let account_id = account_id.to_owned();
+    let own = storage(state, move |s| s.quota(&account_id)).await?;
+    Ok(own.unwrap_or(state.config.default_quota))
+}
+
+async fn account_storage(
+    State(state): AppStateRef,
+    authed: Authed,
+) -> ApiResult<Json<StorageResponse>> {
+    let limit = storage_limit(&state, &authed.account.id).await?;
+    let account_id = authed.account.id.clone();
+    let usage = storage(&state, move |s| s.usage(&account_id)).await?;
+    Ok(Json(StorageResponse {
+        used: usage.bytes,
+        count: usage.count,
+        limit,
+    }))
+}
+
 async fn stale(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<StaleResponse>> {
     let response = storage(&state, move |s| {
         s.stale(
@@ -802,8 +825,10 @@ async fn push(
             _ => None,
         })
         .collect();
+    let limit = storage_limit(&state, &authed.account.id).await?;
     let account_id = authed.account.id.clone();
-    let (results, seq) = storage(&state, move |s| s.push(&account_id, incoming, now_ms())).await?;
+    let (results, seq) =
+        storage(&state, move |s| s.push(&account_id, incoming, now_ms(), limit)).await?;
     let mut accepted = false;
     for (result, tombstone) in results.iter().zip(tombstones) {
         if let PushResult::Ok { .. } = result {
@@ -880,6 +905,32 @@ async fn put_blob(
     if declared.is_some_and(|len| len > max) {
         return Err(too_large());
     }
+    // New blobs count against the account's limit; replacing one (key rotation) does not grow it.
+    let limit = match query.replace {
+        true => None,
+        false => storage_limit(&state, &authed.account.id).await?,
+    };
+    let used = match limit {
+        Some(_) => {
+            let account_id = authed.account.id.clone();
+            storage(&state, move |s| s.usage(&account_id))
+                .await?
+                .bytes
+                .total()
+        }
+        None => 0,
+    };
+    let over = |size: u64| limit.is_some_and(|limit| used + size > limit);
+    let quota_exceeded = || {
+        ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            error_code::QUOTA_EXCEEDED,
+            format!("the account may store {} bytes", limit.unwrap_or_default()),
+        )
+    };
+    if declared.is_some_and(over) {
+        return Err(quota_exceeded());
+    }
     let stream = request.into_body().into_data_stream();
     match state
         .blobs
@@ -889,6 +940,11 @@ async fn put_blob(
         PutOutcome::Existed => Ok(StatusCode::OK),
         PutOutcome::TooLarge => Err(too_large()),
         PutOutcome::Malformed => Err(ApiError::bad_request("a blob starts with its key version")),
+        PutOutcome::Created { size, .. } if over(size) => {
+            // Sent without a length: checked after receiving it.
+            state.blobs.delete(&authed.account.id, &id).await?;
+            Err(quota_exceeded())
+        }
         PutOutcome::Created { size, key_version } => {
             let account_id = authed.account.id.clone();
             storage(&state, move |s| {

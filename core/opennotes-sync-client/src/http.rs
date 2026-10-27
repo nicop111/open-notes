@@ -220,6 +220,11 @@ impl HttpClient {
         self.get("/account/stale")
     }
 
+    /// What the account stores on the server and its limit (spec/SYNC.md, "Storage and quotas").
+    pub fn storage(&self) -> Result<StorageResponse> {
+        self.get("/account/storage")
+    }
+
     pub fn create_pairing(&self) -> Result<PairingCreated> {
         self.post("/pairings", &serde_json::json!({}))
     }

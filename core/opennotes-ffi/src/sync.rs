@@ -444,6 +444,8 @@ pub struct SyncReport {
     pub blobs_downloaded: u32,
     pub changed: Vec<ChangedRecord>,
     pub problems: Vec<String>,
+    /// The cloud storage is full; some changes stayed on this device.
+    pub storage_full: bool,
 }
 
 impl From<client::SyncReport> for SyncReport {
@@ -460,6 +462,7 @@ impl From<client::SyncReport> for SyncReport {
                 .map(|(record_type, id)| ChangedRecord { record_type, id })
                 .collect(),
             problems: r.problems,
+            storage_full: r.storage_full,
         }
     }
 }
@@ -564,6 +567,29 @@ pub fn sync_logout(store: Arc<dyn SyncStore>) -> SyncResult<()> {
 #[uniffi::export]
 pub fn sync_once(store: Arc<dyn SyncStore>) -> SyncResult<SyncReport> {
     Ok(client::sync_once(&mut Adapter(store))?.into())
+}
+
+/// What the account stores on the server (spec/SYNC.md, "Storage and quotas"): bytes of
+/// records (text) and blobs (images and files), and the limit (`None` = no limit).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncStorageUsage {
+    pub text_bytes: u64,
+    pub file_bytes: u64,
+    pub records: u64,
+    pub files: u64,
+    pub limit: Option<u64>,
+}
+
+#[uniffi::export]
+pub fn sync_storage_usage(store: Arc<dyn SyncStore>) -> SyncResult<SyncStorageUsage> {
+    let usage = client::account::storage_usage(&Adapter(store))?;
+    Ok(SyncStorageUsage {
+        text_bytes: usage.used.records,
+        file_bytes: usage.used.blobs,
+        records: usage.count.records,
+        files: usage.count.blobs,
+        limit: usage.limit,
+    })
 }
 
 #[uniffi::export]

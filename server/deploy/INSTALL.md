@@ -99,6 +99,7 @@ missing; nothing typed since the backup is lost.
 | `OPENNOTES_REGISTRATION` | `invite` | `invite` (needs a code), `open` (anyone can sign up) or `closed`. |
 | `OPENNOTES_VERSION` | from the package | The image tag to run. |
 | `OPENNOTES_MAX_BLOB_BYTES` | 100 MiB | Largest attachment. |
+| `OPENNOTES_DEFAULT_QUOTA` | no limit | Storage per account, e.g. `2G`. One account: `docker compose exec opennotes /opennotes-server quota <username> 10G` (or `none`, `default`; without a size it shows limit and usage). |
 | `OPENNOTES_LOG` | `info` | Log level, e.g. `debug`. |
 
 After changing `.env`: `docker compose up -d`.

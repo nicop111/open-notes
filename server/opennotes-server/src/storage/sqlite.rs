@@ -10,13 +10,18 @@ use opennotes_sync::protocol::{PullResponse, PushResult, StaleResponse, error_co
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::{
+    StorageResponseParts,
     Account, Device, IncomingEnvelope, NewAccount, NewDevice, Pairing, PairingField, PairingSide,
     Stats, Storage, StorageError, StorageResult, StoredKeyBox, envelope_from_row,
 };
 
 /// Version 3 = protocol 2 (decision 0011). Older databases hold protocol 1 accounts, which
 /// can't be used any more: opening one starts empty (see [`SqliteStorage::was_reset`]).
-const SCHEMA_VERSION: i32 = 3;
+/// Version 4 adds `accounts.quota_bytes` (decision 0014); a version 3 database is upgraded in
+/// place.
+const SCHEMA_VERSION: i32 = 4;
+/// The oldest schema that is upgraded instead of emptied.
+const PROTOCOL_2_SCHEMA: i32 = 3;
 const SCHEMA: &str = "
 CREATE TABLE meta (
     key TEXT PRIMARY KEY NOT NULL,
@@ -31,7 +36,8 @@ CREATE TABLE accounts (
     admin_device_id TEXT,
     server_admin INTEGER NOT NULL DEFAULT 0,
     seq INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    quota_bytes INTEGER
 );
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
@@ -116,6 +122,34 @@ fn row_envelope(r: &Row) -> rusqlite::Result<opennotes_sync::protocol::Envelope>
         r.get(7)?,
         &r.get::<_, Vec<u8>>(8)?,
     ))
+}
+
+/// Bytes behind padded standard Base64 (the stored ciphertext of an envelope).
+fn base64_decoded_len(text: &str) -> usize {
+    let padding = text.bytes().rev().take_while(|b| *b == b'=').count();
+    (text.len() / 4 * 3).saturating_sub(padding)
+}
+
+/// Bytes and counts of an account's records (envelope ciphertexts) and blobs.
+fn usage(c: &Connection, account_id: &str) -> rusqlite::Result<StorageResponseParts> {
+    let (records, record_bytes): (i64, i64) = c.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(ciphertext)), 0) FROM records WHERE account_id = ?1",
+        [account_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (blobs, blob_bytes): (i64, i64) = c.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM blobs WHERE account_id = ?1",
+        [account_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let parts = |records: i64, blobs: i64| opennotes_sync::protocol::StorageParts {
+        records: records as u64,
+        blobs: blobs as u64,
+    };
+    Ok(StorageResponseParts {
+        bytes: parts(record_bytes, blob_bytes),
+        count: parts(records, blobs),
+    })
 }
 
 /// `last_seen_at` is written at most this often per device.
@@ -206,8 +240,14 @@ impl SqliteStorage {
                 "the database was created by a newer opennotes-server".into(),
             ));
         }
-        let was_reset = version > 0 && version < SCHEMA_VERSION;
-        if version < SCHEMA_VERSION {
+        let was_reset = version > 0 && version < PROTOCOL_2_SCHEMA;
+        if version == PROTOCOL_2_SCHEMA {
+            conn.execute_batch(&format!(
+                "BEGIN; ALTER TABLE accounts ADD COLUMN quota_bytes INTEGER; \
+                 PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))
+            .map_err(db)?;
+        } else if version < SCHEMA_VERSION {
             conn.execute_batch(&format!(
                 "BEGIN; {OLD_TABLES} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"
             ))
@@ -565,9 +605,14 @@ impl Storage for SqliteStorage {
         account_id: &str,
         envelopes: Vec<Result<IncomingEnvelope, PushResult>>,
         now: i64,
+        limit: Option<u64>,
     ) -> StorageResult<(Vec<PushResult>, i64)> {
         self.with(|c| {
             let tx = c.transaction()?;
+            let mut used = match limit {
+                Some(_) => usage(&tx, account_id)?.bytes.total() as i64,
+                None => 0,
+            };
             let (mut seq, key_version): (i64, u32) = tx.query_row(
                 "SELECT seq, key_version FROM accounts WHERE id = ?1",
                 [account_id],
@@ -619,6 +664,22 @@ impl Storage for SqliteStorage {
                     results.push(PushResult::Conflict { current });
                     continue;
                 }
+                // Only growth counts against the limit: shrinking writes (tombstones) pass.
+                let old_size = current
+                    .as_ref()
+                    .map_or(0, |c| base64_decoded_len(&c.ciphertext) as i64);
+                let growth = e.ciphertext.len() as i64 - old_size;
+                if let Some(limit) = limit
+                    && growth > 0
+                    && used + growth > limit as i64
+                {
+                    results.push(PushResult::Rejected {
+                        error: error_code::QUOTA_EXCEEDED.into(),
+                        message: format!("the account may store {limit} bytes"),
+                    });
+                    continue;
+                }
+                used += growth;
                 seq += 1;
                 tx.execute(
                     "INSERT INTO records (account_id, type, id, kind, revision, key_version, deleted, server_seq, ciphertext, updated_at, expires_at) \
@@ -878,6 +939,33 @@ impl Storage for SqliteStorage {
         })
     }
 
+    fn usage(&self, account_id: &str) -> StorageResult<StorageResponseParts> {
+        self.with(|c| usage(c, account_id))
+    }
+
+    fn quota(&self, account_id: &str) -> StorageResult<Option<Option<u64>>> {
+        self.with(|c| {
+            let raw: Option<i64> = c.query_row(
+                "SELECT quota_bytes FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )?;
+            Ok(raw.map(|q| u64::try_from(q).ok()))
+        })
+    }
+
+    fn set_quota(&self, username: &str, quota: Option<Option<u64>>) -> StorageResult<bool> {
+        // NULL = the server default, -1 = no limit.
+        let raw: Option<i64> = quota.map(|q| q.map_or(-1, |bytes| bytes as i64));
+        self.with(|c| {
+            c.execute(
+                "UPDATE accounts SET quota_bytes = ?2 WHERE username = ?1",
+                params![username, raw],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
     fn stats(&self) -> StorageResult<Stats> {
         self.with(|c| {
             let count = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
@@ -992,7 +1080,7 @@ mod tests {
         let s = SqliteStorage::open_in_memory().unwrap();
         let (a, _) = s.create_account(&new_account("ann", b"t1")).unwrap();
         let (results, seq) = s
-            .push(&a.id, vec![envelope("n1", 0), envelope("n2", 0)], 1)
+            .push(&a.id, vec![envelope("n1", 0), envelope("n2", 0)], 1, None)
             .unwrap();
         assert_eq!(seq, 2);
         assert_eq!(
@@ -1009,7 +1097,7 @@ mod tests {
                 &a.id,
                 vec![envelope("n1", 0), envelope("n1", 1), envelope("zz", 3)],
                 2,
-            )
+             None,)
             .unwrap();
         assert_eq!(seq, 3);
         let PushResult::Conflict {
@@ -1054,7 +1142,7 @@ mod tests {
             &a.id,
             vec![clip("c1", 0, 100), clip("c2", 0, 200), envelope("n", 0)],
             1,
-        )
+         None,)
         .unwrap();
         let ids = |now| -> Vec<String> {
             s.pull(&a.id, 0, 500, now)
@@ -1071,7 +1159,7 @@ mod tests {
         );
         assert_eq!(ids(150), ["c2", "n"]);
         // A push based on an expired record finds nothing there.
-        let (results, _) = s.push(&a.id, vec![clip("c1", 1, 300)], 150).unwrap();
+        let (results, _) = s.push(&a.id, vec![clip("c1", 1, 300)], 150, None).unwrap();
         assert_eq!(results[0], PushResult::Conflict { current: None });
         assert_eq!(s.sweep_expired(250).unwrap(), 1);
         assert_eq!(ids(0), ["n"]);
@@ -1089,7 +1177,7 @@ mod tests {
         );
         assert!(s.set_admin_device(&a.id, &phone.id).unwrap());
         assert!(!s.set_admin_device(&a.id, "other").unwrap());
-        s.push(&a.id, vec![envelope("n1", 0)], 4).unwrap();
+        s.push(&a.id, vec![envelope("n1", 0)], 4, None).unwrap();
         // Rotation keeps the devices with a box and removes the others.
         s.rotate(
             &a.id,
@@ -1120,7 +1208,7 @@ mod tests {
         // Old envelopes are stale, and pushes with the old key are refused.
         let stale = s.stale(&a.id, 2, 100).unwrap();
         assert_eq!(stale.envelopes.len(), 1);
-        let (results, _) = s.push(&a.id, vec![envelope("n2", 0)], 6).unwrap();
+        let (results, _) = s.push(&a.id, vec![envelope("n2", 0)], 6, None).unwrap();
         assert!(matches!(&results[0], PushResult::Rejected { error, .. } if error == "stale_key"));
         s.add_blob(&a.id, "b1", 10, 1, 6).unwrap();
         assert_eq!(s.stale(&a.id, 2, 100).unwrap().blobs, ["b1"]);
@@ -1150,6 +1238,47 @@ mod tests {
             s.account(&a.id).unwrap().unwrap().admin_device_id,
             Some(next.id)
         );
+    }
+
+    #[test]
+    fn quotas_and_the_upgrade_from_schema_3() {
+        let dir = std::env::temp_dir().join(format!("opennotes-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("db.sqlite");
+        {
+            // A protocol 2 database from before quotas.
+            let s = SqliteStorage::open(&path).unwrap();
+            s.create_account(&new_account("ann", b"t1")).unwrap();
+            s.with(|c| {
+                c.execute_batch(
+                    "ALTER TABLE accounts DROP COLUMN quota_bytes; PRAGMA user_version = 3;",
+                )
+            })
+            .unwrap();
+        }
+        let s = SqliteStorage::open(&path).unwrap();
+        assert!(!s.was_reset(), "schema 3 is upgraded, not emptied");
+        let a = s.account_by_username("ann").unwrap().unwrap();
+        assert_eq!(s.quota(&a.id).unwrap(), None);
+        assert!(s.set_quota("ann", Some(Some(1000))).unwrap());
+        assert_eq!(s.quota(&a.id).unwrap(), Some(Some(1000)));
+        assert!(s.set_quota("ann", Some(None)).unwrap());
+        assert_eq!(s.quota(&a.id).unwrap(), Some(None));
+        assert!(s.set_quota("ann", None).unwrap());
+        assert_eq!(s.quota(&a.id).unwrap(), None);
+        assert!(!s.set_quota("nobody", None).unwrap());
+
+        // Growth beyond the limit is refused, the same size passes.
+        let (results, _) = s.push(&a.id, vec![envelope("n1", 0)], 1, Some(10_000)).unwrap();
+        assert!(matches!(results[0], PushResult::Ok { .. }));
+        let used = s.usage(&a.id).unwrap();
+        assert_eq!(used.count.records, 1);
+        let full = Some(used.bytes.total());
+        let (results, _) = s.push(&a.id, vec![envelope("n2", 0)], 2, full).unwrap();
+        assert!(matches!(&results[0], PushResult::Rejected { error, .. } if error == "quota_exceeded"));
+        let (results, _) = s.push(&a.id, vec![envelope("n1", 1)], 3, full).unwrap();
+        assert!(matches!(results[0], PushResult::Ok { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

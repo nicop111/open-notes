@@ -95,6 +95,7 @@ Environment variables, set in `.env` for Docker Compose:
 | `OPENNOTES_DOMAIN` | – | (Compose only) your domain, for Caddy and the public URL. |
 | `OPENNOTES_REGISTRATION` | `invite` | `open`, `invite` (needs a code) or `closed`. |
 | `OPENNOTES_MAX_BLOB_BYTES` | `104857600` | Largest attachment (100 MiB). |
+| `OPENNOTES_DEFAULT_QUOTA` | – (no limit) | Storage limit per account (`500M`, `2G`, `1.5GiB`; binary units). Accounts can get their own with `quota`. |
 | `OPENNOTES_LOG` | `info` | Log filter, e.g. `debug` or `opennotes_server=debug,tower_http=info`. |
 | `OPENNOTES_LISTEN` | `0.0.0.0:8080` | Address to listen on (plain HTTP; a TLS proxy goes in front). |
 | `OPENNOTES_DATA_DIR` | `/data` | Database and blobs. |
@@ -107,6 +108,7 @@ Environment variables, set in `.env` for Docker Compose:
 | Task | Command (in the folder with `docker-compose.yml`) |
 | --- | --- |
 | New invite code (7 days) | `docker compose exec opennotes /opennotes-server invite [--days 30]` |
+| Storage of an account | `docker compose exec opennotes /opennotes-server quota <username> [10G \| none \| default]` – without a size: shows limit and usage (text / images and files) |
 | Backup | `docker compose exec opennotes /opennotes-server backup /data/backup-$(date +%F)` |
 | Logs | `docker compose logs -f opennotes` |
 | Health | `curl https://notes.example.org/healthz` → `ok` |
