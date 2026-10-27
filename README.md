@@ -56,7 +56,15 @@ More diagrams – crates, keys, and how a sync pass, pairing and key rotation wo
   cargo clippy --all-targets && cargo fmt --all
   ```
 
-  Each app builds with its own tooling inside its folder.
+  Each app builds with its own tooling inside its folder; the root [`justfile`](justfile) wraps
+  the common commands ([just](https://github.com/casey/just), `just` lists them):
+
+  ```bash
+  just test          # Rust, Wasm and Android tests
+  just desktop       # run the desktop app          just deb    # Debian package
+  just android       # emulator + install + launch  just apk    # signed release APK
+  just server        # local sync server for testing
+  ```
 
 ## Specifications
 

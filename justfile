@@ -1,0 +1,144 @@
+# Open Notes – the most important commands. `just` lists them, `just <recipe>` runs one.
+# Rust lives in ~/.cargo/bin (rustup), the Android SDK in ~/Android/Sdk.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+export PATH := env("HOME") / ".cargo/bin:" + env("PATH")
+
+sdk := env("ANDROID_HOME", env("HOME") / "Android/Sdk")
+adb := sdk / "platform-tools/adb"
+avd := env("OPENNOTES_AVD", "Pixel_8")
+gradle := "cd android && ./gradlew --max-workers=2"
+
+# List the recipes
+default:
+    @just --list --unsorted
+
+# ── Build ────────────────────────────────────────────────────────────────────
+
+# Build everything: Rust workspace (core, desktop, server), Wasm and the Android debug APK
+build: build-rust build-wasm build-android
+
+# Build the Rust workspace in release mode (core, desktop client, server)
+build-rust:
+    cargo build --workspace --release
+
+# Build the WebAssembly bindings for the (planned) web client
+build-wasm:
+    cargo build -p opennotes-wasm --target wasm32-unknown-unknown --release
+
+# Build the Android debug APK (app/build/outputs/apk/debug/app-debug.apk)
+build-android:
+    {{gradle}} :app:assembleDebug
+    cd android && ./gradlew --stop >/dev/null
+
+# ── Test ─────────────────────────────────────────────────────────────────────
+
+# Run every test suite: Rust (incl. the spec vectors), Wasm vectors, Android unit tests
+test: test-rust test-wasm test-android
+
+# Rust tests of the whole workspace (core reference vectors, store, sync, server, desktop)
+test-rust:
+    cargo test --workspace
+
+# The spec test vectors against the WebAssembly build (needs node and wasm-bindgen-cli)
+test-wasm:
+    core/opennotes-wasm/test.sh
+
+# Android unit tests (Kotlin model against the vectors, crypto, app)
+test-android:
+    {{gradle}} :core:test :app:testDebugUnitTest
+    cd android && ./gradlew --stop >/dev/null
+
+# Regenerate the expected values of the spec vectors from the Rust reference (review the diff!)
+update-vectors:
+    UPDATE_VECTORS=1 cargo test -p opennotes-core --test vectors
+    git diff --stat spec/test-vectors
+
+# Clippy for the workspace
+lint:
+    cargo clippy --workspace --all-targets
+
+# ── Desktop (GTK) ────────────────────────────────────────────────────────────
+
+# Start the desktop app (release build); pass a data dir to use a separate one
+desktop data_dir="":
+    {{ if data_dir == "" { "" } else { "OPENNOTES_DATA_DIR=" + data_dir } }} cargo run -p opennotes-gtk --release
+
+# Start the desktop app as a debug build
+desktop-dev:
+    cargo run -p opennotes-gtk
+
+# Screenshot tour of the real window in a headless compositor (writes PNGs to out_dir)
+desktop-tour out_dir="target/tour":
+    cargo build -p opennotes-gtk --example tour
+    dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+        target/debug/examples/tour {{out_dir}}
+
+# Build the Debian package (target/debian/open-notes_<version>_<arch>.deb)
+deb:
+    desktop/packaging/build-deb.sh
+
+# Build the Debian package and install it
+install-deb: deb
+    sudo apt install ./target/debian/open-notes_*.deb
+
+# ── Android ──────────────────────────────────────────────────────────────────
+
+# Build the signed release APK into android/dist/ (signed with the debug keystore)
+apk:
+    {{gradle}} :app:assembleRelease
+    cd android && ./gradlew --stop >/dev/null
+    cd android && mkdir -p dist && \
+        out="dist/open-notes-$(git describe --tags --always)-release.apk" && \
+        "$(ls -d {{sdk}}/build-tools/*/ | sort -V | tail -1)apksigner" sign \
+            --ks ~/.android/debug.keystore --ks-pass pass:android \
+            --out "$out" app/build/outputs/apk/release/app-release-unsigned.apk && \
+        echo "android/$out"
+
+# Start the Android emulator with a window (stops Gradle first: both don't fit in RAM)
+emulator:
+    cd android && ./gradlew --stop >/dev/null
+    {{sdk}}/emulator/emulator -avd {{avd}} -no-snapshot-save >/dev/null 2>&1 &
+    {{adb}} wait-for-device
+    until [ "$({{adb}} shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
+    @echo "Emulator {{avd}} is up"
+
+# Build the debug APK, start the emulator if none runs, install and open the app
+android: build-android
+    if ! {{adb}} get-state >/dev/null 2>&1; then just emulator; fi
+    {{adb}} install -r android/app/build/outputs/apk/debug/app-debug.apk
+    {{adb}} shell monkey -p com.example.opennotes -c android.intent.category.LAUNCHER 1 >/dev/null
+
+# Power the emulator off cleanly (killing it loses unflushed data)
+emulator-off:
+    {{adb}} shell reboot -p
+
+# Show the app's log (Ctrl+C to stop)
+android-log:
+    {{adb}} logcat --pid=$({{adb}} shell pidof -s com.example.opennotes)
+
+# ── Sync server ──────────────────────────────────────────────────────────────
+
+# Run a local sync server for testing (open registration; Android reaches it via adb reverse)
+server data_dir="/tmp/opennotes-server" port="18080":
+    cargo build -p opennotes-server --bin opennotes-server
+    -{{adb}} reverse tcp:{{port}} tcp:{{port}} 2>/dev/null
+    OPENNOTES_DATA_DIR={{data_dir}} OPENNOTES_LISTEN=0.0.0.0:{{port}} OPENNOTES_REGISTRATION=open \
+        target/debug/opennotes-server
+
+# Package the server for a VPS (Docker image + compose files → server/dist/); platform e.g. linux/arm64
+server-package platform="linux/amd64":
+    server/package.sh {{platform}}
+
+# ── Housekeeping ─────────────────────────────────────────────────────────────
+
+# Scan the whole git history for secrets (gitleaks)
+secrets:
+    gitleaks git .
+
+# Remove build outputs (Rust target/, Android build dirs)
+clean:
+    cargo clean
+    {{gradle}} clean
+    cd android && ./gradlew --stop >/dev/null
