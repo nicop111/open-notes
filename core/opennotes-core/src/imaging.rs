@@ -1,9 +1,9 @@
-//! Geometry of cropped images (FORMAT.md, "Cropped images"): the size of the result and the
-//! perspective mapping from it back into the original, plus a plain RGBA warp for clients
-//! without one of their own. Pinned down by `spec/test-vectors/imaging/`.
+//! Geometry of cropping images (FORMAT.md, "Cropping images"): the size of the result and the
+//! perspective mapping from it back into the image, plus a plain RGBA warp for clients without
+//! one of their own. Pinned down by `spec/test-vectors/imaging/`.
 
 /// Corners of a crop: top left, top right, bottom right, bottom left, in pixels of the
-/// upright original.
+/// upright image.
 pub type Corners = [[i64; 2]; 4];
 
 /// Size of the cropped image: the longer of each pair of opposite edges, rounded, at least 1.
@@ -83,7 +83,7 @@ impl QuadMap {
         })
     }
 
-    /// The point of the original at (`s`, `t`) of the unit square.
+    /// The point of the image at (`s`, `t`) of the unit square.
     pub fn map(&self, s: f64, t: f64) -> (f64, f64) {
         let w = self.g * s + self.h * t + 1.0;
         (
@@ -94,7 +94,7 @@ impl QuadMap {
 }
 
 /// Cuts the crop out of an RGBA image (4 bytes per pixel, `stride` bytes per row) and maps it
-/// onto a rectangle of [`crop_output_size`]: each result pixel samples the original at the
+/// onto a rectangle of [`crop_output_size`]: each result pixel samples the image at the
 /// mapped position of its center, bilinear, edges clamped. Returns the pixels (tightly packed)
 /// and the size, or `None` for degenerate corners.
 pub fn warp_rgba(

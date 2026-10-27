@@ -1,5 +1,5 @@
 {
-  "description": "Cropped images (FORMAT.md, \"Cropped images\"): result size and the mapping from the result back into the original. `points` maps unit-square positions (s, t) of the result to pixel positions in the original (rounded to 3 decimals). `pixels` warps a small RGBA image; integer rectangle crops copy pixels exactly.",
+  "description": "Cropping images (FORMAT.md, \"Cropping images\"): result size and the mapping from the result back into the original. `points` maps unit-square positions (s, t) of the result to pixel positions in the image (rounded to 3 decimals). `pixels` warps a small RGBA image; integer rectangle crops copy pixels exactly.",
   "cases": [
     {
       "corners": [

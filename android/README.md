@@ -30,8 +30,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     from the full-screen viewer
   - **Image size and crop**: long-press an image for Small / Medium / Large / Full width /
     Original size and Crop (also a button in the full-screen viewer); crop as a rectangle or in
-    perspective (drag the four corners onto a page photographed at an angle). The original is
-    kept, so a crop can be changed or removed later
+    perspective (drag the four corners onto a page photographed at an angle). The crop replaces
+    the image (the original is not kept)
   - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
     onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
     multiple pages per scan

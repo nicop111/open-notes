@@ -855,10 +855,23 @@ class EditorState(
 
     fun insertAttachment(attachmentId: String) = insertBlock(AttachmentEditorBlock(attachmentId = attachmentId))
 
-    /** Changes an image block (its size or crop) as an edit of the note. */
+    /** Changes an image block's size as an edit of the note. */
     fun updateImage(block: AttachmentEditorBlock, change: AttachmentEditorBlock.() -> Unit) {
         block.change()
         changed()
+    }
+
+    /**
+     * Shows [attachmentId] (a crop of the old image) in [block]. The old image is deleted after
+     * a crop, so this can't be undone: the undo history starts again here.
+     */
+    fun replaceImage(block: AttachmentEditorBlock, attachmentId: String) {
+        block.attachmentId = attachmentId
+        changed()
+        history.reset(toDocument())
+        recordedVersion = contentVersion
+        canUndo = false
+        canRedo = false
     }
 
     fun removeBlock(block: EditorBlock) {

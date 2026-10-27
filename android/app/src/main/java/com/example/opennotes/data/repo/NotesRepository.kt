@@ -349,6 +349,10 @@ class NotesRepository(
         )
     }
 
+    /** Whether a note (also one in Recently Deleted) refers to the attachment; copies of a note share them. */
+    suspend fun isAttachmentUsed(attachmentId: String): Boolean =
+        notes.countContaining("\"attachmentId\":\"$attachmentId\"") > 0
+
     suspend fun duplicate(id: String): String? {
         val doc = getDocument(id) ?: return null
         val folderId = notes.get(id)?.folderId

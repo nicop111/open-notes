@@ -1,7 +1,7 @@
-//! Cropping an image (FORMAT.md, "Cropped images"): the original fitted into the view with four
+//! Cropping an image (FORMAT.md, "Cropping images"): the image fitted into the view with four
 //! corner handles. As a rectangle, dragging a corner keeps the shape upright; in perspective,
 //! every corner moves freely, like a scan app's page outline. Corners are in pixels of the
-//! upright original.
+//! upright image.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,14 +18,14 @@ const GRAB: f64 = 28.0;
 pub struct CropView {
     pub widget: gtk::Overlay,
     area: gtk::DrawingArea,
-    /// The original's size; corners are in its pixels.
+    /// The image's upright size; corners are in its pixels.
     natural: (f64, f64),
     corners: RefCell<[[f64; 2]; 4]>,
     rectangle: Cell<bool>,
 }
 
 impl CropView {
-    /// `texture` shows the original (possibly scaled down) whose upright size is `natural`.
+    /// `texture` shows the image (possibly scaled down) whose upright size is `natural`.
     pub fn new(texture: &gdk::Texture, natural: (i32, i32), corners: Option<Corners>) -> Rc<Self> {
         let natural = (natural.0.max(1) as f64, natural.1.max(1) as f64);
         let corners = corners.unwrap_or_else(|| {

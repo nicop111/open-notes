@@ -97,7 +97,7 @@ object ScanImaging {
     /**
      * Cuts the quadrilateral [corners] (top left, top right, bottom right, bottom left, in
      * [source] pixels) out of [source] onto an upright [width] × [height] rectangle – the
-     * perspective map of FORMAT.md, "Cropped images" (size from the core's `cropOutputSize`).
+     * perspective map of FORMAT.md, "Cropping images" (size from the core's `cropOutputSize`).
      */
     fun crop(source: Bitmap, corners: List<PointF>, width: Int, height: Int): Bitmap {
         val src = corners.flatMap { listOf(it.x, it.y) }.toFloatArray()

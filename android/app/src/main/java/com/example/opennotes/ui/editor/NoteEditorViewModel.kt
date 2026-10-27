@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import android.graphics.BitmapFactory
 import android.graphics.PointF
-import com.example.opennotes.core.model.ImageCrop
 import com.example.opennotes.ffi.cropOutputSize
 import com.example.opennotes.ui.scan.ScanImaging
 import kotlinx.coroutines.Dispatchers
@@ -235,25 +234,19 @@ class NoteEditorViewModel(
     suspend fun attachmentBytes(id: String): ByteArray? = attachmentStore.readBytes(id)
 
     /**
-     * Crops an image block (FORMAT.md, "Cropped images"): writes the cut-out of the original as
-     * a new attachment (JPEG stays JPEG, everything else becomes PNG) and points the block at it.
-     * `null` [corners] remove the crop. Returns the attachment the block shows now, or `null`
-     * if the image could not be cropped.
+     * Crops an image block (FORMAT.md, "Cropping images"): the cut-out of the image ([corners]:
+     * x, y of top left, top right, bottom right, bottom left in pixels of the upright image)
+     * replaces it as a new attachment (JPEG stays JPEG, everything else becomes PNG). The note is
+     * saved and the old image deleted unless another note uses it. Returns the new attachment,
+     * or `null` if the image could not be cropped.
      */
-    suspend fun cropImage(block: AttachmentEditorBlock, corners: List<Long>?): String? {
+    suspend fun cropImage(block: AttachmentEditorBlock, corners: List<Long>): String? {
         val state = editor ?: return null
-        val original = block.originalId
-        if (corners == null) {
-            state.updateImage(block) {
-                attachmentId = original
-                crop = null
-            }
-            return original
-        }
+        val old = block.attachmentId
         val cropped = withContext(Dispatchers.Default) {
             runCatching {
-                val bytes = checkNotNull(attachmentStore.readBytes(original)) { "The original image is missing" }
-                val jpeg = attachmentStore.get(original)?.mimeType == "image/jpeg"
+                val bytes = checkNotNull(attachmentStore.readBytes(old)) { "The image is missing" }
+                val jpeg = attachmentStore.get(old)?.mimeType == "image/jpeg"
                 val (width, height) = cropOutputSize(corners).map { it.toInt() }
                 val source = ScanImaging.decodeUpright(bytes)
                 val points = corners.chunked(2).map { (x, y) -> PointF(x.toFloat(), y.toFloat()) }
@@ -266,10 +259,10 @@ class NoteEditorViewModel(
         } ?: return null
         val (bytes, mimeType, size) = cropped
         val attachment = attachmentStore.save(noteId, bytes, mimeType, size.first, size.second)
-        state.updateImage(block) {
-            attachmentId = attachment.id
-            crop = ImageCrop(original, corners)
-        }
+        state.replaceImage(block, attachment.id)
+        // The note must refer to the new image before the old one goes.
+        save()
+        if (!repo.isAttachmentUsed(old)) attachmentStore.delete(old)
         return attachment.id
     }
 

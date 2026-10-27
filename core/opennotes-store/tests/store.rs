@@ -412,3 +412,35 @@ fn settings_store_only_what_was_changed() {
     assert_eq!(stored.clip_lifetime_minutes, None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn replaced_images_are_deleted_unless_another_note_uses_them() {
+    let (mut s, _, dir) = store("replaced");
+    let note = s
+        .create_note(None, &NoteDocument::from_plain_text("Photo"))
+        .unwrap();
+    let image = |s: &mut Store, bytes: &[u8]| {
+        s.add_attachment(&note, bytes, "image/png", "p.png", None, None)
+            .unwrap()
+            .id
+    };
+    let old = image(&mut s, b"old");
+    let mut doc = s.document(&note).unwrap();
+    doc.blocks.push(Block::Attachment(AttachmentBlock::new(old.clone())));
+    s.save_document(&note, &doc).unwrap();
+
+    // A copy of the note shares the image, so replacing it in one note keeps it.
+    let copy = s.duplicate_note(&note).unwrap();
+    let cropped = image(&mut s, b"cropped");
+    let replaced = doc.map_attachment_ids(|_| cropped.clone());
+    s.save_document(&note, &replaced).unwrap();
+    assert!(!s.delete_attachment_unless_used(&old).unwrap());
+    assert!(s.attachment_bytes(&old).unwrap().is_some());
+
+    // Once no note refers to it, it goes (tombstone, file removed).
+    s.delete_note_permanently(&copy).unwrap();
+    assert!(s.delete_attachment_unless_used(&old).unwrap());
+    assert!(s.attachment(&old).unwrap().deleted_at.is_some());
+    assert!(!dir.join("attachments").join(&old).exists());
+    assert!(!s.delete_attachment_unless_used(&cropped).unwrap());
+}

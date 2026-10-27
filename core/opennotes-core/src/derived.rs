@@ -136,19 +136,13 @@ impl NoteDocument {
             .any(|b| matches!(b, Block::Attachment(_)))
     }
 
-    /// Every attachment the note refers to, in block order: the shown one, then the original
-    /// of a cropped image.
     pub fn attachment_ids(&self) -> Vec<String> {
         self.blocks
             .iter()
             .filter_map(|b| match b {
-                Block::Attachment(a) => Some(
-                    std::iter::once(a.attachment_id.clone())
-                        .chain(a.crop.as_ref().map(|c| c.source_id.clone())),
-                ),
+                Block::Attachment(a) => Some(a.attachment_id.clone()),
                 _ => None,
             })
-            .flatten()
             .collect()
     }
 }

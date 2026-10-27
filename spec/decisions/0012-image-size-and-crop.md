@@ -1,6 +1,7 @@
 # 0012 – Image size and cropping (rectangle or perspective)
 
-- Status: decided (requested by the owner, structure chosen by Claude)
+- Status: decided (requested by the owner, structure chosen by Claude); the crop part (keeping
+  the original, `crop` field) is superseded by 0013
 - Date: 2026-10-27
 
 ## Context

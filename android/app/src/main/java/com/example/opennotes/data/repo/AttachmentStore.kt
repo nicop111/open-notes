@@ -125,6 +125,15 @@ class AttachmentStore(
         }
     }
 
+    /** Deletes one attachment: its file goes, its record becomes a tombstone (synced). */
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        val attachment = dao.get(id) ?: return@withContext
+        file(id).delete()
+        if (attachment.deletedAt == null) {
+            dao.upsert(attachment.copy(deletedAt = clock(), revision = attachment.revision + 1))
+        }
+    }
+
     suspend fun deleteForNote(noteId: String) = withContext(Dispatchers.IO) {
         for (attachment in dao.forNote(noteId)) {
             file(attachment.id).delete()

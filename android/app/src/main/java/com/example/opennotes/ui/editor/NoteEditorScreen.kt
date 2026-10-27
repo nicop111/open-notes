@@ -495,8 +495,7 @@ fun NoteEditorScreen(
     }
     croppingImage?.let { block ->
         ImageCropDialog(
-            loadOriginal = { vm.attachmentBytes(block.originalId) },
-            corners = block.crop?.corners,
+            loadImage = { vm.attachmentBytes(block.attachmentId) },
             onApply = { corners ->
                 croppingImage = null
                 scope.launch {

@@ -45,6 +45,10 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE id = :id")
     suspend fun get(id: String): NoteEntity?
 
+    /** Notes (also in Recently Deleted) whose document contains [text]. */
+    @Query("SELECT COUNT(*) FROM notes WHERE deletedAt IS NULL AND content LIKE '%' || :text || '%'")
+    suspend fun countContaining(text: String): Int
+
     @Query("SELECT * FROM notes WHERE id = :id")
     fun observe(id: String): Flow<NoteEntity?>
 

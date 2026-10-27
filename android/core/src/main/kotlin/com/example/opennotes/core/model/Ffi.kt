@@ -4,7 +4,6 @@ import com.example.opennotes.ffi.Block as FfiBlock
 import com.example.opennotes.ffi.BlockStyle as FfiBlockStyle
 import com.example.opennotes.ffi.DateFilter as FfiDateFilter
 import com.example.opennotes.ffi.FilterCandidate as FfiFilterCandidate
-import com.example.opennotes.ffi.ImageCrop as FfiImageCrop
 import com.example.opennotes.ffi.Mark as FfiMark
 import com.example.opennotes.ffi.RichText as FfiRichText
 import com.example.opennotes.ffi.Span as FfiSpan
@@ -73,7 +72,7 @@ fun FfiRichText.toModel() = RichText(text, spans.map { Span(it.start, it.end, it
 fun Block.toFfi(): FfiBlock = when (this) {
     is TextBlock -> FfiBlock.Text(id, style.toFfi(), content.toFfi(), indent, checked, collapsed)
     is TableBlock -> FfiBlock.Table(id, rows.map { row -> FfiTableRow(row.id, row.cells.map { it.toFfi() }) }, headerRow)
-    is AttachmentBlock -> FfiBlock.Attachment(id, attachmentId, caption, width?.toUInt(), crop?.let { FfiImageCrop(it.sourceId, it.corners) })
+    is AttachmentBlock -> FfiBlock.Attachment(id, attachmentId, caption, width?.toUInt())
     is DividerBlock -> FfiBlock.Divider(id)
     is UnknownBlock -> FfiBlock.Unknown(id, type, rawJson)
 }
@@ -81,7 +80,7 @@ fun Block.toFfi(): FfiBlock = when (this) {
 fun FfiBlock.toModel(): Block = when (this) {
     is FfiBlock.Text -> TextBlock(id, style.toModel(), content.toModel(), indent, checked, collapsed)
     is FfiBlock.Table -> TableBlock(id, rows.map { row -> TableRow(row.id, row.cells.map { it.toModel() }) }, headerRow)
-    is FfiBlock.Attachment -> AttachmentBlock(id, attachmentId, caption, width?.toInt(), crop?.let { ImageCrop(it.sourceId, it.corners) })
+    is FfiBlock.Attachment -> AttachmentBlock(id, attachmentId, caption, width?.toInt())
     is FfiBlock.Divider -> DividerBlock(id)
     is FfiBlock.Unknown -> UnknownBlock(id, blockType, rawJson)
 }

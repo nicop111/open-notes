@@ -13,7 +13,7 @@ use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
 use opennotes_app::opennotes_core::imaging::{self, Corners};
-use opennotes_app::opennotes_core::{ImageCrop, RichText, TableBlock, TableRow, new_id};
+use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
 use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
 use opennotes_app::{DesktopSettings, Session};
@@ -2381,32 +2381,32 @@ impl Window {
         };
         let (record, bytes) = loaded?;
         let cropping = self.editor.is_editable().then(|| {
-            let original_id = block.original_id().to_owned();
-            let weak = Rc::downgrade(self);
-            let original: Box<dyn Fn() -> Option<Vec<u8>>> = Box::new(move || {
+            // The block as it is now: every crop replaces its image.
+            let current = Rc::new(RefCell::new(block.clone()));
+            let (weak, shown) = (Rc::downgrade(self), current.clone());
+            let image: Box<dyn Fn() -> Option<Vec<u8>>> = Box::new(move || {
                 let window = weak.upgrade()?;
                 let session = window.session.borrow();
-                session.store.attachment_bytes(&original_id).ok().flatten()
+                let id = shown.borrow().attachment_id.clone();
+                session.store.attachment_bytes(&id).ok().flatten()
             });
             let weak = Rc::downgrade(self);
-            let current = RefCell::new(block.clone());
-            let apply: Box<dyn Fn(Option<Corners>) -> Option<Vec<u8>>> = Box::new(move |corners| {
+            let apply: Box<dyn Fn(Corners) -> Option<Vec<u8>>> = Box::new(move |corners| {
                 let window = weak.upgrade()?;
-                let block = match window.cropped_block(&current.borrow(), corners) {
+                let block = match window.crop_block(&current.borrow(), &corners, &*on_change) {
                     Ok(block) => block,
                     Err(message) => {
                         window.toast(&message);
                         return None;
                     }
                 };
-                *current.borrow_mut() = block.clone();
-                on_change(block.clone());
                 let session = window.session.borrow();
-                session.store.attachment_bytes(&block.attachment_id).ok().flatten()
+                let bytes = session.store.attachment_bytes(&block.attachment_id).ok().flatten();
+                *current.borrow_mut() = block;
+                bytes
             });
             crate::viewer::Cropping {
-                original,
-                corners: block.crop.as_ref().map(|c| c.corners),
+                image,
                 apply,
                 start: start_cropping,
             }
@@ -2414,44 +2414,39 @@ impl Window {
         crate::viewer::show(&self.window, bytes, &record.file_name, cropping)
     }
 
-
-    /// The image block with `corners` as its crop (`None`: without a crop), writing the
-    /// cropped image as a new attachment.
-    fn cropped_block(
-        &self,
+    /// Crops an image block (FORMAT.md, "Cropping images"): writes the cut-out as a new
+    /// attachment, hands the changed block to `apply` (the editor), saves the note and deletes
+    /// the old image unless another note still uses it. Returns the changed block.
+    fn crop_block(
+        self: &Rc<Self>,
         block: &AttachmentBlock,
-        corners: Option<Corners>,
+        corners: &Corners,
+        apply: &dyn Fn(AttachmentBlock),
     ) -> Result<AttachmentBlock, String> {
+        let old = block.attachment_id.clone();
         let mut block = block.clone();
-        let original = block.original_id().to_owned();
-        match corners {
-            None => {
-                block.attachment_id = original;
-                block.crop = None;
-            }
-            Some(corners) => {
-                block.attachment_id = self.crop_attachment(&original, &corners)?.id;
-                block.crop = Some(ImageCrop {
-                    source_id: original,
-                    corners,
-                });
-            }
-        }
+        block.attachment_id = self.crop_attachment(&old, corners)?.id;
+        apply(block.clone());
+        // The note must refer to the new image before the old one goes.
+        self.save_now();
+        let result = self.session.borrow_mut().store.delete_attachment_unless_used(&old);
+        self.report(result.map(|_| ()));
+        self.images.forget(&old);
         Ok(block)
     }
 
-    /// Writes the crop of an image (FORMAT.md, "Cropped images") as a new attachment of the
-    /// open note: JPEG for a JPEG original, PNG otherwise.
-    fn crop_attachment(&self, original_id: &str, corners: &Corners) -> Result<Attachment, String> {
+    /// Writes the cut-out of an image as a new attachment of the open note: JPEG for a JPEG
+    /// image, PNG otherwise.
+    fn crop_attachment(&self, image_id: &str, corners: &Corners) -> Result<Attachment, String> {
         let note = self.current.borrow().clone().ok_or("No note is open")?;
         let (record, bytes) = {
             let session = self.session.borrow();
-            let record = session.store.attachment(original_id).map_err(|e| e.to_string())?;
+            let record = session.store.attachment(image_id).map_err(|e| e.to_string())?;
             let bytes = session
                 .store
-                .attachment_bytes(original_id)
+                .attachment_bytes(image_id)
                 .map_err(|e| e.to_string())?
-                .ok_or("The original image is missing")?;
+                .ok_or("The image is missing")?;
             (record, bytes)
         };
         let (pixbuf, _) = decode_pixbuf(&bytes, None).ok_or("The image could not be read")?;
@@ -4068,13 +4063,14 @@ impl Window {
         }
     }
 
-    /// Crops the last image (for tests); `None` removes the crop.
+    /// Crops the last image (for tests).
     #[doc(hidden)]
-    pub fn test_crop_last_image(&self, corners: Option<Corners>) {
+    pub fn test_crop_last_image(self: &Rc<Self>, corners: Corners) {
         if let Some(block) = self.test_last_image() {
-            match self.cropped_block(&block, corners) {
-                Ok(block) => self.editor.test_replace_image(block),
-                Err(message) => println!("crop failed: {message}"),
+            let editor = self.editor.clone();
+            let apply = move |block| editor.test_replace_image(block);
+            if let Err(message) = self.crop_block(&block, &corners, &apply) {
+                println!("crop failed: {message}");
             }
         }
     }

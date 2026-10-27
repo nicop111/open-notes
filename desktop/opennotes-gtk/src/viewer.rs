@@ -1,6 +1,6 @@
 //! Full screen image viewer: the photo fitted to the screen on a dark background, with
 //! "Crop", "Save As…" and close. Escape or a click on the background closes it. Cropping
-//! switches to a [`CropView`] of the original with Cancel / Remove Crop / Apply.
+//! switches to a [`CropView`] of the image with Cancel / Apply; applying replaces the image.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,12 +17,10 @@ const SCREEN_SIDE: i32 = 3840;
 
 /// What the viewer needs to crop an image of a note.
 pub struct Cropping {
-    /// The bytes of the original (the image before any crop).
-    pub original: Box<dyn Fn() -> Option<Vec<u8>>>,
-    /// The current crop, if the image is a cropped copy.
-    pub corners: Option<Corners>,
-    /// Applies new corners (`None`: removes the crop); returns the bytes now shown.
-    pub apply: Box<dyn Fn(Option<Corners>) -> Option<Vec<u8>>>,
+    /// The bytes of the image as it is now (at full size).
+    pub image: Box<dyn Fn() -> Option<Vec<u8>>>,
+    /// Crops the image to the corners (replacing it); returns the bytes now shown.
+    pub apply: Box<dyn Fn(Corners) -> Option<Vec<u8>>>,
     /// Open in crop mode right away.
     pub start: bool,
 }
@@ -193,8 +191,8 @@ pub fn show(
     Some(window)
 }
 
-/// The crop mode: the original with handles and a bar with the mode, Cancel, Remove Crop and
-/// Apply. Applying shows the result in the viewer.
+/// The crop mode: the image with handles and a bar with the mode, Cancel and Apply. Applying
+/// shows the result in the viewer.
 fn crop_page(
     window: &gtk::Window,
     cropping: &Rc<RefCell<Cropping>>,
@@ -202,13 +200,9 @@ fn crop_page(
     picture: &gtk::Picture,
     shown: &Rc<RefCell<(Vec<u8>, gdk::Texture)>>,
 ) -> Option<gtk::Widget> {
-    let original = (cropping.borrow().original)()?;
-    let (pixbuf, natural) = decode_pixbuf(&original, Some(SCREEN_SIDE))?;
-    let view = CropView::new(
-        &gdk::Texture::for_pixbuf(&pixbuf),
-        natural,
-        cropping.borrow().corners,
-    );
+    let image = (cropping.borrow().image)()?;
+    let (pixbuf, natural) = decode_pixbuf(&image, Some(SCREEN_SIDE))?;
+    let view = CropView::new(&gdk::Texture::for_pixbuf(&pixbuf), natural, None);
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
@@ -251,18 +245,6 @@ fn crop_page(
     middle.append(&reset);
     bar.set_center_widget(Some(&middle));
     let actions = gtk::Box::builder().spacing(8).build();
-    if cropping.borrow().corners.is_some() {
-        let remove = gtk::Button::builder()
-            .label("Remove Crop")
-            .css_classes(["osd", "pill"])
-            .build();
-        let (cropping, stack, picture, shown) =
-            (cropping.clone(), stack.clone(), picture.clone(), shown.clone());
-        remove.connect_clicked(move |_| {
-            apply(&cropping, None, &stack, &picture, &shown);
-        });
-        actions.append(&remove);
-    }
     let done = gtk::Button::builder()
         .label("Apply")
         .css_classes(["suggested-action", "pill"])
@@ -289,7 +271,10 @@ fn crop_page(
             natural.0 as u32,
             natural.1 as u32,
         );
-        let corners = (corners != whole).then_some(corners);
+        if corners == whole {
+            stack.set_visible_child_name("view");
+            return;
+        }
         if let Some(window) = window.upgrade() {
             window.set_cursor_from_name(Some("wait"));
         }
@@ -303,7 +288,7 @@ fn crop_page(
 
 fn apply(
     cropping: &Rc<RefCell<Cropping>>,
-    corners: Option<Corners>,
+    corners: Corners,
     stack: &gtk::Stack,
     picture: &gtk::Picture,
     shown: &Rc<RefCell<(Vec<u8>, gdk::Texture)>>,
@@ -314,7 +299,6 @@ fn apply(
     {
         picture.set_paintable(Some(&texture));
         *shown.borrow_mut() = (bytes, texture);
-        cropping.borrow_mut().corners = corners;
     }
     stack.set_visible_child_name("view");
 }

@@ -9,7 +9,6 @@ import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.Block
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.DividerBlock
-import com.example.opennotes.core.model.ImageCrop
 import com.example.opennotes.core.model.RichText
 import com.example.opennotes.core.model.TableBlock
 import com.example.opennotes.core.model.TableRow
@@ -30,7 +29,7 @@ sealed class EditorBlock {
                 block.rows.map { row -> TableRowState(row.id, row.cells.map(::RichFieldState)) },
                 block.headerRow,
             )
-            is AttachmentBlock -> AttachmentEditorBlock(block.id, block.attachmentId, block.caption, block.width, block.crop)
+            is AttachmentBlock -> AttachmentEditorBlock(block.id, block.attachmentId, block.caption, block.width)
             is DividerBlock -> DividerEditorBlock(block.id)
             is UnknownBlock -> UnknownEditorBlock(block)
         }
@@ -109,18 +108,13 @@ class AttachmentEditorBlock(
     attachmentId: String,
     caption: String = "",
     width: Int? = null,
-    crop: ImageCrop? = null,
 ) : EditorBlock() {
     var attachmentId by mutableStateOf(attachmentId)
     var caption by mutableStateOf(caption)
     /** Display width in percent of the text column; `null` = natural size. */
     var width by mutableStateOf(width)
-    var crop by mutableStateOf(crop)
 
-    /** The image the crop is edited on. */
-    val originalId: String get() = crop?.sourceId ?: attachmentId
-
-    override fun toBlock(): Block = AttachmentBlock(id, attachmentId, caption, width, crop)
+    override fun toBlock(): Block = AttachmentBlock(id, attachmentId, caption, width)
 }
 
 class DividerEditorBlock(override val id: String = newId()) : EditorBlock() {

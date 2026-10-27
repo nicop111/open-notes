@@ -375,7 +375,7 @@ fn main() -> glib::ExitCode {
                 "04e7-cropped",
                 Box::new(|w| {
                     // The page of the generated photo, straightened.
-                    w.test_crop_last_image(Some([[600, 250], [1900, 400], [2050, 1450], [450, 1350]]));
+                    w.test_crop_last_image([[600, 250], [1900, 400], [2050, 1450], [450, 1350]]);
                     w.test_last_image_width(Some(100));
                 }),
             ),

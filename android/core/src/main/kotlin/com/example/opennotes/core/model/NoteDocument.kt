@@ -38,7 +38,7 @@ data class NoteDocument(
     /** Names of people mentioned with @mentions. */
     fun mentions(): Set<String> = info.mentions.toCollection(LinkedHashSet())
 
-    /** Attachments the note refers to, in block order: the shown image, then the original of a cropped one. */
+    /** Attachments the note refers to, in block order. */
     fun attachmentIds(): List<String> = info.attachmentIds
 
     /** Ids of all notes this document links to. */
@@ -49,14 +49,7 @@ data class NoteDocument(
 
     /** Copy with attachment references rewritten, e.g. after importing attachments under new ids. */
     fun mapAttachmentIds(transform: (String) -> String): NoteDocument = copy(
-        blocks = blocks.map {
-            if (it is AttachmentBlock) {
-                it.copy(
-                    attachmentId = transform(it.attachmentId),
-                    crop = it.crop?.let { c -> c.copy(sourceId = transform(c.sourceId)) },
-                )
-            } else it
-        },
+        blocks = blocks.map { if (it is AttachmentBlock) it.copy(attachmentId = transform(it.attachmentId)) else it },
     )
 
     companion object {

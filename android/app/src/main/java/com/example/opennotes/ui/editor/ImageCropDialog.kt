@@ -48,16 +48,15 @@ import kotlin.math.roundToLong
 private const val PREVIEW_SIDE = 2048
 
 /**
- * Crops an image (FORMAT.md, "Cropped images"): the original with four corner handles. As a
+ * Crops an image (FORMAT.md, "Cropping images"): the image with four corner handles. As a
  * rectangle the outline stays upright; in perspective every corner moves freely, like a scan of
- * a page photographed at an angle. [onApply] gets the corners in pixels of the upright original
- * (x, y of top left, top right, bottom right, bottom left), or `null` to remove the crop.
+ * a page photographed at an angle. [onApply] gets the corners in pixels of the upright image
+ * (x, y of top left, top right, bottom right, bottom left); the crop replaces the image.
  */
 @Composable
 fun ImageCropDialog(
-    loadOriginal: suspend () -> ByteArray?,
-    corners: List<Long>?,
-    onApply: (List<Long>?) -> Unit,
+    loadImage: suspend () -> ByteArray?,
+    onApply: (List<Long>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // The preview bitmap and how many original pixels one of its pixels covers.
@@ -69,7 +68,7 @@ fun ImageCropDialog(
     LaunchedEffect(Unit) {
         val loaded = withContext(Dispatchers.Default) {
             runCatching {
-                val bytes = checkNotNull(loadOriginal())
+                val bytes = checkNotNull(loadImage())
                 val (width, height) = checkNotNull(ScanImaging.uprightSize(bytes))
                 val bitmap = ScanImaging.decodeUpright(bytes, PREVIEW_SIDE)
                 natural = width.toLong() to height.toLong()
@@ -81,9 +80,7 @@ fun ImageCropDialog(
             return@LaunchedEffect
         }
         val (bitmap, factor) = loaded
-        val start = corners?.chunked(2)?.map { (x, y) -> PointF(x / factor, y / factor) } ?: fullOutline(bitmap)
-        outline.addAll(start)
-        rectangle = start[0].y == start[1].y && start[3].y == start[2].y && start[0].x == start[3].x && start[1].x == start[2].x
+        outline.addAll(fullOutline(bitmap))
         preview = loaded
     }
 
@@ -98,9 +95,6 @@ fun ImageCropDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Cancel", tint = Color.White) }
                 Text("Crop", color = Color.White, modifier = Modifier.weight(1f))
-                if (corners != null) {
-                    TextButton(onClick = { onApply(null) }) { Text("Remove crop") }
-                }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val current = preview
@@ -166,7 +160,10 @@ fun ImageCropDialog(
                         val result = toOriginal(outline, factor, natural)
                         val (w, h) = natural
                         val whole = listOf(0L, 0L, w, 0L, w, h, 0L, h)
-                        if (cropCornersValid(result)) onApply(result.takeIf { it != whole })
+                        when {
+                            result == whole -> onDismiss()
+                            cropCornersValid(result) -> onApply(result)
+                        }
                     },
                     enabled = preview != null,
                 ) { Text("Apply") }
@@ -180,7 +177,7 @@ private fun fullOutline(bitmap: Bitmap): List<PointF> {
     return listOf(PointF(0f, 0f), PointF(w, 0f), PointF(w, h), PointF(0f, h))
 }
 
-/** Preview corners → x, y pixel positions in the original (of [natural] size). */
+/** Preview corners → x, y pixel positions in the image (of [natural] size). */
 private fun toOriginal(points: List<PointF>, factor: Float, natural: Pair<Long, Long>): List<Long> =
     points.flatMap {
         listOf(

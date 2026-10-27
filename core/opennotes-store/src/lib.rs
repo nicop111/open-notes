@@ -1250,6 +1250,31 @@ impl Store {
         }
     }
 
+    /// Deletes an attachment (tombstone, bytes removed) unless a note (also one in Recently
+    /// Deleted) still refers to it – copies of a note share attachments. Returns whether it was
+    /// deleted. Used after a crop replaced an image (FORMAT.md, "Cropping images"); save the
+    /// note first.
+    pub fn delete_attachment_unless_used(&mut self, id: &str) -> Result<bool> {
+        // Validates the id too (it goes into the LIKE pattern).
+        let path = self.attachment_path(id)?;
+        let pattern = format!("%\"attachmentId\":\"{id}\"%");
+        let users: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL AND content LIKE ?1",
+            params![pattern],
+            |r| r.get(0),
+        )?;
+        if users > 0 {
+            return Ok(false);
+        }
+        let now = self.now();
+        let _ = std::fs::remove_file(path);
+        self.conn.execute(
+            "UPDATE attachments SET deleted_at = ?2, revision = revision + 1 WHERE id = ?1 AND deleted_at IS NULL",
+            params![id, now],
+        )?;
+        Ok(true)
+    }
+
     fn delete_attachments_of(&self, note_id: &str, now: i64) -> Result<()> {
         for a in self.attachments_of(note_id)? {
             let _ = std::fs::remove_file(self.attachment_path(&a.id)?);

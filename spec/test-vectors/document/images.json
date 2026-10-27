@@ -1,5 +1,5 @@
 {
-  "description": "Image blocks with a display width and a crop (FORMAT.md, \"attachment\"). The fields are optional and omitted when absent; attachmentIds lists the shown image, then the original of a cropped one.",
+  "description": "Image blocks with a display width (FORMAT.md, \"attachment\"). The field is optional and omitted when absent.",
   "input": {
     "version": 1,
     "blocks": [
@@ -30,28 +30,7 @@
         "id": "a3",
         "attachmentId": "img-cropped",
         "caption": "",
-        "width": 100,
-        "crop": {
-          "sourceId": "img-original",
-          "corners": [
-            [
-              100,
-              50
-            ],
-            [
-              900,
-              120
-            ],
-            [
-              860,
-              1000
-            ],
-            [
-              60,
-              940
-            ]
-          ]
-        }
+        "width": 100
       }
     ]
   },
@@ -89,28 +68,7 @@
           "id": "a3",
           "attachmentId": "img-cropped",
           "caption": "",
-          "width": 100,
-          "crop": {
-            "sourceId": "img-original",
-            "corners": [
-              [
-                100,
-                50
-              ],
-              [
-                900,
-                120
-              ],
-              [
-                860,
-                1000
-              ],
-              [
-                60,
-                940
-              ]
-            ]
-          }
+          "width": 100
         }
       ]
     },
@@ -139,8 +97,7 @@
     "attachmentIds": [
       "img-plain",
       "img-half",
-      "img-cropped",
-      "img-original"
+      "img-cropped"
     ]
   }
 }

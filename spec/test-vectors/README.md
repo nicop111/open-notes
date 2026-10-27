@@ -10,7 +10,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
 | `editing/` | [FORMAT.md](../FORMAT.md#text--a-paragraph) – moving list items up and down |
 | `links/` | [FORMAT.md](../FORMAT.md#links-in-text) – detected links in text, "Cleanup links" |
-| `imaging/` | [FORMAT.md](../FORMAT.md#attachment) – cropped images: result size, perspective mapping, pixels |
+| `imaging/` | [FORMAT.md](../FORMAT.md#attachment) – cropping images: result size, perspective mapping, pixels |
 | `sync/` | [SYNC.md](../SYNC.md), [CRYPTO.md](../CRYPTO.md#accounts-protocol-2) – passphrase, keyring, key boxes, pairing, envelopes and blobs, three-way merge |
 
 Who runs them:
@@ -40,7 +40,7 @@ Decode `input`, then compare each key present in `expected`:
 | `numbering` | Number per block for `numbered` paragraphs, `null` otherwise. |
 | `hidden` | Per block: hidden by a collapsed heading above it. |
 | `markdown` | Markdown export. Clients without Markdown export may skip it. |
-| `attachmentIds` | Attachments the note refers to, in block order: the shown image, then the original of a cropped one (`crop.sourceId`). |
+| `attachmentIds` | Attachments the note refers to, in block order. |
 
 A client may skip keys for features it doesn't have yet, but never `encoded`.
 
@@ -69,7 +69,7 @@ Expected values are regenerated with the document vectors.
 
 `crop.json`: `cases` of `{ "corners", "points", "expected": { "size": [W, H], "valid",
 "rectangle", "points" } }` – `points` maps positions `(s, t)` of the unit square (the result)
-to pixel positions in the original, rounded to 3 decimals; `valid` = usable corners,
+to pixel positions in the image, rounded to 3 decimals; `valid` = usable corners,
 `rectangle` = a plain crop. `pixels` warps a small RGBA image (`source.rgba`, row by row) with
 the given corners; `expected.rgba` must match exactly. Regenerated with the document vectors.
 
