@@ -852,6 +852,11 @@ impl Window {
         table.add_css_class("flat");
         table.add_css_class("circular");
         lists.append(&table);
+        let divider = icon_button("divider-symbolic", "Insert Divider");
+        divider.set_action_name(Some("win.insert-divider"));
+        divider.add_css_class("flat");
+        divider.add_css_class("circular");
+        lists.append(&divider);
         let panel = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -888,7 +893,6 @@ impl Window {
         let attach_menu = gio::Menu::new();
         attach_menu.append(Some("_Image…"), Some("win.insert-image"));
         attach_menu.append(Some("_File…"), Some("win.insert-file"));
-        attach_menu.append(Some("_Divider"), Some("win.insert-divider"));
         let attach = gtk::MenuButton::builder()
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Attach")
@@ -2637,9 +2641,6 @@ impl Window {
         }
         menu.append_submenu(Some("_Move To"), &move_menu);
         menu.append(Some("D_uplicate"), Some("win.duplicate-note"));
-        let insert = gio::Menu::new();
-        insert.append(Some("Insert _Divider"), Some("win.insert-divider"));
-        menu.append_section(None, &insert);
         let share = gio::Menu::new();
         share.append(Some("Share as Open Notes _File…"), Some("win.export-note"));
         share.append(Some("Export as _Markdown…"), Some("win.export-markdown"));
