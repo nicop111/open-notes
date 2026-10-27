@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
+use opennotes_app::opennotes_sync_client::opennotes_sync::protocol::StorageResponse;
 use opennotes_app::sync::{AccountInfo, DeviceInfo, PairingCode, PairingEvent, SyncStatus};
 
 use crate::window::Window;
@@ -30,11 +31,95 @@ pub fn status_text(status: &SyncStatus) -> String {
                 .unwrap_or_default();
             format!("Up to date (last sync {time})")
         }
+        SyncStatus::StorageFull(_) => {
+            "Cloud storage is full – new changes stay on this device".into()
+        }
         SyncStatus::Offline(_) => "Offline – changes are kept and sent later".into(),
         SyncStatus::LoggedOut => "This device was logged out – add it again".into(),
         SyncStatus::Removed => "This device was removed from sync – its notes stay here".into(),
         SyncStatus::Error(e) => format!("Sync failed: {e}"),
     }
+}
+
+/// A size as GNOME shows it, e.g. "1.2 MB".
+fn size(bytes: u64) -> String {
+    glib::format_size(bytes).to_string()
+}
+
+/// "1 file", "37 files".
+fn count(n: u64, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+}
+
+#[derive(Clone, Copy)]
+enum StorageColor {
+    Text,
+    Files,
+    Free,
+}
+
+impl StorageColor {
+    fn rgba(self) -> gtk::gdk::RGBA {
+        let dark = adw::StyleManager::default().is_dark();
+        let hex = match self {
+            StorageColor::Text => crate::palette::primary(dark),
+            StorageColor::Files => crate::palette::tertiary(dark),
+            StorageColor::Free => crate::palette::surface_container_highest(dark),
+        };
+        gtk::gdk::RGBA::parse(hex).unwrap_or(gtk::gdk::RGBA::BLACK)
+    }
+}
+
+/// A small dot in a legend row.
+fn color_dot(color: StorageColor) -> gtk::Widget {
+    let dot = gtk::DrawingArea::builder()
+        .content_width(12)
+        .content_height(12)
+        .valign(gtk::Align::Center)
+        .build();
+    dot.set_draw_func(move |_, cr, w, h| {
+        let c = color.rgba();
+        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), 1.0);
+        cr.arc(w as f64 / 2.0, h as f64 / 2.0, 6.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    });
+    dot.upcast()
+}
+
+/// The usage bar: text, then images and files, on a track that stands for the limit (or for
+/// the total without a limit). Tiny parts still get a sliver so they can be seen.
+fn storage_bar(usage: &StorageResponse) -> gtk::Widget {
+    let (text, files) = (usage.used.records as f64, usage.used.blobs as f64);
+    let whole = usage
+        .limit
+        .map_or(text + files, |l| (l as f64).max(text + files))
+        .max(1.0);
+    let bar = gtk::DrawingArea::builder()
+        .content_height(14)
+        .hexpand(true)
+        .build();
+    bar.set_draw_func(move |_, cr, w, h| {
+        let (w, h) = (w as f64, h as f64);
+        let r = h / 2.0;
+        // Rounded track; the parts are clipped to it.
+        cr.new_sub_path();
+        cr.arc(w - r, r, r, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+        cr.arc(r, r, r, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
+        cr.close_path();
+        cr.clip();
+        let fill = |cr: &gtk::cairo::Context, color: StorageColor, x: f64, width: f64| {
+            let c = color.rgba();
+            cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), 1.0);
+            cr.rectangle(x, 0.0, width, h);
+            let _ = cr.fill();
+        };
+        fill(cr, StorageColor::Free, 0.0, w);
+        let part = |bytes: f64| if bytes > 0.0 { (bytes / whole * w).max(3.0) } else { 0.0 };
+        let text_w = part(text).min(w);
+        fill(cr, StorageColor::Text, 0.0, text_w);
+        fill(cr, StorageColor::Files, text_w, part(files).min(w - text_w));
+    });
+    bar.upcast()
 }
 
 /// "4:12" for the time left until `expires_at` (Unix ms).
@@ -57,6 +142,9 @@ pub struct SyncDialog {
     admin: Cell<bool>,
     admin_group: Option<adw::PreferencesGroup>,
     admin_rows: RefCell<Vec<adw::ActionRow>>,
+    /// "Cloud Storage": usage on the server and the limit (spec/SYNC.md, "Storage and quotas").
+    storage: Option<adw::PreferencesGroup>,
+    storage_rows: RefCell<Vec<gtk::Widget>>,
     /// The account's other devices (from the last device list).
     others: RefCell<Vec<DeviceInfo>>,
     /// The page showing a pairing code, while one runs.
@@ -218,6 +306,7 @@ impl SyncDialog {
         let mut status_row = None;
         let mut devices = None;
         let mut admin_group = None;
+        let mut storage = None;
         let mut fields = None;
         if signed_in {
             let account = account.expect("signed in");
@@ -251,6 +340,12 @@ impl SyncDialog {
             );
             content.append(devices.as_ref().unwrap());
             admin_group = Some(adw::PreferencesGroup::builder().title("Security").build());
+            storage = Some(
+                adw::PreferencesGroup::builder()
+                    .title("Cloud Storage")
+                    .description("What this account stores on the server, encrypted.")
+                    .build(),
+            );
         } else {
             let group = adw::PreferencesGroup::builder()
                 .title(if account.is_some() { "Add This Device Again" } else { "Sync Your Notes" })
@@ -288,6 +383,8 @@ impl SyncDialog {
             admin: Cell::new(false),
             admin_group,
             admin_rows: RefCell::default(),
+            storage,
+            storage_rows: RefCell::default(),
             others: RefCell::default(),
             pairing: RefCell::default(),
             showing_passphrase: Cell::new(false),
@@ -438,6 +535,10 @@ impl SyncDialog {
         }
         if let Some(group) = &self.admin_group {
             content.append(group);
+        }
+        if let Some(group) = &self.storage {
+            content.append(group);
+            self.set_storage(&Err(String::new()));
         }
 
         let sync_now = gtk::Button::with_mnemonic("_Sync Now");
@@ -1079,6 +1180,125 @@ impl SyncDialog {
 
     /// Shows the account's devices; every other device but the administrator device gets a menu
     /// (remove; on the administrator device also hand over the role and remove and regenerate).
+    /// Shows the account's storage: a bar of text and images/files against the limit (or the
+    /// total without one) and a legend with the sizes. `Err("")` = still loading.
+    pub fn set_storage(&self, usage: &Result<StorageResponse, String>) {
+        let Some(group) = &self.storage else { return };
+        for row in self.storage_rows.borrow_mut().drain(..) {
+            group.remove(&row);
+        }
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        match usage {
+            Err(e) if e.is_empty() => {
+                rows.push(adw::ActionRow::builder().title("Loading…").build().upcast());
+            }
+            Err(e) => rows.push(
+                adw::ActionRow::builder()
+                    .title("Could not load the storage")
+                    .subtitle(e.as_str())
+                    .build()
+                    .upcast(),
+            ),
+            Ok(usage) => {
+                let used = usage.used.total();
+                let headline = match usage.limit {
+                    Some(limit) => format!("{} of {} used", size(used), size(limit)),
+                    None => format!("{} used · no limit", size(used)),
+                };
+                let full = usage.limit.is_some_and(|limit| used >= limit);
+                let summary = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(10)
+                    .margin_top(12)
+                    .margin_bottom(12)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                summary.append(
+                    &gtk::Label::builder()
+                        .label(&headline)
+                        .xalign(0.0)
+                        .css_classes(["heading"])
+                        .build(),
+                );
+                summary.append(&storage_bar(usage));
+                if full {
+                    summary.append(
+                        &gtk::Label::builder()
+                            .label("The storage is full: new changes stay on this device until you delete something or the limit is raised.")
+                            .wrap(true)
+                            .xalign(0.0)
+                            .css_classes(["error", "caption"])
+                            .build(),
+                    );
+                }
+                let row = adw::PreferencesRow::builder()
+                    .activatable(false)
+                    .child(&summary)
+                    .build();
+                rows.push(row.upcast());
+                let legend = |title: &str, subtitle: String, bytes: u64, color: StorageColor| {
+                    let row = adw::ActionRow::builder()
+                        .title(title)
+                        .subtitle(subtitle)
+                        .build();
+                    row.add_prefix(&color_dot(color));
+                    row.add_suffix(
+                        &gtk::Label::builder()
+                            .label(size(bytes))
+                            .css_classes(["dim-label", "numeric"])
+                            .build(),
+                    );
+                    row.upcast::<gtk::Widget>()
+                };
+                rows.push(legend(
+                    "Text",
+                    count(usage.count.records, "note or other entry", "notes and other entries"),
+                    usage.used.records,
+                    StorageColor::Text,
+                ));
+                rows.push(legend(
+                    "Images and Files",
+                    count(usage.count.blobs, "file", "files"),
+                    usage.used.blobs,
+                    StorageColor::Files,
+                ));
+                if let Some(limit) = usage.limit {
+                    rows.push(legend(
+                        "Free",
+                        "Left on the server for this account".into(),
+                        limit.saturating_sub(used),
+                        StorageColor::Free,
+                    ));
+                }
+            }
+        }
+        for row in rows {
+            group.add(&row);
+            self.storage_rows.borrow_mut().push(row);
+        }
+    }
+
+    /// Scrolls the visible page to its end (for tests).
+    #[doc(hidden)]
+    pub fn test_scroll_to_end(&self) {
+        let mut stack = vec![self.nav.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = stack.pop() {
+            if let Ok(scroller) = w.clone().downcast::<gtk::ScrolledWindow>()
+                && scroller.is_mapped()
+            {
+                let adjustment = scroller.vadjustment();
+                adjustment.set_value(adjustment.upper());
+                return;
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+    }
+
     pub fn set_devices(&self, devices: &Result<Vec<DeviceInfo>, String>) {
         let Some(group) = &self.devices else { return };
         for row in self.device_rows.borrow_mut().drain(..) {

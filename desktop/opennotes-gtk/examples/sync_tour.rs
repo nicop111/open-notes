@@ -49,7 +49,11 @@ fn main() -> glib::ExitCode {
     let base = std::env::temp_dir().join(format!("opennotes-sync-tour-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
 
-    let server = TestServer::start(testing::config(&base.join("server")));
+    // A limit, so the Cloud Storage group shows a full bar with "Free".
+    let server = TestServer::start(opennotes_server::config::Config {
+        default_quota: Some(100 * 1024 * 1024),
+        ..testing::config(&base.join("server"))
+    });
     let server_url = server.url.clone();
     // The phone creates the account and a first note.
     let phone_dir = base.join("phone");
@@ -178,6 +182,14 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),
+            (
+                "s09a-cloud-storage",
+                Box::new(|w| {
+                    if let Some(d) = w.test_sync_dialog() {
+                        d.test_scroll_to_end();
+                    }
+                }),
+            ),
             (
                 "s09b-confirm-identity",
                 Box::new(|w| w.test_sync_dialog().unwrap().test_confirm_identity()),

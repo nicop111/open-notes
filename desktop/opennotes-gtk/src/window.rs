@@ -4170,6 +4170,7 @@ impl Window {
             && let Some(sync) = self.sync.borrow().as_ref()
         {
             sync.list_devices();
+            sync.load_storage();
         }
     }
 
@@ -4213,6 +4214,11 @@ impl Window {
             SyncEvent::Devices(devices) => {
                 if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
                     dialog.set_devices(&devices);
+                }
+            }
+            SyncEvent::Storage(usage) => {
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.set_storage(&usage);
                 }
             }
             SyncEvent::AccountFailed(message) | SyncEvent::ActionFailed(message) => {
@@ -4323,6 +4329,12 @@ impl Window {
             SyncStatus::Removed => (
                 "sync-offline-symbolic",
                 "Not syncing: this device was removed from the account.".to_owned(),
+            ),
+            SyncStatus::StorageFull(_) => (
+                "sync-offline-symbolic",
+                "The cloud storage is full: new changes stay on this device until there is space \
+                 (Settings → Sync → Cloud Storage)."
+                    .to_owned(),
             ),
             SyncStatus::Error(e) => ("sync-offline-symbolic", format!("Not syncing: {e}")),
         };

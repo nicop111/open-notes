@@ -37,6 +37,18 @@ pub mod palette {
         }
     }
 
+    pub fn tertiary(dark: bool) -> &'static str {
+        if dark { DARK_TERTIARY } else { LIGHT_TERTIARY }
+    }
+
+    pub fn surface_container_highest(dark: bool) -> &'static str {
+        if dark {
+            DARK_SURFACE_CONTAINER_HIGHEST
+        } else {
+            LIGHT_SURFACE_CONTAINER_HIGHEST
+        }
+    }
+
     pub fn surface_container_lowest(dark: bool) -> &'static str {
         if dark {
             DARK_SURFACE_CONTAINER_LOWEST

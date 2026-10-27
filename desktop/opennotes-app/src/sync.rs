@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use opennotes_store::Store;
+use opennotes_sync_client::opennotes_sync::protocol::StorageResponse;
 use opennotes_sync_client::pairing::{Cancel, Guest, Host, Shown};
 use opennotes_sync_client::{SyncError, SyncReport, account, events, sync_once};
 
@@ -39,6 +40,9 @@ pub enum SyncStatus {
     UpToDate(i64),
     /// The server cannot be reached; changes stay local and go out later.
     Offline(String),
+    /// The last pass ran (at this time), but the account's cloud storage is full: some changes
+    /// stay on this device until there is space (spec/SYNC.md, "Storage and quotas").
+    StorageFull(i64),
     /// The server refused this device (token revoked): log in again.
     LoggedOut,
     /// This device was removed from the account; its sync data is gone, the notes stay.
@@ -95,6 +99,8 @@ pub enum SyncEvent {
     Regenerated(Result<Vec<String>, String>),
     /// An account action (admin role, removing a device, logging out) failed.
     ActionFailed(String),
+    /// What the account stores on the server (answer to [`SyncWorker::load_storage`]).
+    Storage(Result<StorageResponse, String>),
 }
 
 fn words(passphrase: &opennotes_sync_client::opennotes_sync::keys::Passphrase) -> Vec<String> {
@@ -118,6 +124,7 @@ enum Command {
     Joined,
     Logout,
     ListDevices,
+    Storage,
     RemoveDevice(String),
     SetAdmin(String),
     TakeOverAdmin(Zeroizing<String>),
@@ -349,6 +356,11 @@ impl SyncWorker {
         let _ = self.commands.send(Command::ListDevices);
     }
 
+    /// Loads the account's storage usage and limit; answered with [`SyncEvent::Storage`].
+    pub fn load_storage(&self) {
+        let _ = self.commands.send(Command::Storage);
+    }
+
     /// Removes another device (admin device only), then answers with [`SyncEvent::Devices`].
     pub fn remove_device(&self, device_id: &str) {
         let _ = self
@@ -480,6 +492,10 @@ impl Worker {
                     }
                 },
                 Command::ListDevices => self.send_devices(),
+                Command::Storage => {
+                    let usage = account::storage_usage(&self.store).map_err(|e| e.to_string());
+                    (self.on_event)(SyncEvent::Storage(usage));
+                }
                 Command::RemoveDevice(id) => {
                     self.then_devices(account::remove_device(&self.store, &id));
                 }
@@ -547,8 +563,13 @@ impl Worker {
                 for problem in &report.problems {
                     log::warn!("sync: {problem}");
                 }
+                let full = report.storage_full;
                 (self.on_event)(SyncEvent::Finished(report));
-                SyncStatus::UpToDate(now_ms())
+                if full {
+                    SyncStatus::StorageFull(now_ms())
+                } else {
+                    SyncStatus::UpToDate(now_ms())
+                }
             }
             Err(SyncError::Unauthorized) => {
                 self.stop_listener();

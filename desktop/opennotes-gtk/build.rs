@@ -74,6 +74,8 @@ fn main() {
         ("PRIMARY_CONTAINER", "primaryContainer"),
         ("ON_SURFACE", "onSurface"),
         ("SURFACE_CONTAINER_LOWEST", "surfaceContainerLowest"),
+        ("SURFACE_CONTAINER_HIGHEST", "surfaceContainerHighest"),
+        ("TERTIARY", "tertiary"),
     ] {
         for scheme in ["light", "dark"] {
             rust += &format!(
