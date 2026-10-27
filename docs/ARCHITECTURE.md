@@ -179,10 +179,16 @@ sequenceDiagram
     else someone wrote first
         Srv-->>Eng: conflict + current envelope
         Eng->>Eng: merge, push again next round
+    else account storage full
+        Srv-->>Eng: rejected quota_exceeded (blob: 507)
+        Eng->>Eng: keep it dirty, retry on later passes
     end
     Eng->>Srv: GET /v1/blobs/{id} (missing attachments)
-    Eng-->>App: report: which records changed (refresh the UI)
+    Eng-->>App: report: which records changed (refresh the UI), storage full?
 ```
+
+The settings' "Cloud storage" asks `GET /v1/account/storage`: bytes of records (text) and blobs
+(images and files) and the account's limit, which the server operator sets (decision 0014).
 
 ### Live updates
 
