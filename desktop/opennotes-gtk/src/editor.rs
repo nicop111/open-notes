@@ -1255,13 +1255,32 @@ impl Editor {
                 tools.set_reveal_child(true);
             }
         });
-        let hidden = container.downgrade();
-        controller.connect_leave(move |_| {
-            if let Some(tools) = hidden.upgrade().and_then(|c| Self::table_tools(&c)) {
-                tools.set_reveal_child(false);
+        // A press on a tool button also reaches the text view, which takes the focus before the
+        // button sees the release. Hiding the tools on that focus change would pull the button
+        // away under the pointer, so they stay while the pointer is over the table.
+        let hover = gtk::EventControllerMotion::new();
+        let hide = {
+            let (container, focus, hover) =
+                (container.downgrade(), controller.downgrade(), hover.downgrade());
+            move || {
+                let (Some(container), Some(focus), Some(hover)) =
+                    (container.upgrade(), focus.upgrade(), hover.upgrade())
+                else {
+                    return;
+                };
+                if !focus.contains_focus()
+                    && !hover.contains_pointer()
+                    && let Some(tools) = Self::table_tools(&container)
+                {
+                    tools.set_reveal_child(false);
+                }
             }
-        });
+        };
+        let hide_on_leave = hide.clone();
+        controller.connect_leave(move |_| hide_on_leave());
+        hover.connect_leave(move |_| hide());
         container.add_controller(controller);
+        container.add_controller(hover);
         self.tables
             .borrow_mut()
             .push((anchor.clone(), container.clone()));
