@@ -144,6 +144,9 @@
       false,
       false
     ],
-    "markdown": "x\n\n- [ ] ==y==\n\n![](att)\n\n---\n"
+    "markdown": "x\n\n- [ ] ==y==\n\n![](att)\n\n---\n",
+    "attachmentIds": [
+      "att"
+    ]
   }
 }

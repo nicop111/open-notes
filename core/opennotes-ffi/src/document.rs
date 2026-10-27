@@ -80,6 +80,39 @@ pub struct TableRow {
     pub cells: Vec<RichText>,
 }
 
+/// How an image block was cut out of its original (FORMAT.md, "Cropped images").
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImageCrop {
+    pub source_id: String,
+    /// x, y of top left, top right, bottom right, bottom left (8 values), in pixels of the
+    /// upright original.
+    pub corners: Vec<i64>,
+}
+
+impl From<core::ImageCrop> for ImageCrop {
+    fn from(c: core::ImageCrop) -> Self {
+        Self {
+            source_id: c.source_id,
+            corners: c.corners.iter().flatten().copied().collect(),
+        }
+    }
+}
+
+impl ImageCrop {
+    fn corners(&self) -> Result<core::imaging::Corners> {
+        corners(&self.corners)
+    }
+}
+
+fn corners(values: &[i64]) -> Result<core::imaging::Corners> {
+    match values {
+        &[a, b, c, d, e, f, g, h] => Ok([[a, b], [c, d], [e, f], [g, h]]),
+        _ => Err(crate::CoreError::InvalidData {
+            details: "a crop needs 8 corner coordinates".into(),
+        }),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Block {
     Text {
@@ -99,6 +132,8 @@ pub enum Block {
         id: String,
         attachment_id: String,
         caption: String,
+        width: Option<u32>,
+        crop: Option<ImageCrop>,
     },
     Divider {
         id: String,
@@ -187,6 +222,8 @@ impl From<core::Block> for Block {
                 id: a.id,
                 attachment_id: a.attachment_id,
                 caption: a.caption,
+                width: a.width,
+                crop: a.crop.map(Into::into),
             },
             core::Block::Divider(d) => Block::Divider { id: d.id },
             core::Block::Unknown(u) => Block::Unknown {
@@ -237,10 +274,20 @@ impl TryFrom<Block> for core::Block {
                 id,
                 attachment_id,
                 caption,
+                width,
+                crop,
             } => core::Block::Attachment(core::AttachmentBlock {
                 id,
                 attachment_id,
                 caption,
+                width,
+                crop: match crop {
+                    Some(c) => Some(core::ImageCrop {
+                        corners: c.corners()?,
+                        source_id: c.source_id,
+                    }),
+                    None => None,
+                },
             }),
             Block::Divider { id } => core::Block::Divider(core::DividerBlock { id }),
             Block::Unknown {
@@ -421,4 +468,17 @@ pub fn note_link_url(note_id: String) -> String {
 #[uniffi::export]
 pub fn note_id_from_link(url: String) -> Option<String> {
     core::derived::note_id_from_link(&url).map(str::to_owned)
+}
+
+/// Size of a cropped image (FORMAT.md, "Cropped images"), as `[width, height]`.
+#[uniffi::export]
+pub fn crop_output_size(corners: Vec<i64>) -> Result<Vec<u32>> {
+    let (w, h) = core::imaging::crop_output_size(&self::corners(&corners)?);
+    Ok(vec![w, h])
+}
+
+/// Whether the 8 corner coordinates make a usable crop (convex, clockwise, not empty).
+#[uniffi::export]
+pub fn crop_corners_valid(corners: Vec<i64>) -> bool {
+    self::corners(&corners).is_ok_and(|c| core::imaging::valid_corners(&c))
 }

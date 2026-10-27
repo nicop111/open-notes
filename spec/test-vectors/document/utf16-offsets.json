@@ -69,6 +69,7 @@
     "hidden": [
       false
     ],
-    "markdown": "_😀_ café **bold**\n"
+    "markdown": "_😀_ café **bold**\n",
+    "attachmentIds": []
   }
 }

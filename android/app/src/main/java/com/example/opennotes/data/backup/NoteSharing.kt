@@ -2,7 +2,6 @@ package com.example.opennotes.data.backup
 
 import android.content.Context
 import android.net.Uri
-import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.BackupManifest
 import com.example.opennotes.core.model.toFfi
 import com.example.opennotes.core.model.toModel
@@ -40,7 +39,7 @@ class NoteSharing(
     suspend fun exportNote(noteId: String): File = withContext(Dispatchers.IO) {
         val entity = db.noteDao().get(noteId) ?: error("Note not found")
         val document = notes.getDocument(noteId) ?: error("Note not found")
-        val referenced = document.blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId }.toSet()
+        val referenced = document.attachmentIds().toSet()
         val attachmentRecords = db.attachmentDao().forNote(noteId).filter { it.id in referenced }
         val note = entity.toModel().copy(document = document, locked = null, folderId = null, pinned = false, trashedAt = null)
 

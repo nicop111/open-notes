@@ -98,11 +98,47 @@ Rows may have different cell counts; renderers pad to the widest row. Cells may 
 #### `attachment`
 
 ```json
-{ "type": "attachment", "id": "…", "attachmentId": "…", "caption": "" }
+{ "type": "attachment", "id": "…", "attachmentId": "…", "caption": "",
+  "width": 50,
+  "crop": { "sourceId": "…", "corners": [[100, 50], [900, 120], [860, 1000], [60, 940]] } }
 ```
 
 References an [attachment record](#attachment) by id. Images (including drawings, stored as PNG)
 are displayed inline; other files are shown as a file card.
+
+| Field | Values |
+| --- | --- |
+| `width` | Optional (images only). Display width in percent of the text column, an integer `10..100`; readers clamp other values into that range. Absent: the image's natural size, at most as wide as the text. Clients offer it as the image's size and keep the aspect ratio. |
+| `crop` | Optional (images only). The image shown (`attachmentId`) was cut out of another one, see below. |
+
+Both fields are omitted when absent. Readers that don't know them still show `attachmentId`
+correctly (it is the finished image) and may drop the fields when they rewrite the block.
+
+**Cropped images** (decision 0012). Cropping never changes an attachment (attachments are
+immutable): the client writes the result as a **new attachment** of the same note and points
+`attachmentId` at it. `crop.sourceId` names the original, which stays referenced by the block
+(backups, shared notes, copies and sync keep it), so the crop can be changed or undone later:
+
+- `corners` – the cut-out quadrilateral as four `[x, y]` integer pixel positions in the
+  **upright original** (EXIF orientation applied), in the order top left, top right, bottom
+  right, bottom left. A plain crop is an upright rectangle (`tl.y = tr.y`, `bl.y = br.y`,
+  `tl.x = bl.x`, `tr.x = br.x`); any other convex quadrilateral is a perspective crop ("scan":
+  the four corners of a page photographed at an angle). Corners must be convex and clockwise on
+  screen with an area of at least one pixel.
+- The result is `W × H` pixels with `W = max(|tr − tl|, |br − bl|)` and
+  `H = max(|bl − tl|, |br − tr|)` (Euclidean lengths, rounded, at least 1). The quadrilateral
+  is mapped onto it by the projective map that sends the result's corners to the four corners
+  in order; each result pixel samples the original at the mapped position of its center
+  (`(i + 0.5) / W`, `(j + 0.5) / H`), bilinear. So a rectangle crop at integer corners copies
+  pixels exactly.
+- The result is stored as JPEG if the original is JPEG, otherwise as PNG, with `width` and
+  `height` of the attachment record set to `W` and `H`.
+- Changing the crop: start from `sourceId` and the stored corners, write a new result
+  attachment, replace `attachmentId` and `corners`. Undoing it: set `attachmentId` to
+  `sourceId` and remove `crop`. Cropping a cropped image always works on the original.
+
+Pinned down by [test-vectors/imaging/](test-vectors/imaging/) (size, mapping and a pixel
+example) and `document/images.json` (encoding).
 
 #### `divider`
 

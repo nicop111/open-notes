@@ -230,6 +230,7 @@ fn attachments_backup_and_shared_notes() {
         id: "blk".into(),
         attachment_id: att.id.clone(),
         caption: String::new(),
+        ..Default::default()
     }));
     s.save_document(&note, &doc).unwrap();
     assert_eq!(s.attachment_bytes(&att.id).unwrap().unwrap(), photo);
@@ -262,6 +263,7 @@ fn attachments_backup_and_shared_notes() {
         id: "b".into(),
         attachment_id: a.id.clone(),
         caption: String::new(),
+        ..Default::default()
     }));
     source.save_document(&n, &d).unwrap();
     let wrapped = crypto::wrap_key_with_password(&key, "pw", 1000, None).unwrap();

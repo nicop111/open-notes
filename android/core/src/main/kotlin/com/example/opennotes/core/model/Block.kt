@@ -77,7 +77,34 @@ data class AttachmentBlock(
     override val id: String = newId(),
     val attachmentId: String,
     val caption: String = "",
-) : Block
+    /** Display width of an image in percent of the text column; `null` = natural size. */
+    val width: Int? = null,
+    /** Set when [attachmentId] is a cropped copy of another image. */
+    val crop: ImageCrop? = null,
+) : Block {
+    /** [width] clamped to the valid range (FORMAT.md). */
+    val displayWidth: Int? get() = width?.coerceIn(MIN_IMAGE_WIDTH, 100)
+
+    /** The image to edit the crop on: the original if this block shows a cropped copy. */
+    val originalId: String get() = crop?.sourceId ?: attachmentId
+
+    companion object {
+        const val MIN_IMAGE_WIDTH = 10
+    }
+}
+
+/**
+ * How an image was cut out of its original (FORMAT.md, "Cropped images"): [corners] are the
+ * x, y pixel positions of top left, top right, bottom right and bottom left in the upright original.
+ */
+data class ImageCrop(
+    val sourceId: String,
+    val corners: List<Long>,
+) {
+    init {
+        require(corners.size == 8) { "a crop needs 8 corner coordinates" }
+    }
+}
 
 data class DividerBlock(
     override val id: String = newId(),

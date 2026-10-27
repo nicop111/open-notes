@@ -1,0 +1,146 @@
+{
+  "description": "Image blocks with a display width and a crop (FORMAT.md, \"attachment\"). The fields are optional and omitted when absent; attachmentIds lists the shown image, then the original of a cropped one.",
+  "input": {
+    "version": 1,
+    "blocks": [
+      {
+        "type": "text",
+        "id": "t1",
+        "style": "title",
+        "content": {
+          "text": "Photos",
+          "spans": []
+        }
+      },
+      {
+        "type": "attachment",
+        "id": "a1",
+        "attachmentId": "img-plain",
+        "caption": ""
+      },
+      {
+        "type": "attachment",
+        "id": "a2",
+        "attachmentId": "img-half",
+        "caption": "Half",
+        "width": 50
+      },
+      {
+        "type": "attachment",
+        "id": "a3",
+        "attachmentId": "img-cropped",
+        "caption": "",
+        "width": 100,
+        "crop": {
+          "sourceId": "img-original",
+          "corners": [
+            [
+              100,
+              50
+            ],
+            [
+              900,
+              120
+            ],
+            [
+              860,
+              1000
+            ],
+            [
+              60,
+              940
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "encoded": {
+      "version": 1,
+      "blocks": [
+        {
+          "type": "text",
+          "id": "t1",
+          "style": "title",
+          "content": {
+            "text": "Photos",
+            "spans": []
+          },
+          "indent": 0,
+          "checked": false,
+          "collapsed": false
+        },
+        {
+          "type": "attachment",
+          "id": "a1",
+          "attachmentId": "img-plain",
+          "caption": ""
+        },
+        {
+          "type": "attachment",
+          "id": "a2",
+          "attachmentId": "img-half",
+          "caption": "Half",
+          "width": 50
+        },
+        {
+          "type": "attachment",
+          "id": "a3",
+          "attachmentId": "img-cropped",
+          "caption": "",
+          "width": 100,
+          "crop": {
+            "sourceId": "img-original",
+            "corners": [
+              [
+                100,
+                50
+              ],
+              [
+                900,
+                120
+              ],
+              [
+                860,
+                1000
+              ],
+              [
+                60,
+                940
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    "title": "Photos",
+    "plainText": "Photos\n\nHalf\n",
+    "preview": "Half",
+    "tags": [],
+    "mentions": [],
+    "checklist": {
+      "done": 0,
+      "total": 0
+    },
+    "numbering": [
+      null,
+      null,
+      null,
+      null
+    ],
+    "hidden": [
+      false,
+      false,
+      false,
+      false
+    ],
+    "markdown": "# Photos\n\n![](img-plain)\n\n![Half](img-half)\n\n![](img-cropped)\n",
+    "attachmentIds": [
+      "img-plain",
+      "img-half",
+      "img-cropped",
+      "img-original"
+    ]
+  }
+}

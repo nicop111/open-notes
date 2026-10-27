@@ -28,6 +28,7 @@ for (const [name, v] of load('document')) {
     numbering: core.listNumbers(doc),
     hidden: core.hiddenByCollapse(doc),
     markdown: core.exportMarkdown(doc),
+    attachmentIds: info.attachmentIds,
   };
   for (const [key, expected] of Object.entries(v.expected)) {
     assert.deepStrictEqual(actual[key], expected, `${name}: ${key}`);

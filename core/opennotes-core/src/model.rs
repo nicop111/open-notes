@@ -305,7 +305,7 @@ impl TableBlock {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentBlock {
     #[serde(default = "new_id")]
@@ -313,6 +313,49 @@ pub struct AttachmentBlock {
     pub attachment_id: String,
     #[serde(default)]
     pub caption: String,
+    /// Display width of an image in percent of the text column (`MIN_IMAGE_WIDTH..=100`);
+    /// `None` shows it at its natural size, at most as wide as the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Set when `attachment_id` is a cropped copy of another image (see [`ImageCrop`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<ImageCrop>,
+}
+
+/// Smallest display width of an image block in percent; readers clamp smaller values to it.
+pub const MIN_IMAGE_WIDTH: u32 = 10;
+
+impl AttachmentBlock {
+    pub fn new(attachment_id: impl Into<String>) -> Self {
+        Self {
+            id: new_id(),
+            attachment_id: attachment_id.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The display width in percent, clamped to the valid range.
+    pub fn display_width(&self) -> Option<u32> {
+        self.width.map(|w| w.clamp(MIN_IMAGE_WIDTH, 100))
+    }
+
+    /// The image to edit the crop on: the original if the block shows a cropped copy.
+    pub fn original_id(&self) -> &str {
+        self.crop
+            .as_ref()
+            .map_or(&self.attachment_id, |c| &c.source_id)
+    }
+}
+
+/// How the image of an attachment block was cut out of its original (FORMAT.md, "Cropped
+/// images"): the corners of a quadrilateral in the original, mapped onto a rectangle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCrop {
+    /// The original image (an attachment of the same note); it is kept while the block exists.
+    pub source_id: String,
+    /// Top left, top right, bottom right, bottom left, in pixels of the upright original.
+    pub corners: [[i64; 2]; 4],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +572,10 @@ impl NoteDocument {
             .map(|block| match block {
                 Block::Attachment(b) => Block::Attachment(AttachmentBlock {
                     attachment_id: transform(&b.attachment_id),
+                    crop: b.crop.as_ref().map(|c| ImageCrop {
+                        source_id: transform(&c.source_id),
+                        corners: c.corners,
+                    }),
                     ..b.clone()
                 }),
                 other => other.clone(),

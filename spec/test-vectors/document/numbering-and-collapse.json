@@ -234,6 +234,7 @@
       false,
       false
     ],
-    "markdown": "## Steps\n\n1. One\n    1. One A\n    2. One B\n2. Two\n\n### Details\n\n1. Restart\n\n## Visible\n\nShown\n"
+    "markdown": "## Steps\n\n1. One\n    1. One A\n    2. One B\n2. Two\n\n### Details\n\n1. Restart\n\n## Visible\n\nShown\n",
+    "attachmentIds": []
   }
 }

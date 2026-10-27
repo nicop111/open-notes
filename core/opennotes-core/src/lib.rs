@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod derived;
 pub mod error;
 pub mod folders;
+pub mod imaging;
 pub mod gcm_stream;
 pub mod links;
 pub mod markdown;

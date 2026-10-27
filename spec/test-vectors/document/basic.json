@@ -488,6 +488,9 @@
       false,
       false
     ],
-    "markdown": "# Groceries\n\n**Buy** for the #Weekend with @Anna, see [docs](https://example.com/docs)\n\n- [x] Milk\n    - [ ] ==Eggs==\n\n## Plan\n\n1. _Shop_\n2. ~~Cook~~\n\n> Eat <u>well</u>\n\n```\nx = 1\n```\n\n* Call `home`\n- [Other note](opennotes://note/0b6f3c1e-8a52-4d8e-9c1f-6b7a2d9e4f10)\n\n| Item | Price |\n| --- | --- |\n| Bread | 2 |\n\n![Receipt](a1)\n\n---\n"
+    "markdown": "# Groceries\n\n**Buy** for the #Weekend with @Anna, see [docs](https://example.com/docs)\n\n- [x] Milk\n    - [ ] ==Eggs==\n\n## Plan\n\n1. _Shop_\n2. ~~Cook~~\n\n> Eat <u>well</u>\n\n```\nx = 1\n```\n\n* Call `home`\n- [Other note](opennotes://note/0b6f3c1e-8a52-4d8e-9c1f-6b7a2d9e4f10)\n\n| Item | Price |\n| --- | --- |\n| Bread | 2 |\n\n![Receipt](a1)\n\n---\n",
+    "attachmentIds": [
+      "a1"
+    ]
   }
 }

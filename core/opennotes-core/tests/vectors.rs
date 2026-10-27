@@ -63,6 +63,7 @@ fn document_vectors() {
             "numbering": structure::list_numbers(&doc.blocks),
             "hidden": structure::hidden_by_collapse(&doc.blocks),
             "markdown": markdown::export_markdown(&doc, |_| None),
+            "attachmentIds": doc.attachment_ids(),
         });
         if update_mode() {
             let mut updated = vector.clone();
@@ -219,6 +220,59 @@ fn list_move_vectors() {
         }
         if update_mode() {
             write_vector("editing", &name, &vector);
+        }
+    }
+}
+
+#[test]
+fn imaging_vectors() {
+    use opennotes_core::imaging::{self, Corners};
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let corners = |v: &Value| -> Corners { serde_json::from_value(v.clone()).unwrap() };
+    for (name, mut vector) in vectors("imaging") {
+        for case in vector["cases"].as_array_mut().unwrap() {
+            let c = corners(&case["corners"]);
+            let (w, h) = imaging::crop_output_size(&c);
+            let map = imaging::QuadMap::new(&c);
+            let points: Vec<Value> = case["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    let (x, y) = map.unwrap().map(p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                    json!([round(x), round(y)])
+                })
+                .collect();
+            let actual = json!({
+                "size": [w, h],
+                "valid": imaging::valid_corners(&c),
+                "rectangle": imaging::is_rectangle(&c),
+                "points": points,
+            });
+            if update_mode() {
+                case["expected"] = actual;
+            } else {
+                assert_eq!(actual, case["expected"], "{name}: {}", case["corners"]);
+            }
+        }
+        for case in vector["pixels"].as_array_mut().unwrap() {
+            let source = &case["source"];
+            let (w, h) = (
+                source["width"].as_u64().unwrap() as u32,
+                source["height"].as_u64().unwrap() as u32,
+            );
+            let rgba: Vec<u8> = serde_json::from_value(source["rgba"].clone()).unwrap();
+            let (out, ow, oh) =
+                imaging::warp_rgba(&rgba, w, h, w as usize * 4, &corners(&case["corners"])).unwrap();
+            let actual = json!({ "width": ow, "height": oh, "rgba": out });
+            if update_mode() {
+                case["expected"] = actual;
+            } else {
+                assert_eq!(actual, case["expected"], "{name}: {}", case["corners"]);
+            }
+        }
+        if update_mode() {
+            write_vector("imaging", &name, &vector);
         }
     }
 }

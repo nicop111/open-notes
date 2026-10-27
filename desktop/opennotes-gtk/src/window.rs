@@ -3261,6 +3261,7 @@ impl Window {
                 id: String::new(),
                 attachment_id: attachment.id,
                 caption: String::new(),
+                ..Default::default()
             })),
             Err(e) => self.toast(&e.to_string()),
         }
@@ -3346,6 +3347,7 @@ impl Window {
                     id: String::new(),
                     attachment_id: attachment.id,
                     caption: String::new(),
+                    ..Default::default()
                 })),
                 Err(e) => this.toast(&e.to_string()),
             }

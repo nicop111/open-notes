@@ -71,6 +71,7 @@
       false,
       false
     ],
-    "markdown": "# Shopping\n\n- [x] Milk\n"
+    "markdown": "# Shopping\n\n- [x] Milk\n",
+    "attachmentIds": []
   }
 }

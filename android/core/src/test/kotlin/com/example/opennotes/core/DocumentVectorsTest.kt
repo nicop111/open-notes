@@ -53,6 +53,7 @@ class DocumentVectorsTest {
             put("numbering", JsonArray(listNumbers(doc.blocks).map { it?.let(::JsonPrimitive) ?: JsonNull }))
             put("hidden", JsonArray(hiddenByCollapse(doc.blocks).map(::JsonPrimitive)))
             put("markdown", JsonPrimitive(MarkdownExporter.export(doc)))
+            put("attachmentIds", JsonArray(doc.attachmentIds().map(::JsonPrimitive)))
         }
     }
 }
