@@ -32,6 +32,47 @@ thread_local! {
     static DIALOG: RefCell<Option<adw::Dialog>> = const { RefCell::new(None) };
 }
 
+/// A 2400 × 1600 "photo" (JPEG): a white page with a blue border, seen at an angle, on a
+/// dark table.
+fn photo_jpeg() -> Vec<u8> {
+    let (w, h) = (2400i64, 1600i64);
+    let page = [[600, 250], [1900, 400], [2050, 1450], [450, 1350]];
+    // Signed distance-ish test: inside when on the right side of every edge (clockwise).
+    let side = |p: [i64; 2], a: [i64; 2], b: [i64; 2]| {
+        ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) as f64
+            / ((b[0] - a[0]) as f64).hypot((b[1] - a[1]) as f64)
+    };
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let d = (0..4)
+                .map(|i| side([x, y], page[i], page[(i + 1) % 4]))
+                .fold(f64::INFINITY, f64::min);
+            let px = if d < 0.0 {
+                [40, 36, 32]
+            } else if d < 40.0 {
+                [40, 90, 200]
+            } else if (y / 80) % 2 == 0 {
+                [250, 250, 245]
+            } else {
+                [225, 225, 220]
+            };
+            rgb.extend_from_slice(&px);
+        }
+    }
+    gtk::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(rgb),
+        gtk::gdk_pixbuf::Colorspace::Rgb,
+        false,
+        8,
+        w as i32,
+        h as i32,
+        w as i32 * 3,
+    )
+    .save_to_bufferv("jpeg", &[("quality", "90")])
+    .unwrap()
+}
+
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "tour".into()));
@@ -283,7 +324,7 @@ fn main() -> glib::ExitCode {
             (
                 "04e2-viewer",
                 Box::new(|w| {
-                    if let Some(viewer) = w.test_show_first_image() {
+                    if let Some(viewer) = w.test_show_last_image(false) {
                         let out = std::env::args().nth(1).unwrap_or_else(|| "tour".into());
                         glib::timeout_add_local_once(
                             std::time::Duration::from_millis(900),
@@ -298,6 +339,47 @@ fn main() -> glib::ExitCode {
                     }
                 }),
             ),
+            (
+                "04e4-photo",
+                Box::new(|w| {
+                    w.editor().move_to_end();
+                    w.test_attach_image(&photo_jpeg(), "image/jpeg", "photo.jpg");
+                }),
+            ),
+            (
+                "04e5-photo-half",
+                Box::new(|w| {
+                    w.test_last_image_width(Some(50));
+                    w.editor().scroll_to_end();
+                }),
+            ),
+            (
+                "04e6-crop-view",
+                Box::new(|w| {
+                    if let Some(viewer) = w.test_show_last_image(true) {
+                        let out = std::env::args().nth(1).unwrap_or_else(|| "tour".into());
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(900),
+                            move || {
+                                opennotes_gtk::snapshot(
+                                    viewer.upcast_ref(),
+                                    &std::path::Path::new(&out).join("04e6b-crop-window.png"),
+                                );
+                                viewer.close();
+                            },
+                        );
+                    }
+                }),
+            ),
+            (
+                "04e7-cropped",
+                Box::new(|w| {
+                    // The page of the generated photo, straightened.
+                    w.test_crop_last_image(Some([[600, 250], [1900, 400], [2050, 1450], [450, 1350]]));
+                    w.test_last_image_width(Some(100));
+                }),
+            ),
+            ("04e8-cropped-shown", Box::new(|w| w.editor().scroll_to_end())),
             ("04f-expanded", Box::new(|w| w.test_action("toggle-expand"))),
             (
                 "04g-collapsed-again",

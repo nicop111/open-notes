@@ -7,18 +7,20 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
-use opennotes_app::opennotes_core::records::{ListSort, ListView, Settings};
+use gtk::{gdk, gdk_pixbuf, gio, glib};
+use opennotes_app::opennotes_core::records::{Attachment, ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
-use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
+use opennotes_app::opennotes_core::imaging::{self, Corners};
+use opennotes_app::opennotes_core::{ImageCrop, RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
 use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
 use opennotes_app::{DesktopSettings, Session};
 
 use crate::clipboard::ClipboardPage;
 use crate::editor::{Editor, EditorHost};
+use crate::images::{ImageLoader, ImageSize, decode_pixbuf};
 
 const SAVE_DELAY_MS: u64 = 400;
 
@@ -96,7 +98,8 @@ pub struct Window {
     save_generation: Cell<u32>,
     dirty: Cell<bool>,
     updating: Cell<bool>,
-    thumbnails: RefCell<HashMap<String, Option<gdk::Texture>>>,
+    /// Decoded images of notes and thumbnails, shared with the editor.
+    images: Rc<ImageLoader>,
     /// The current note's document as last read from or written to the store; saves merge
     /// against it when sync changed the note meanwhile.
     loaded: RefCell<Option<NoteDocument>>,
@@ -126,20 +129,24 @@ struct FindBar {
 struct Host(Weak<Window>);
 
 impl EditorHost for Host {
-    fn show_image(&self, id: &str) {
-        let Some(window) = self.0.upgrade() else {
-            return;
-        };
-        let loaded = {
-            let session = window.session.borrow();
-            session
-                .store
-                .attachment(id)
-                .ok()
-                .zip(session.store.attachment_bytes(id).ok().flatten())
-        };
-        if let Some((record, bytes)) = loaded {
-            let _ = crate::viewer::show(&window.window, bytes, &record.file_name);
+    fn attachment_record(&self, id: &str) -> Option<Attachment> {
+        let window = self.0.upgrade()?;
+        let session = window.session.borrow();
+        session.store.attachment(id).ok()
+    }
+
+    fn images(&self) -> Option<Rc<ImageLoader>> {
+        Some(self.0.upgrade()?.images.clone())
+    }
+
+    fn show_image(
+        &self,
+        block: &AttachmentBlock,
+        start_cropping: bool,
+        on_change: Box<dyn Fn(AttachmentBlock)>,
+    ) {
+        if let Some(window) = self.0.upgrade() {
+            window.show_image_block(block, start_cropping, on_change);
         }
     }
 
@@ -682,7 +689,7 @@ impl Window {
             save_generation: Cell::new(0),
             dirty: Cell::new(false),
             updating: Cell::new(false),
-            thumbnails: RefCell::new(HashMap::new()),
+            images: ImageLoader::new(),
             loaded: RefCell::new(None),
             sync: RefCell::new(None),
             sync_account: RefCell::new(None),
@@ -2356,24 +2363,186 @@ impl Window {
             .join(" / ")
     }
 
-    fn thumbnail(&self, attachment_id: &str) -> Option<gdk::Texture> {
-        if let Some(t) = self.thumbnails.borrow().get(attachment_id) {
-            return t.clone();
-        }
-        let texture = {
+    /// The full screen viewer for an image block; with cropping while the note is editable
+    /// (a changed crop comes back through `on_change`).
+    fn show_image_block(
+        self: &Rc<Self>,
+        block: &AttachmentBlock,
+        start_cropping: bool,
+        on_change: Box<dyn Fn(AttachmentBlock)>,
+    ) -> Option<gtk::Window> {
+        let loaded = {
             let session = self.session.borrow();
             session
                 .store
-                .attachment(attachment_id)
+                .attachment(&block.attachment_id)
                 .ok()
-                .filter(|a| a.mime_type.starts_with("image/"))
-                .and_then(|_| session.store.attachment_bytes(attachment_id).ok().flatten())
-                .and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok())
+                .zip(session.store.attachment_bytes(&block.attachment_id).ok().flatten())
         };
-        self.thumbnails
+        let (record, bytes) = loaded?;
+        let cropping = self.editor.is_editable().then(|| {
+            let original_id = block.original_id().to_owned();
+            let weak = Rc::downgrade(self);
+            let original: Box<dyn Fn() -> Option<Vec<u8>>> = Box::new(move || {
+                let window = weak.upgrade()?;
+                let session = window.session.borrow();
+                session.store.attachment_bytes(&original_id).ok().flatten()
+            });
+            let weak = Rc::downgrade(self);
+            let current = RefCell::new(block.clone());
+            let apply: Box<dyn Fn(Option<Corners>) -> Option<Vec<u8>>> = Box::new(move |corners| {
+                let window = weak.upgrade()?;
+                let block = match window.cropped_block(&current.borrow(), corners) {
+                    Ok(block) => block,
+                    Err(message) => {
+                        window.toast(&message);
+                        return None;
+                    }
+                };
+                *current.borrow_mut() = block.clone();
+                on_change(block.clone());
+                let session = window.session.borrow();
+                session.store.attachment_bytes(&block.attachment_id).ok().flatten()
+            });
+            crate::viewer::Cropping {
+                original,
+                corners: block.crop.as_ref().map(|c| c.corners),
+                apply,
+                start: start_cropping,
+            }
+        });
+        crate::viewer::show(&self.window, bytes, &record.file_name, cropping)
+    }
+
+
+    /// The image block with `corners` as its crop (`None`: without a crop), writing the
+    /// cropped image as a new attachment.
+    fn cropped_block(
+        &self,
+        block: &AttachmentBlock,
+        corners: Option<Corners>,
+    ) -> Result<AttachmentBlock, String> {
+        let mut block = block.clone();
+        let original = block.original_id().to_owned();
+        match corners {
+            None => {
+                block.attachment_id = original;
+                block.crop = None;
+            }
+            Some(corners) => {
+                block.attachment_id = self.crop_attachment(&original, &corners)?.id;
+                block.crop = Some(ImageCrop {
+                    source_id: original,
+                    corners,
+                });
+            }
+        }
+        Ok(block)
+    }
+
+    /// Writes the crop of an image (FORMAT.md, "Cropped images") as a new attachment of the
+    /// open note: JPEG for a JPEG original, PNG otherwise.
+    fn crop_attachment(&self, original_id: &str, corners: &Corners) -> Result<Attachment, String> {
+        let note = self.current.borrow().clone().ok_or("No note is open")?;
+        let (record, bytes) = {
+            let session = self.session.borrow();
+            let record = session.store.attachment(original_id).map_err(|e| e.to_string())?;
+            let bytes = session
+                .store
+                .attachment_bytes(original_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("The original image is missing")?;
+            (record, bytes)
+        };
+        let (pixbuf, _) = decode_pixbuf(&bytes, None).ok_or("The image could not be read")?;
+        let pixbuf = pixbuf.add_alpha(false, 0, 0, 0).map_err(|e| e.to_string())?;
+        let (pixels, width, height) = imaging::warp_rgba(
+            &pixbuf.read_pixel_bytes(),
+            pixbuf.width() as u32,
+            pixbuf.height() as u32,
+            pixbuf.rowstride() as usize,
+            corners,
+        )
+        .ok_or("These corners don't make a crop")?;
+        let jpeg = record.mime_type == "image/jpeg";
+        let encoded = if jpeg {
+            let rgb: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|[r, g, b, _]| [*r, *g, *b])
+                .collect();
+            gdk_pixbuf::Pixbuf::from_bytes(
+                &glib::Bytes::from_owned(rgb),
+                gdk_pixbuf::Colorspace::Rgb,
+                false,
+                8,
+                width as i32,
+                height as i32,
+                width as i32 * 3,
+            )
+            .save_to_bufferv("jpeg", &[("quality", "90")])
+        } else {
+            gdk_pixbuf::Pixbuf::from_bytes(
+                &glib::Bytes::from_owned(pixels),
+                gdk_pixbuf::Colorspace::Rgb,
+                true,
+                8,
+                width as i32,
+                height as i32,
+                width as i32 * 4,
+            )
+            .save_to_bufferv("png", &[])
+        }
+        .map_err(|e| e.to_string())?;
+        let stem = std::path::Path::new(&record.file_name)
+            .file_stem()
+            .map_or_else(|| "image".into(), |s| s.to_string_lossy().into_owned());
+        let (mime, name) = if jpeg {
+            ("image/jpeg", format!("{stem}-cropped.jpg"))
+        } else {
+            ("image/png", format!("{stem}-cropped.png"))
+        };
+        self.session
             .borrow_mut()
-            .insert(attachment_id.to_owned(), texture.clone());
-        texture
+            .store
+            .add_attachment(&note, &encoded, mime, &name, Some(width as i32), Some(height as i32))
+            .map_err(|e| e.to_string())
+    }
+
+    /// The note list thumbnail of an attachment: decoded in the background, shown in `image`
+    /// when ready (hidden while there is none).
+    fn show_thumbnail(self: &Rc<Self>, attachment_id: &str, image: &gtk::Image) {
+        let is_image = self
+            .session
+            .borrow()
+            .store
+            .attachment(attachment_id)
+            .is_ok_and(|a| a.mime_type.starts_with("image/"));
+        if !is_image {
+            image.set_visible(false);
+            return;
+        }
+        let this = Rc::downgrade(self);
+        let id = attachment_id.to_owned();
+        let image = image.downgrade();
+        self.images.load(
+            attachment_id,
+            ImageSize::Thumbnail,
+            move || {
+                let this = this.upgrade()?;
+                let session = this.session.borrow();
+                session.store.attachment_bytes(&id).ok().flatten()
+            },
+            move |loaded| {
+                if let Some(image) = image.upgrade() {
+                    match loaded {
+                        Some(loaded) => image.set_paintable(Some(&loaded.texture)),
+                        None => image.set_visible(false),
+                    }
+                }
+            },
+        );
     }
 
     fn fill_list(self: &Rc<Self>, notes: Vec<NoteSummary>) {
@@ -2472,18 +2641,14 @@ impl Window {
                 .margin_end(4)
                 .build();
             row_box.append(&text);
-            if let Some(texture) = note
-                .first_attachment_id
-                .as_deref()
-                .and_then(|id| self.thumbnail(id))
-            {
+            if let Some(id) = note.first_attachment_id.as_deref() {
                 let image = gtk::Image::builder()
-                    .paintable(&texture)
                     .pixel_size(44)
                     .valign(gtk::Align::Center)
                     .build();
                 image.add_css_class("note-thumbnail");
                 row_box.append(&image);
+                self.show_thumbnail(id, &image);
             }
             let row = gtk::ListBoxRow::builder().child(&row_box).build();
             self.attach_drag_source(&row, &note.id);
@@ -3244,17 +3409,18 @@ impl Window {
         let Some(note) = self.current.borrow().clone() else {
             return;
         };
-        let texture = mime
+        // The upright size; a small decode is enough to learn it (and quick for JPEG).
+        let size = mime
             .starts_with("image/")
-            .then(|| gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok())
+            .then(|| decode_pixbuf(bytes, Some(64)).map(|(_, natural)| natural))
             .flatten();
         let result = self.session.borrow_mut().store.add_attachment(
             &note,
             bytes,
             mime,
             name,
-            texture.as_ref().map(|t| t.width()),
-            texture.as_ref().map(|t| t.height()),
+            size.map(|s| s.0),
+            size.map(|s| s.1),
         );
         match result {
             Ok(attachment) => self.editor.insert_block(Block::Attachment(AttachmentBlock {
@@ -3322,7 +3488,6 @@ impl Window {
             let Ok(bytes) = std::fs::read(&path) else {
                 return this.toast("Could not read the image");
             };
-            let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok();
             let mime = gio::content_type_guess(Some(&path), Some(bytes.as_slice())).0;
             let mime = gio::content_type_get_mime_type(&mime)
                 .map(|m| m.to_string())
@@ -3331,26 +3496,7 @@ impl Window {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let Some(note) = this.current.borrow().clone() else {
-                return;
-            };
-            let result = this.session.borrow_mut().store.add_attachment(
-                &note,
-                &bytes,
-                &mime,
-                &name,
-                texture.as_ref().map(|t| t.width()),
-                texture.as_ref().map(|t| t.height()),
-            );
-            match result {
-                Ok(attachment) => this.editor.insert_block(Block::Attachment(AttachmentBlock {
-                    id: String::new(),
-                    attachment_id: attachment.id,
-                    caption: String::new(),
-                    ..Default::default()
-                })),
-                Err(e) => this.toast(&e.to_string()),
-            }
+            this.attach_bytes(&bytes, &mime, &name);
         });
     }
 
@@ -3655,7 +3801,7 @@ impl Window {
         let result = self.session.borrow_mut().import_backup(path, password);
         match result {
             Ok(r) => {
-                self.thumbnails.borrow_mut().clear();
+                self.images.clear();
                 self.refresh_sidebar();
                 self.refresh_list();
                 self.toast(&format!(
@@ -3890,13 +4036,54 @@ impl Window {
         crate::snapshot(self.window.upcast_ref(), path);
     }
 
-    /// Opens the first image of the current note in the viewer and returns the viewer window.
+    /// Opens the last image of the current note in the viewer (optionally in crop mode) and
+    /// returns the viewer window.
     #[doc(hidden)]
-    pub fn test_show_first_image(&self) -> Option<gtk::Window> {
-        let id = self.editor.document().attachment_ids().into_iter().next()?;
-        let session = self.session.borrow();
-        let bytes = session.store.attachment_bytes(&id).ok()??;
-        crate::viewer::show(&self.window, bytes, "image")
+    pub fn test_show_last_image(self: &Rc<Self>, cropping: bool) -> Option<gtk::Window> {
+        let block = self.test_last_image()?;
+        let editor = Rc::downgrade(&self.editor);
+        self.show_image_block(
+            &block,
+            cropping,
+            Box::new(move |block| {
+                if let Some(editor) = editor.upgrade() {
+                    editor.test_replace_image(block);
+                }
+            }),
+        )
+    }
+
+    /// Adds an image from bytes to the open note (for tests).
+    #[doc(hidden)]
+    pub fn test_attach_image(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
+        self.attach_bytes(bytes, mime, name);
+    }
+
+    /// Sets the display width of the last image (for tests).
+    #[doc(hidden)]
+    pub fn test_last_image_width(&self, percent: Option<u32>) {
+        if let Some(mut block) = self.test_last_image() {
+            block.width = percent;
+            self.editor.test_replace_image(block);
+        }
+    }
+
+    /// Crops the last image (for tests); `None` removes the crop.
+    #[doc(hidden)]
+    pub fn test_crop_last_image(&self, corners: Option<Corners>) {
+        if let Some(block) = self.test_last_image() {
+            match self.cropped_block(&block, corners) {
+                Ok(block) => self.editor.test_replace_image(block),
+                Err(message) => println!("crop failed: {message}"),
+            }
+        }
+    }
+
+    fn test_last_image(&self) -> Option<AttachmentBlock> {
+        self.editor.document().blocks.into_iter().rev().find_map(|b| match b {
+            Block::Attachment(a) => Some(a),
+            _ => None,
+        })
     }
 
     // endregion
@@ -4056,12 +4243,9 @@ impl Window {
                 if report.changed.is_empty() {
                     return;
                 }
-                {
-                    let mut thumbnails = self.thumbnails.borrow_mut();
-                    for (kind, id) in &report.changed {
-                        if kind == "attachment" {
-                            thumbnails.remove(id);
-                        }
+                for (kind, id) in &report.changed {
+                    if kind == "attachment" {
+                        self.images.forget(id);
                     }
                 }
                 let changed = |kind: &str| report.changed.iter().any(|(k, _)| k == kind);

@@ -18,9 +18,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 
 use crate::formula::{self, FormulaResponse, FormulaView};
+use crate::images::{ImageLoader, ImageSize};
+use opennotes_app::opennotes_core::records::Attachment;
 use opennotes_app::opennotes_core::structure::{
     ListMove, list_item_move, list_numbers, match_markdown_shortcut, number_label,
 };
@@ -39,12 +41,22 @@ type MarkSet = Vec<(Mark, Option<String>)>;
 pub trait EditorHost {
     /// The plain bytes, MIME type and file name of an attachment.
     fn attachment(&self, id: &str) -> Option<(Vec<u8>, String, String)>;
+    /// The record of an attachment (cheap: nothing is decrypted).
+    fn attachment_record(&self, id: &str) -> Option<Attachment>;
+    /// The shared image decoder and cache.
+    fn images(&self) -> Option<Rc<ImageLoader>>;
     /// A note link (`opennotes://note/<id>`) or web link was activated.
     fn open_link(&self, url: &str);
     /// A (non-image) attachment card was clicked.
     fn open_attachment(&self, id: &str);
-    /// An image was clicked: show it full screen.
-    fn show_image(&self, id: &str);
+    /// An image was clicked (or "Crop…" chosen): show it full screen, optionally in crop
+    /// mode. A changed crop comes back through `on_change` as the new block.
+    fn show_image(
+        &self,
+        block: &AttachmentBlock,
+        start_cropping: bool,
+        on_change: Box<dyn Fn(AttachmentBlock)>,
+    );
 }
 
 #[derive(Clone)]
@@ -55,6 +67,13 @@ enum AnchorKind {
     Block(Block),
     /// An inline formula; the widget holds its source.
     Formula(FormulaView),
+}
+
+/// An image block's picture; `natural` is the size of the upright image it shows.
+struct NoteImage {
+    anchor: gtk::TextChildAnchor,
+    picture: gtk::Picture,
+    natural: Cell<(i32, i32)>,
 }
 
 /// Paragraph level properties of a block.
@@ -112,7 +131,7 @@ pub struct Editor {
     on_change: RefCell<Option<Box<dyn Fn()>>>,
     on_state: RefCell<Option<Box<dyn Fn()>>>,
     /// Images in the note with their pixel size, resized when the view width changes.
-    images: RefCell<Vec<(gtk::Picture, (i32, i32))>>,
+    images: RefCell<Vec<Rc<NoteImage>>>,
     /// The widget of each table anchor (GTK only reports anchor widgets after layout).
     tables: RefCell<Vec<(gtk::TextChildAnchor, gtk::Box)>>,
     /// `rise:<px>` tags that lower formulas by their descent (text views put the bottom of
@@ -270,9 +289,8 @@ impl Editor {
             .hadjustment()
             .connect_page_size_notify(move |_| {
                 if let Some(this) = this.upgrade() {
-                    let width = this.image_width();
-                    for (picture, size) in this.images.borrow().iter() {
-                        Self::size_picture(picture, *size, width);
+                    for image in this.images.borrow().iter() {
+                        this.size_image(image);
                     }
                 }
             });
@@ -300,6 +318,10 @@ impl Editor {
 
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
         *self.on_change.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn is_editable(&self) -> bool {
+        self.view.is_editable()
     }
 
     pub fn set_editable(&self, editable: bool) {
@@ -393,19 +415,31 @@ impl Editor {
         self.buffer.place_cursor(&iter);
     }
 
-    fn size_picture(picture: &gtk::Picture, (width, height): (i32, i32), max_width: i32) {
-        let scale = (max_width as f64 / width.max(1) as f64).min(1.0);
-        picture.set_size_request(
-            (width as f64 * scale) as i32,
-            (height as f64 * scale) as i32,
-        );
+    /// Gives an image its size request: its block's `width` share of the text column, or its
+    /// natural size up to `image_width`.
+    fn size_image(&self, image: &NoteImage) {
+        let (width, height) = image.natural.get();
+        let (width, height) = (width.max(1) as f64, height.max(1) as f64);
+        let shown = match self.attachment_block(&image.anchor).and_then(|a| a.display_width()) {
+            Some(percent) => self.text_width() as f64 * percent as f64 / 100.0,
+            None => width.min(self.image_width() as f64),
+        };
+        image
+            .picture
+            .set_size_request(shown as i32, (height * shown / width) as i32);
     }
 
-    /// Width available for images: at most 520 px and never wider than the text area.
-    fn image_width(&self) -> i32 {
+    /// Width of the text column (images at 100 % fill it).
+    fn text_width(&self) -> i32 {
         let page = self.scroller.hadjustment().page_size() as i32;
         let available = if page > 0 { page.min(820) - 64 } else { 520 };
-        available.clamp(80, 520)
+        available.max(80)
+    }
+
+    /// Width available for images at their natural size: at most 520 px and never wider than
+    /// the text area.
+    fn image_width(&self) -> i32 {
+        self.text_width().min(520)
     }
 
     /// Sets "Modified … | Created …", shown above the note when scrolling up at its top.
@@ -1135,17 +1169,24 @@ impl Editor {
 
     fn insert_block_anchor(self: &Rc<Self>, iter: &mut gtk::TextIter, block: Block) {
         let anchor = self.buffer.create_child_anchor(iter);
-        let is_table = matches!(block, Block::Table(_));
-        let widget = if is_table {
+        let image = matches!(&block, Block::Attachment(a) if self.is_image(&a.attachment_id));
+        let by_anchor = image || matches!(block, Block::Table(_));
+        let widget = if by_anchor {
             None
         } else {
             Some(self.block_widget(&block))
         };
-        // Registered first: the table widget reads its data from the anchor.
+        // Registered first: tables and images read their data from the anchor.
         self.anchors
             .borrow_mut()
             .push((anchor.clone(), AnchorKind::Block(block)));
-        let widget = widget.unwrap_or_else(|| self.table_widget(&anchor));
+        let widget = widget.unwrap_or_else(|| {
+            if image {
+                self.image_widget(&anchor)
+            } else {
+                self.table_widget(&anchor)
+            }
+        });
         self.view.add_child_at_anchor(&widget, &anchor);
     }
 
@@ -1171,31 +1212,10 @@ impl Editor {
     }
 
     fn attachment_widget(&self, a: &AttachmentBlock) -> gtk::Widget {
-        let loaded = self.host.attachment(&a.attachment_id);
-        if let Some((bytes, mime, _)) = &loaded
-            && mime.starts_with("image/")
-            && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(bytes))
-        {
-            // Text views give embedded widgets their minimum size, so the picture gets a size
-            // request: at most 520 px and never wider than the view (updated on resize).
-            let picture = gtk::Picture::builder()
-                .paintable(&texture)
-                .can_shrink(true)
-                .css_classes(["note-image"])
-                .build();
-            let size = (texture.width(), texture.height());
-            Self::size_picture(&picture, size, self.image_width());
-            let click = gtk::GestureClick::new();
-            let (host, id) = (self.host.clone(), a.attachment_id.clone());
-            click.connect_released(move |_, _, _, _| host.show_image(&id));
-            picture.add_controller(click);
-            picture.set_cursor_from_name(Some("zoom-in"));
-            picture.set_tooltip_text(Some("Show full screen"));
-            self.images.borrow_mut().push((picture.clone(), size));
-            return picture.upcast();
-        }
-        let name = loaded
-            .map(|(_, _, name)| name)
+        let name = self
+            .host
+            .attachment_record(&a.attachment_id)
+            .map(|r| r.file_name)
             .unwrap_or_else(|| "Missing attachment".into());
         let card = gtk::Box::builder().spacing(8).css_classes(["card"]).build();
         let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
@@ -1218,6 +1238,211 @@ impl Editor {
         card.set_tooltip_text(Some("Open"));
         card.upcast()
     }
+
+    // region Images
+
+    fn is_image(&self, attachment_id: &str) -> bool {
+        self.host
+            .attachment_record(attachment_id)
+            .is_some_and(|r| r.mime_type.starts_with("image/"))
+    }
+
+    fn attachment_block(&self, anchor: &gtk::TextChildAnchor) -> Option<AttachmentBlock> {
+        match self.anchor_kind(anchor) {
+            Some(AnchorKind::Block(Block::Attachment(a))) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn set_attachment_block(&self, anchor: &gtk::TextChildAnchor, block: AttachmentBlock) {
+        if let Some(entry) = self
+            .anchors
+            .borrow_mut()
+            .iter_mut()
+            .find(|(a, _)| a == anchor)
+        {
+            entry.1 = AnchorKind::Block(Block::Attachment(block));
+        }
+    }
+
+    /// An image of the note. Text views give embedded widgets their minimum size, so the
+    /// picture gets a size request (`size_image`). It is decoded in the background: until then
+    /// it keeps the place the attachment record's size asks for.
+    fn image_widget(self: &Rc<Self>, anchor: &gtk::TextChildAnchor) -> gtk::Widget {
+        let block = self.attachment_block(anchor).unwrap_or_default();
+        let record = self.host.attachment_record(&block.attachment_id);
+        let natural = record
+            .and_then(|r| r.width.zip(r.height))
+            .unwrap_or((4, 3));
+        let picture = gtk::Picture::builder()
+            .can_shrink(true)
+            .css_classes(["note-image"])
+            .build();
+        let image = Rc::new(NoteImage {
+            anchor: anchor.clone(),
+            picture: picture.clone(),
+            natural: Cell::new(natural),
+        });
+        self.size_image(&image);
+        self.load_image(&image);
+
+        let click = gtk::GestureClick::new();
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(&image);
+        click.connect_released(move |_, _, _, _| {
+            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade()) {
+                this.show_image(&image, false);
+            }
+        });
+        picture.add_controller(click);
+        let menu_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(&image);
+        menu_click.connect_pressed(move |gesture, _, x, y| {
+            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade()) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                this.image_menu(&image, x, y);
+            }
+        });
+        picture.add_controller(menu_click);
+        picture.set_cursor_from_name(Some("zoom-in"));
+        picture.set_tooltip_text(Some("Show full screen (right click: size and crop)"));
+        self.images.borrow_mut().push(image);
+        picture.upcast()
+    }
+
+    /// Shows the block's current attachment in the picture once it is decoded.
+    fn load_image(self: &Rc<Self>, image: &Rc<NoteImage>) {
+        let Some(id) = self.attachment_block(&image.anchor).map(|a| a.attachment_id) else {
+            return;
+        };
+        let Some(loader) = self.host.images() else {
+            return;
+        };
+        let host = self.host.clone();
+        let fetch_id = id.clone();
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(image);
+        loader.load(
+            &id.clone(),
+            ImageSize::Note,
+            move || host.attachment(&fetch_id).map(|(bytes, _, _)| bytes),
+            move |loaded| {
+                let (Some(this), Some(image), Some(loaded)) = (this.upgrade(), weak.upgrade(), loaded)
+                else {
+                    return;
+                };
+                // The block may show another image by now (a crop was applied meanwhile).
+                if this.attachment_block(&image.anchor).map(|a| a.attachment_id) != Some(id) {
+                    return;
+                }
+                image.picture.set_paintable(Some(&loaded.texture));
+                image.natural.set(loaded.natural);
+                this.size_image(&image);
+            },
+        );
+    }
+
+    fn show_image(self: &Rc<Self>, image: &Rc<NoteImage>, start_cropping: bool) {
+        let Some(block) = self.attachment_block(&image.anchor) else {
+            return;
+        };
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(image);
+        let editable = self.view.is_editable();
+        let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
+            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
+                && editable
+            {
+                this.set_attachment_block(&image.anchor, block);
+                this.load_image(&image);
+                this.notify();
+            }
+        });
+        self.host.show_image(&block, start_cropping && editable, on_change);
+    }
+
+    /// Right click on an image: its size, crop and full screen.
+    fn image_menu(self: &Rc<Self>, image: &Rc<NoteImage>, x: f64, y: f64) {
+        let Some(block) = self.attachment_block(&image.anchor) else {
+            return;
+        };
+        let group = gio::SimpleActionGroup::new();
+        let current = block
+            .display_width()
+            .map_or_else(|| "original".to_owned(), |w| w.to_string());
+        let size = gio::SimpleAction::new_stateful(
+            "size",
+            Some(glib::VariantTy::STRING),
+            &current.to_variant(),
+        );
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(image);
+        size.connect_activate(move |action, value| {
+            let (Some(this), Some(image), Some(value)) =
+                (this.upgrade(), weak.upgrade(), value.and_then(|v| v.get::<String>()))
+            else {
+                return;
+            };
+            action.set_state(&value.to_variant());
+            if let Some(mut block) = this.attachment_block(&image.anchor) {
+                block.width = value.parse().ok();
+                this.set_attachment_block(&image.anchor, block);
+                this.size_image(&image);
+                this.notify();
+            }
+        });
+        group.add_action(&size);
+        let show = gio::SimpleAction::new("show", None);
+        let crop = gio::SimpleAction::new("crop", None);
+        for (action, cropping) in [(&show, false), (&crop, true)] {
+            let this = Rc::downgrade(self);
+            let weak = Rc::downgrade(image);
+            action.connect_activate(move |_, _| {
+                if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade()) {
+                    this.show_image(&image, cropping);
+                }
+            });
+            group.add_action(action);
+        }
+        let editable = self.view.is_editable();
+        size.set_enabled(editable);
+        crop.set_enabled(editable);
+
+        let menu = gio::Menu::new();
+        let sizes = gio::Menu::new();
+        for (label, value) in [
+            ("_Small", "25"),
+            ("_Medium", "50"),
+            ("_Large", "75"),
+            ("_Full Width", "100"),
+            ("_Original Size", "original"),
+        ] {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("image.size"), Some(&value.to_variant()));
+            sizes.append_item(&item);
+        }
+        menu.append_section(Some("Size"), &sizes);
+        let more = gio::Menu::new();
+        more.append(Some("_Crop…"), Some("image.crop"));
+        more.append(Some("Show _Full Screen"), Some("image.show"));
+        menu.append_section(None, &more);
+
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(&image.picture);
+        popover.set_has_arrow(false);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        image.picture.insert_action_group("image", Some(&group));
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
+    }
+
+    // endregion
 
     // region Tables
 
@@ -2669,6 +2894,34 @@ impl Editor {
         self.buffer.begin_user_action();
         self.buffer.insert_interactive_at_cursor(text, true);
         self.buffer.end_user_action();
+    }
+
+    /// Scrolls to the end of the note (for tests).
+    #[doc(hidden)]
+    pub fn scroll_to_end(&self) {
+        let adjustment = self.scroller.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    }
+
+    /// Replaces the image block with the same id (for tests).
+    #[doc(hidden)]
+    pub fn test_replace_image(self: &Rc<Self>, block: AttachmentBlock) {
+        // Block ids live on the lines (`document` reads them from there).
+        let image = self
+            .images
+            .borrow()
+            .iter()
+            .find(|image| {
+                let line = self.buffer.iter_at_child_anchor(&image.anchor).line();
+                self.line_id(line).as_deref() == Some(block.id.as_str())
+            })
+            .cloned();
+        if let Some(image) = image {
+            self.set_attachment_block(&image.anchor, block);
+            self.size_image(&image);
+            self.load_image(&image);
+            self.notify();
+        }
     }
 
     /// Types into a cell of the first table (for tests).

@@ -1,10 +1,12 @@
 //! Open Notes for the GNOME desktop (GTK 4 + libadwaita).
 
 pub mod clipboard;
+pub mod crop;
 pub mod dialogs;
 pub mod drawing;
 pub mod editor;
 pub mod formula;
+pub mod images;
 pub mod settings;
 pub mod sync_dialog;
 pub mod viewer;
