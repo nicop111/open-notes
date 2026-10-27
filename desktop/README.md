@@ -63,7 +63,8 @@ text options (paragraph styles, marks, lists, indentation, table, divider), atta
 file) and drawing. Tables are editable (cells, rows, columns, header row – the tools appear
 while the cursor or the pointer is in the table); drawings are stored as PNG images like on
 Android; file attachments open in the default app; clicking an image shows it full screen (Crop,
-Save As…, Esc closes); right-clicking an image sets its size (Small / Medium / Large / Full Width
+Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
+the note); right-clicking an image sets its size (Small / Medium / Large / Full Width
 / Original Size) or crops it. Cropping works as a rectangle or in perspective (drag the four
 corners onto a page photographed at an angle); the crop replaces the image (the original is
 not kept). Images are decoded in the background at the size they are shown and cached; links open with a click (hand cursor on hover), also web addresses typed or pasted as

@@ -131,7 +131,8 @@ fun NoteEditorScreen(
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDrawing by remember { mutableStateOf(false) }
     /** Attachment id and image model of the photo shown full screen. */
-    var viewingImage by remember { mutableStateOf<Pair<String, Any?>?>(null) }
+    // The note's images (attachment ids) in the full screen viewer and the one it opened on.
+    var viewingImages by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var croppingImage by remember { mutableStateOf<AttachmentEditorBlock?>(null) }
     var findOpen by remember { mutableStateOf(false) }
     val isLocked = note?.locked != null
@@ -365,7 +366,10 @@ fun NoteEditorScreen(
                         scope.launch {
                             val meta = vm.attachments.metadata(id)
                             if (meta == null || meta.mimeType.startsWith("image/")) {
-                                viewingImage = id to vm.attachments.imageModel(id)
+                                val images = state.blocks.filterIsInstance<AttachmentEditorBlock>()
+                                    .map { it.attachmentId }
+                                    .filter { it == id || vm.attachments.metadata(it)?.mimeType?.startsWith("image/") != false }
+                                viewingImages = images to images.indexOf(id).coerceAtLeast(0)
                             } else {
                                 vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
                             }
@@ -498,25 +502,31 @@ fun NoteEditorScreen(
             loadImage = { vm.attachmentBytes(block.attachmentId) },
             onApply = { corners ->
                 croppingImage = null
+                val old = block.attachmentId
                 scope.launch {
                     val shown = vm.cropImage(block, corners)
                     if (shown == null) {
                         Toast.makeText(context, "Could not crop the image", Toast.LENGTH_SHORT).show()
-                    } else if (viewingImage != null) {
-                        viewingImage = shown to vm.attachments.imageModel(shown)
+                    } else {
+                        // The crop replaced the image: the viewer shows the new one in its place.
+                        viewingImages = viewingImages?.let { (ids, index) -> ids.map { if (it == old) shown else it } to index }
                     }
                 }
             },
             onDismiss = { croppingImage = null },
         )
     }
-    viewingImage?.let { (id, model) ->
-        val block = state?.blocks?.filterIsInstance<AttachmentEditorBlock>()?.firstOrNull { it.attachmentId == id }
+    viewingImages?.let { (ids, index) ->
         ImageViewerDialog(
-            model = model,
-            onDismiss = { viewingImage = null },
-            onCrop = block?.let { { croppingImage = it } },
-            onSaveToGallery = {
+            images = ids,
+            initial = index,
+            loadModel = { vm.attachments.imageModel(it) },
+            onDismiss = { viewingImages = null },
+            onCrop = { id ->
+                state?.blocks?.filterIsInstance<AttachmentEditorBlock>()?.firstOrNull { it.attachmentId == id }
+                    ?.let { croppingImage = it }
+            },
+            onSaveToGallery = { id ->
                 scope.launch {
                     val saved = vm.saveAttachmentToGallery(id)
                     Toast.makeText(

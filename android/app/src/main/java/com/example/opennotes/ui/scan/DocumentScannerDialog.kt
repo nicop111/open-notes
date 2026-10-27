@@ -145,7 +145,7 @@ fun DocumentScannerDialog(onDismiss: () -> Unit, onDone: (pages: List<ByteArray>
                     val current = photo
                     when {
                         busy -> CircularProgressIndicator()
-                        current != null -> CornerEditor(current, corners)
+                        current != null -> CornerEditor(current, corners, magnifier = true)
                         else -> Text(
                             "Take a photo of the next page, or save.",
                             color = Color.White,

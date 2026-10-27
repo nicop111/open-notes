@@ -107,6 +107,8 @@ fun ImageCropDialog(
                         rectangle = rectangle,
                         isValid = { cropCornersValid(toOriginal(it, current.second, natural)) },
                         dim = true,
+                        // Perspective corners go onto a page's corners: show them enlarged.
+                        magnifier = !rectangle,
                     )
                 }
             }

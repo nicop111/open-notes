@@ -23,6 +23,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -41,6 +47,8 @@ internal class Fit(areaWidth: Float, areaHeight: Float, photo: Bitmap, insetX: F
  * Shows the photo with a draggable quadrilateral (top left, top right, bottom right, bottom
  * left, in [photo] pixels). With [rectangle], dragging a corner moves its neighbours too, so
  * the outline stays an upright rectangle; [isValid] can reject an outline (e.g. a twisted one).
+ * With [magnifier], a loupe above the finger shows the dragged corner enlarged, so it can be put
+ * exactly on the corner of a page.
  */
 @Composable
 fun CornerEditor(
@@ -49,6 +57,7 @@ fun CornerEditor(
     rectangle: Boolean = false,
     isValid: (List<PointF>) -> Boolean = { true },
     dim: Boolean = false,
+    magnifier: Boolean = false,
 ) {
     val keepRectangle by rememberUpdatedState(rectangle)
     val handleRadius = with(LocalDensity.current) { 14.dp.toPx() }
@@ -148,6 +157,60 @@ fun CornerEditor(
                 drawCircle(Color.White, radius = handleRadius, center = point)
                 drawCircle(accent, radius = handleRadius * if (i == dragging) 0.8f else 0.6f, center = point)
             }
+            if (magnifier && dragging in points.indices) {
+                drawLoupe(image, fit.scale, corners[dragging], points, dragging, accent)
+            }
         }
     }
+}
+
+/** Enlargement of the loupe relative to the photo on screen. */
+private const val LOUPE_ZOOM = 3f
+
+/**
+ * Draws the loupe: a circle above the dragged corner (below it near the top) showing the photo
+ * around [corner] enlarged, with the outline and a cross hair on the corner.
+ */
+private fun DrawScope.drawLoupe(
+    image: ImageBitmap,
+    photoScale: Float,
+    corner: PointF,
+    points: List<Offset>,
+    dragging: Int,
+    accent: Color,
+) {
+    val radius = 60.dp.toPx()
+    val lift = radius + 56.dp.toPx() // the finger covers the handle
+    val at = points[dragging]
+    val above = at.y - lift - radius >= 0f
+    val center = Offset(
+        at.x.coerceIn(radius + 8.dp.toPx(), size.width - radius - 8.dp.toPx()),
+        if (above) at.y - lift else at.y + lift,
+    )
+    val circle = Path().apply { addOval(Rect(center, radius)) }
+    val zoom = photoScale * LOUPE_ZOOM
+    // Screen point → loupe point: around the dragged corner, enlarged.
+    fun enlarged(p: Offset) = center + (p - at) * LOUPE_ZOOM
+    clipPath(circle) {
+        drawRect(Color.Black, topLeft = center - Offset(radius, radius), size = Size(radius * 2, radius * 2))
+        translate(center.x - corner.x * zoom, center.y - corner.y * zoom) {
+            scale(zoom, zoom, pivot = Offset.Zero) {
+                drawImage(image)
+            }
+        }
+        val outline = Path().apply {
+            val first = enlarged(points[0])
+            moveTo(first.x, first.y)
+            for (i in 1..3) enlarged(points[i]).let { lineTo(it.x, it.y) }
+            close()
+        }
+        drawPath(outline, accent, style = Stroke(width = 2.dp.toPx()))
+        // Dark with a light halo, so it shows on bright and dark photos.
+        val arm = 10.dp.toPx()
+        for ((color, width) in listOf(Color.White to 4.dp.toPx(), Color.Black to 1.5.dp.toPx())) {
+            drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), strokeWidth = width)
+            drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = width)
+        }
+    }
+    drawCircle(Color.White, radius = radius, center = center, style = Stroke(width = 3.dp.toPx()))
 }
