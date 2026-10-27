@@ -157,6 +157,7 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 .table-grid entry.table-header { background-color: var(--palette-notes-background); font-weight: bold; }
 .table-tools { margin-top: 4px; }
 .image-viewer { background-color: rgb(0 0 0 / 0.92); }
+.viewer-position { padding: 4px 12px; border-radius: 999px; }
 .format-chip { border-radius: 999px; padding: 2px 14px; }
 .drawing-paper { box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); margin: 12px; }
 .note-editor text { background: transparent; }

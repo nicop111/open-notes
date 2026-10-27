@@ -19,7 +19,7 @@ use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
 use opennotes_app::{DesktopSettings, Session};
 
 use crate::clipboard::ClipboardPage;
-use crate::editor::{Editor, EditorHost};
+use crate::editor::{Editor, EditorHost, ImageEntry};
 use crate::images::{ImageLoader, ImageSize, decode_pixbuf};
 
 const SAVE_DELAY_MS: u64 = 400;
@@ -139,14 +139,9 @@ impl EditorHost for Host {
         Some(self.0.upgrade()?.images.clone())
     }
 
-    fn show_image(
-        &self,
-        block: &AttachmentBlock,
-        start_cropping: bool,
-        on_change: Box<dyn Fn(AttachmentBlock)>,
-    ) {
+    fn show_images(&self, images: Vec<ImageEntry>, index: usize, start_cropping: bool) {
         if let Some(window) = self.0.upgrade() {
-            window.show_image_block(block, start_cropping, on_change);
+            window.show_images(images, index, start_cropping);
         }
     }
 
@@ -2363,55 +2358,52 @@ impl Window {
             .join(" / ")
     }
 
-    /// The full screen viewer for an image block; with cropping while the note is editable
-    /// (a changed crop comes back through `on_change`).
-    fn show_image_block(
+    /// The full screen viewer on `images[index]`; images can be cropped while the note is
+    /// editable (a crop comes back through the image's callback).
+    fn show_images(
         self: &Rc<Self>,
-        block: &AttachmentBlock,
+        images: Vec<ImageEntry>,
+        index: usize,
         start_cropping: bool,
-        on_change: Box<dyn Fn(AttachmentBlock)>,
     ) -> Option<gtk::Window> {
-        let loaded = {
-            let session = self.session.borrow();
-            session
-                .store
-                .attachment(&block.attachment_id)
-                .ok()
-                .zip(session.store.attachment_bytes(&block.attachment_id).ok().flatten())
-        };
-        let (record, bytes) = loaded?;
-        let cropping = self.editor.is_editable().then(|| {
-            // The block as it is now: every crop replaces its image.
-            let current = Rc::new(RefCell::new(block.clone()));
-            let (weak, shown) = (Rc::downgrade(self), current.clone());
-            let image: Box<dyn Fn() -> Option<Vec<u8>>> = Box::new(move || {
-                let window = weak.upgrade()?;
-                let session = window.session.borrow();
-                let id = shown.borrow().attachment_id.clone();
-                session.store.attachment_bytes(&id).ok().flatten()
-            });
-            let weak = Rc::downgrade(self);
-            let apply: Box<dyn Fn(Corners) -> Option<Vec<u8>>> = Box::new(move |corners| {
-                let window = weak.upgrade()?;
-                let block = match window.crop_block(&current.borrow(), &corners, &*on_change) {
-                    Ok(block) => block,
-                    Err(message) => {
-                        window.toast(&message);
-                        return None;
-                    }
-                };
-                let session = window.session.borrow();
-                let bytes = session.store.attachment_bytes(&block.attachment_id).ok().flatten();
-                *current.borrow_mut() = block;
-                bytes
-            });
-            crate::viewer::Cropping {
-                image,
-                apply,
-                start: start_cropping,
-            }
-        });
-        crate::viewer::show(&self.window, bytes, &record.file_name, cropping)
+        let editable = self.editor.is_editable();
+        let images = images
+            .into_iter()
+            .map(|(block, on_change)| {
+                // The block as it is now: every crop replaces its image.
+                let current = Rc::new(RefCell::new(block));
+                let (weak, shown) = (Rc::downgrade(self), current.clone());
+                let load: Box<dyn Fn() -> Option<(Vec<u8>, String)>> = Box::new(move || {
+                    let window = weak.upgrade()?;
+                    let session = window.session.borrow();
+                    let id = shown.borrow().attachment_id.clone();
+                    let record = session.store.attachment(&id).ok()?;
+                    let bytes = session.store.attachment_bytes(&id).ok().flatten()?;
+                    Some((bytes, record.file_name))
+                });
+                let weak = Rc::downgrade(self);
+                let crop = editable.then(|| {
+                    Box::new(move |corners: Corners| {
+                        let Some(window) = weak.upgrade() else {
+                            return false;
+                        };
+                        let result = window.crop_block(&current.borrow(), &corners, &*on_change);
+                        match result {
+                            Ok(block) => {
+                                *current.borrow_mut() = block;
+                                true
+                            }
+                            Err(message) => {
+                                window.toast(&message);
+                                false
+                            }
+                        }
+                    }) as Box<dyn Fn(Corners) -> bool>
+                });
+                crate::viewer::ViewerImage { load, crop }
+            })
+            .collect();
+        crate::viewer::show(&self.window, images, index, start_cropping)
     }
 
     /// Crops an image block (FORMAT.md, "Cropping images"): writes the cut-out as a new
@@ -4035,17 +4027,27 @@ impl Window {
     /// returns the viewer window.
     #[doc(hidden)]
     pub fn test_show_last_image(self: &Rc<Self>, cropping: bool) -> Option<gtk::Window> {
-        let block = self.test_last_image()?;
-        let editor = Rc::downgrade(&self.editor);
-        self.show_image_block(
-            &block,
-            cropping,
-            Box::new(move |block| {
-                if let Some(editor) = editor.upgrade() {
-                    editor.test_replace_image(block);
-                }
-            }),
-        )
+        let images: Vec<ImageEntry> = self
+            .editor
+            .document()
+            .blocks
+            .into_iter()
+            .filter_map(|b| match b {
+                Block::Attachment(a) => Some(a),
+                _ => None,
+            })
+            .map(|block| {
+                let editor = Rc::downgrade(&self.editor);
+                let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
+                    if let Some(editor) = editor.upgrade() {
+                        editor.test_replace_image(block);
+                    }
+                });
+                (block, on_change)
+            })
+            .collect();
+        let last = images.len().checked_sub(1)?;
+        self.show_images(images, last, cropping)
     }
 
     /// Adds an image from bytes to the open note (for tests).

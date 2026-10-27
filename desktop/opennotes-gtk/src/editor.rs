@@ -49,14 +49,10 @@ pub trait EditorHost {
     fn open_link(&self, url: &str);
     /// A (non-image) attachment card was clicked.
     fn open_attachment(&self, id: &str);
-    /// An image was clicked (or "Crop…" chosen): show it full screen, optionally in crop
-    /// mode. A changed crop comes back through `on_change` as the new block.
-    fn show_image(
-        &self,
-        block: &AttachmentBlock,
-        start_cropping: bool,
-        on_change: Box<dyn Fn(AttachmentBlock)>,
-    );
+    /// An image was clicked (or "Crop…" chosen): show `images[index]` full screen, optionally
+    /// in crop mode; the viewer moves between all `images` of the note. A crop comes back
+    /// through the image's callback as the new block.
+    fn show_images(&self, images: Vec<ImageEntry>, index: usize, start_cropping: bool);
 }
 
 #[derive(Clone)]
@@ -68,6 +64,9 @@ enum AnchorKind {
     /// An inline formula; the widget holds its source.
     Formula(FormulaView),
 }
+
+/// An image block for the viewer and the callback that takes it back changed (cropped).
+pub type ImageEntry = (AttachmentBlock, Box<dyn Fn(AttachmentBlock)>);
 
 /// An image block's picture; `natural` is the size of the upright image it shows.
 struct NoteImage {
@@ -1345,23 +1344,34 @@ impl Editor {
         );
     }
 
+    /// Opens the viewer on `image`; it can move between all images of the note.
     fn show_image(self: &Rc<Self>, image: &Rc<NoteImage>, start_cropping: bool) {
-        let Some(block) = self.attachment_block(&image.anchor) else {
+        let mut images: Vec<Rc<NoteImage>> = self.images.borrow().clone();
+        images.sort_by_key(|i| self.buffer.iter_at_child_anchor(&i.anchor).offset());
+        let Some(index) = images.iter().position(|i| Rc::ptr_eq(i, image)) else {
             return;
         };
-        let this = Rc::downgrade(self);
-        let weak = Rc::downgrade(image);
         let editable = self.view.is_editable();
-        let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
-            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
-                && editable
-            {
-                this.set_attachment_block(&image.anchor, block);
-                this.load_image(&image);
-                this.notify();
-            }
-        });
-        self.host.show_image(&block, start_cropping && editable, on_change);
+        let entries = images
+            .iter()
+            .filter_map(|image| {
+                let block = self.attachment_block(&image.anchor)?;
+                let this = Rc::downgrade(self);
+                let weak = Rc::downgrade(image);
+                let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
+                    if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
+                        && editable
+                    {
+                        this.set_attachment_block(&image.anchor, block);
+                        this.load_image(&image);
+                        this.notify();
+                    }
+                });
+                Some((block, on_change))
+            })
+            .collect();
+        self.host
+            .show_images(entries, index, start_cropping && editable);
     }
 
     /// Right click on an image: its size, crop and full screen.

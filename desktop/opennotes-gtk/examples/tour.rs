@@ -380,6 +380,24 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             ("04e8-cropped-shown", Box::new(|w| w.editor().scroll_to_end())),
+            (
+                "04e9-viewer-two-images",
+                Box::new(|w| {
+                    if let Some(viewer) = w.test_show_last_image(false) {
+                        let out = std::env::args().nth(1).unwrap_or_else(|| "tour".into());
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(900),
+                            move || {
+                                opennotes_gtk::snapshot(
+                                    viewer.upcast_ref(),
+                                    &std::path::Path::new(&out).join("04e9b-viewer-window.png"),
+                                );
+                                viewer.close();
+                            },
+                        );
+                    }
+                }),
+            ),
             ("04f-expanded", Box::new(|w| w.test_action("toggle-expand"))),
             (
                 "04g-collapsed-again",
