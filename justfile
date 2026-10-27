@@ -11,7 +11,10 @@ avd := env("OPENNOTES_AVD", "Pixel_8")
 gradle := "cd android && ./gradlew --max-workers=2"
 
 # List the recipes
-default:
+default: list
+
+# List the recipes (same as plain `just`)
+list:
     @just --list --unsorted
 
 # ── Build ────────────────────────────────────────────────────────────────────
