@@ -1,5 +1,14 @@
 package com.example.opennotes.ui.sync
 
+import com.example.opennotes.ffi.SyncStorageUsage
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import android.text.format.Formatter
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -452,6 +461,7 @@ fun SyncStatus.describe(): String = when (this) {
     is SyncStatus.UpToDate -> "Up to date · last sync " +
         DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS)
     is SyncStatus.Offline -> "Offline – changes are kept and sent later"
+    is SyncStatus.StorageFull -> "Cloud storage is full – new changes stay on this phone"
     SyncStatus.LoggedOut -> "This device was logged out – add it again"
     SyncStatus.Removed -> "This phone was removed from the account"
     is SyncStatus.Failed -> "Sync failed: $message"
@@ -816,6 +826,11 @@ private fun AccountSection(
             NavRow(Icons.Outlined.AdminPanelSettings, "Become the administrator device", "With the recovery passphrase, e.g. if the administrator device is lost", !busy, onTakeOver)
         }
     }
+
+    SectionHeader("Cloud storage")
+    // Loaded again after each pass, so the numbers follow what was just sent.
+    CloudStorageCard(sync, refresh = listOf(account, status !is SyncStatus.Syncing, accountChanges))
+
     if (busy) {
         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     }
@@ -918,6 +933,107 @@ private fun AccountSection(
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
         )
     }
+}
+
+/**
+ * What the account stores on the server (decision 0014): a bar of text (primary) and images and
+ * files (tertiary) against the limit – or against the total without one – and a legend.
+ */
+@Composable
+private fun CloudStorageCard(sync: SyncManager, refresh: Any) {
+    val context = LocalContext.current
+    var usage by remember { mutableStateOf<SyncStorageUsage?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(refresh) {
+        runCatching { sync.storageUsage() }
+            .onSuccess { usage = it; error = null }
+            .onFailure { if (usage == null) error = it.friendly() }
+    }
+    val colors = MaterialTheme.colorScheme
+    fun size(bytes: ULong) = Formatter.formatShortFileSize(context, bytes.toLong())
+    GroupedCard {
+        val u = usage
+        when {
+            u == null && error != null -> ListItem(
+                headlineContent = { Text("Could not load the storage") },
+                supportingContent = { Text(error!!) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+            u == null -> ListItem(
+                headlineContent = { Text("Loading…") },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+            else -> {
+                val used = u.textBytes + u.fileBytes
+                val limit = u.limit
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        if (limit != null) "${size(used)} of ${size(limit)} used" else "${size(used)} used · no limit",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    StorageBar(
+                        text = u.textBytes.toDouble(),
+                        files = u.fileBytes.toDouble(),
+                        whole = maxOf(limit?.toDouble() ?: 0.0, used.toDouble(), 1.0),
+                        textColor = colors.primary,
+                        filesColor = colors.tertiary,
+                        track = colors.surfaceContainerHighest,
+                    )
+                    if (limit != null && used >= limit) {
+                        Text(
+                            "The storage is full: new changes stay on this phone until you delete something or the limit is raised.",
+                            color = colors.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                StorageLegend(colors.primary, "Text", plural(u.records, "note or other entry", "notes and other entries"), size(u.textBytes))
+                StorageLegend(colors.tertiary, "Images and files", plural(u.files, "file", "files"), size(u.fileBytes))
+                if (limit != null) {
+                    StorageLegend(
+                        colors.surfaceContainerHighest,
+                        "Free",
+                        "Left on the server for this account",
+                        size(if (limit > used) limit - used else 0uL),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun plural(n: ULong, one: String, many: String) = if (n == 1uL) "1 $one" else "$n $many"
+
+/** Rounded track with the text part, then the images and files part; tiny parts keep a sliver. */
+@Composable
+private fun StorageBar(text: Double, files: Double, whole: Double, textColor: Color, filesColor: Color, track: Color) {
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(14.dp)
+            .clip(RoundedCornerShape(50)),
+    ) {
+        drawRect(track)
+        fun part(bytes: Double) = if (bytes > 0) maxOf(bytes / whole * size.width, 3.dp.toPx().toDouble()).toFloat() else 0f
+        val textWidth = part(text).coerceAtMost(size.width)
+        drawRect(textColor, size = Size(textWidth, size.height))
+        drawRect(
+            filesColor,
+            topLeft = Offset(textWidth, 0f),
+            size = Size(part(files).coerceAtMost(size.width - textWidth), size.height),
+        )
+    }
+}
+
+@Composable
+private fun StorageLegend(color: Color, title: String, subtitle: String, size: String) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(subtitle) },
+        leadingContent = { Box(Modifier.size(12.dp).clip(CircleShape).background(color)) },
+        trailingContent = { Text(size, style = MaterialTheme.typography.bodyMedium) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 @Composable

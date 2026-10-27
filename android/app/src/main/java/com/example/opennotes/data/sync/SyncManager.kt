@@ -19,7 +19,9 @@ import com.example.opennotes.ffi.SyncListener
 import com.example.opennotes.ffi.SyncListenerCallback
 import com.example.opennotes.ffi.SyncListenerEvent
 import com.example.opennotes.ffi.normalizeServerUrl
+import com.example.opennotes.ffi.SyncStorageUsage
 import com.example.opennotes.ffi.syncDevices
+import com.example.opennotes.ffi.syncStorageUsage
 import com.example.opennotes.ffi.syncLogin
 import com.example.opennotes.ffi.syncLogout
 import com.example.opennotes.ffi.syncOnce
@@ -54,6 +56,8 @@ sealed interface SyncStatus {
     data object Off : SyncStatus
     data object Syncing : SyncStatus
     data class UpToDate(val at: Long) : SyncStatus
+    /** The last pass ran, but the account's cloud storage is full: some changes wait here. */
+    data class StorageFull(val at: Long) : SyncStatus
     /** The server cannot be reached; changes stay on the device and go out later. */
     data class Offline(val message: String) : SyncStatus
     /** The server refused this device (logged out elsewhere): add it again. */
@@ -182,7 +186,11 @@ class SyncManager(
         _status.value = try {
             val report = syncOnce(store)
             report.problems.forEach { Log.w(TAG, it) }
-            SyncStatus.UpToDate(System.currentTimeMillis())
+            if (report.storageFull) {
+                SyncStatus.StorageFull(System.currentTimeMillis())
+            } else {
+                SyncStatus.UpToDate(System.currentTimeMillis())
+            }
         } catch (e: SyncException.Unauthorized) {
             stopListener()
             SyncStatus.LoggedOut
@@ -268,6 +276,9 @@ class SyncManager(
     }.await()
 
     suspend fun devices(): List<SyncDevice> = withContext(Dispatchers.IO) { syncDevices(store) }
+
+    /** What the account stores on the server and its limit (spec/SYNC.md, "Storage and quotas"). */
+    suspend fun storageUsage(): SyncStorageUsage = withContext(Dispatchers.IO) { syncStorageUsage(store) }
 
     suspend fun removeDevice(id: String) = withContext(Dispatchers.IO) { syncRemoveDevice(store, id) }
 

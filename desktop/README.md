@@ -93,7 +93,9 @@ device becomes the administrator device with the passphrase (also right at a pas
 Changes are sent right after saving and arrive from other devices within a second (WebSocket);
 offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
 devices change the same paragraph, both versions are kept one below the other. The icon next
-to undo and redo shows the status.
+to undo and redo shows the status. **Cloud Storage** (below Security) shows what the account
+uses on the server – text and images/files as a bar against the server's limit, if any – and a
+full storage shows in the status (new changes wait on this computer).
 
 Not yet: editing smart folders, image captions.
 

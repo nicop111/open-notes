@@ -52,6 +52,8 @@ fun SyncIndicator() {
         SyncStatus.Syncing -> "Synchronizing…"
         is SyncStatus.UpToDate, SyncStatus.Off -> "All notes are up to date."
         is SyncStatus.Offline -> "Offline – changes are kept on this device and sent later."
+        is SyncStatus.StorageFull ->
+            "The cloud storage is full: new changes stay on this device until there is space (Settings → Sync → Cloud storage)."
         SyncStatus.LoggedOut -> "Not syncing: this device was logged out. Add it again in Settings → Sync."
         SyncStatus.Removed -> "Not syncing: this phone was removed from the account. Its notes stay here."
         is SyncStatus.Failed -> "Not syncing: ${s.message}"
