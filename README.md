@@ -6,7 +6,8 @@ a server you host yourself. Android and desktop (GNOME) apps exist today; iOS, m
 are planned.
 
 - **Rich notes:** titles and headings, checklists, lists, tables, links between notes, inline
-  formulas (LaTeX), photos, drawings, scanned documents, tags and smart folders.
+  formulas (LaTeX), photos (resizable, cropped as a rectangle or straightened in perspective),
+  drawings, scanned documents, tags and smart folders.
 - **Always encrypted:** the local database and attachments are encrypted with a key that never
   leaves the device.
 - **End-to-end encrypted sync** with your own server: the server stores only ciphertext. New

@@ -23,18 +23,22 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     **Cleanup links** (Settings, on by default) strips tracking parameters from pasted or
     shared links
   - Markdown-style shortcuts while typing: `- `, `* `, `1. `, `[] `, `> `, `# `, `## `, `### `
-  - **Tables** (add/remove rows and columns, header row)
+  - **Tables** (add/remove rows and columns, header row – "Header" toggle in the table's toolbar)
   - **Photos, files, drawings and scanned documents** as attachments, full-screen image viewer;
     take photos directly from the note; optionally also save them to the gallery
     (Settings → *Save new photos to gallery*, off by default) and save any photo to the gallery
     from the full-screen viewer
+  - **Image size and crop**: long-press an image for Small / Medium / Large / Full width /
+    Original size and Crop (also a button in the full-screen viewer); crop as a rectangle or in
+    perspective (drag the four corners onto a page photographed at an angle). The original is
+    kept, so a crop can be changed or removed later
   - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
     onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
     multiple pages per scan
   - **Selection across lines**: long-press a word and drag beyond its line to select text spanning
     several paragraphs (mid-line to mid-line), then format, copy or delete it; in *Select* mode you
     can also tap paragraphs to select them whole
-  - Divider lines, undo/redo, autosave
+  - Divider lines (button in the formatting panel), undo/redo, autosave
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation
 - **Tags**: write `#tag` anywhere in a note and browse notes by tag
