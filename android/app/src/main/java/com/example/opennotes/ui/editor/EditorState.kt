@@ -855,6 +855,12 @@ class EditorState(
 
     fun insertAttachment(attachmentId: String) = insertBlock(AttachmentEditorBlock(attachmentId = attachmentId))
 
+    /** Changes an image block (its size or crop) as an edit of the note. */
+    fun updateImage(block: AttachmentEditorBlock, change: AttachmentEditorBlock.() -> Unit) {
+        block.change()
+        changed()
+    }
+
     fun removeBlock(block: EditorBlock) {
         val index = blocks.indexOf(block)
         if (index < 0) return

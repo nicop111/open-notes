@@ -132,6 +132,7 @@ fun NoteEditorScreen(
     var showDrawing by remember { mutableStateOf(false) }
     /** Attachment id and image model of the photo shown full screen. */
     var viewingImage by remember { mutableStateOf<Pair<String, Any?>?>(null) }
+    var croppingImage by remember { mutableStateOf<AttachmentEditorBlock?>(null) }
     var findOpen by remember { mutableStateOf(false) }
     val isLocked = note?.locked != null
     // The top bar slides out while scrolling down and back in when scrolling up.
@@ -370,6 +371,7 @@ fun NoteEditorScreen(
                             }
                         }
                     },
+                    onCropImage = { croppingImage = it },
                     onShareAttachment = { id ->
                         scope.launch {
                             val meta = vm.attachments.metadata(id)
@@ -491,10 +493,30 @@ fun NoteEditorScreen(
             },
         )
     }
+    croppingImage?.let { block ->
+        ImageCropDialog(
+            loadOriginal = { vm.attachmentBytes(block.originalId) },
+            corners = block.crop?.corners,
+            onApply = { corners ->
+                croppingImage = null
+                scope.launch {
+                    val shown = vm.cropImage(block, corners)
+                    if (shown == null) {
+                        Toast.makeText(context, "Could not crop the image", Toast.LENGTH_SHORT).show()
+                    } else if (viewingImage != null) {
+                        viewingImage = shown to vm.attachments.imageModel(shown)
+                    }
+                }
+            },
+            onDismiss = { croppingImage = null },
+        )
+    }
     viewingImage?.let { (id, model) ->
+        val block = state?.blocks?.filterIsInstance<AttachmentEditorBlock>()?.firstOrNull { it.attachmentId == id }
         ImageViewerDialog(
             model = model,
             onDismiss = { viewingImage = null },
+            onCrop = block?.let { { croppingImage = it } },
             onSaveToGallery = {
                 scope.launch {
                     val saved = vm.saveAttachmentToGallery(id)

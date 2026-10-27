@@ -21,6 +21,12 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import android.graphics.BitmapFactory
+import android.graphics.PointF
+import com.example.opennotes.core.model.ImageCrop
+import com.example.opennotes.ffi.cropOutputSize
+import com.example.opennotes.ui.scan.ScanImaging
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.opennotes.data.repo.GallerySaver
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -223,6 +229,48 @@ class NoteEditorViewModel(
         val meta = attachmentStore.get(id) ?: return false
         val bytes = runCatching { repo.attachmentBytes(id) }.getOrNull() ?: return false
         return saveToGallery(bytes, meta.mimeType)
+    }
+
+    /** The plain bytes of an attachment. */
+    suspend fun attachmentBytes(id: String): ByteArray? = attachmentStore.readBytes(id)
+
+    /**
+     * Crops an image block (FORMAT.md, "Cropped images"): writes the cut-out of the original as
+     * a new attachment (JPEG stays JPEG, everything else becomes PNG) and points the block at it.
+     * `null` [corners] remove the crop. Returns the attachment the block shows now, or `null`
+     * if the image could not be cropped.
+     */
+    suspend fun cropImage(block: AttachmentEditorBlock, corners: List<Long>?): String? {
+        val state = editor ?: return null
+        val original = block.originalId
+        if (corners == null) {
+            state.updateImage(block) {
+                attachmentId = original
+                crop = null
+            }
+            return original
+        }
+        val cropped = withContext(Dispatchers.Default) {
+            runCatching {
+                val bytes = checkNotNull(attachmentStore.readBytes(original)) { "The original image is missing" }
+                val jpeg = attachmentStore.get(original)?.mimeType == "image/jpeg"
+                val (width, height) = cropOutputSize(corners).map { it.toInt() }
+                val source = ScanImaging.decodeUpright(bytes)
+                val points = corners.chunked(2).map { (x, y) -> PointF(x.toFloat(), y.toFloat()) }
+                val result = ScanImaging.crop(source, points, width, height)
+                source.recycle()
+                val encoded = if (jpeg) ScanImaging.toJpeg(result, quality = 90) else ScanImaging.toPng(result)
+                result.recycle()
+                Triple(encoded, if (jpeg) "image/jpeg" else "image/png", width to height)
+            }.getOrNull()
+        } ?: return null
+        val (bytes, mimeType, size) = cropped
+        val attachment = attachmentStore.save(noteId, bytes, mimeType, size.first, size.second)
+        state.updateImage(block) {
+            attachmentId = attachment.id
+            crop = ImageCrop(original, corners)
+        }
+        return attachment.id
     }
 
     fun addDrawing(png: ByteArray, width: Int, height: Int) = viewModelScope.launch {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import com.example.opennotes.ui.scan.ScanImaging
 import com.example.opennotes.core.model.newId
 import com.example.opennotes.data.crypto.Aead
 import com.example.opennotes.data.db.AttachmentDao
@@ -70,8 +71,11 @@ class AttachmentStore(
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             if (options.outWidth > 0) {
-                width = options.outWidth
-                height = options.outHeight
+                // The size as shown: camera photos are often stored sideways with an EXIF turn.
+                ScanImaging.uprightSize(bytes)?.let { (w, h) ->
+                    width = w
+                    height = h
+                }
                 options.outMimeType?.let { mimeType = it }
             }
         }

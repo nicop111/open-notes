@@ -5,10 +5,7 @@ import android.graphics.PointF
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,15 +40,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -60,7 +50,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.min
 
 /**
  * Built-in document scanner: photograph a page with the camera app, drag the four corners onto the
@@ -214,75 +203,6 @@ fun DocumentScannerDialog(onDismiss: () -> Unit, onDone: (pages: List<ByteArray>
                         Text("Next page", Modifier.padding(start = 6.dp))
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Where the fitted photo lies inside an area of the given size. */
-private class Fit(areaWidth: Float, areaHeight: Float, photo: Bitmap) {
-    val scale = min(areaWidth / photo.width, areaHeight / photo.height)
-    private val left = (areaWidth - photo.width * scale) / 2f
-    private val top = (areaHeight - photo.height * scale) / 2f
-    fun toScreen(p: PointF) = Offset(left + p.x * scale, top + p.y * scale)
-}
-
-/** Shows the photo with a draggable quadrilateral marking the page. */
-@Composable
-private fun CornerEditor(photo: Bitmap, corners: MutableList<PointF>) {
-    val handleRadius = with(LocalDensity.current) { 14.dp.toPx() }
-    val touchRadius = with(LocalDensity.current) { 48.dp.toPx() }
-    val accent = MaterialTheme.colorScheme.primary
-    val image = remember(photo) { photo.asImageBitmap() }
-    var dragging by remember { mutableStateOf(-1) }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-    ) {
-        Image(image, contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(photo) {
-                    // Mapping is derived from this node's own size, so it always matches the drawing.
-                    fun fit() = Fit(size.width.toFloat(), size.height.toFloat(), photo)
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            val f = fit()
-                            dragging = corners.indices.minByOrNull { (f.toScreen(corners[it]) - start).getDistance() }
-                                ?.takeIf { (f.toScreen(corners[it]) - start).getDistance() <= touchRadius } ?: -1
-                        },
-                        onDragEnd = { dragging = -1 },
-                        onDragCancel = { dragging = -1 },
-                        onDrag = { change, delta ->
-                            if (dragging >= 0) {
-                                change.consume()
-                                val scale = fit().scale
-                                val p = corners[dragging]
-                                corners[dragging] = PointF(
-                                    (p.x + delta.x / scale).coerceIn(0f, photo.width.toFloat()),
-                                    (p.y + delta.y / scale).coerceIn(0f, photo.height.toFloat()),
-                                )
-                            }
-                        },
-                    )
-                },
-        ) {
-            if (corners.size != 4) return@Canvas
-            val fit = Fit(size.width, size.height, photo)
-            val points = corners.map(fit::toScreen)
-            val outline = Path().apply {
-                moveTo(points[0].x, points[0].y)
-                for (i in 1..3) lineTo(points[i].x, points[i].y)
-                close()
-            }
-            drawPath(outline, accent.copy(alpha = 0.18f))
-            drawPath(outline, accent, style = Stroke(width = 3.dp.toPx()))
-            points.forEachIndexed { i, point ->
-                drawCircle(Color.White, radius = handleRadius, center = point)
-                drawCircle(accent, radius = handleRadius * if (i == dragging) 0.8f else 0.6f, center = point)
             }
         }
     }

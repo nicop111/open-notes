@@ -5,11 +5,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,9 +33,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 
-/** Full screen image with pinch to zoom; double tap toggles zoom. */
+/** Full screen image with pinch to zoom; double tap toggles zoom. [onCrop] adds a crop button. */
 @Composable
-fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit, onSaveToGallery: (() -> Unit)? = null) {
+fun ImageViewerDialog(
+    model: Any?,
+    onDismiss: () -> Unit,
+    onSaveToGallery: (() -> Unit)? = null,
+    onCrop: (() -> Unit)? = null,
+) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
@@ -77,14 +84,18 @@ fun ImageViewerDialog(model: Any?, onDismiss: () -> Unit, onSaveToGallery: (() -
                     .statusBarsPadding()
                     .padding(8.dp),
             ) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
-            if (onSaveToGallery != null) {
-                IconButton(
-                    onClick = onSaveToGallery,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(8.dp),
-                ) { Icon(Icons.Outlined.SaveAlt, "Save to gallery", tint = Color.White) }
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(8.dp),
+            ) {
+                if (onCrop != null) {
+                    IconButton(onClick = onCrop) { Icon(Icons.Outlined.Crop, "Crop", tint = Color.White) }
+                }
+                if (onSaveToGallery != null) {
+                    IconButton(onClick = onSaveToGallery) { Icon(Icons.Outlined.SaveAlt, "Save to gallery", tint = Color.White) }
+                }
             }
         }
     }

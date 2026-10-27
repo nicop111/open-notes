@@ -1,5 +1,7 @@
 package com.example.opennotes.ui.editor
 
+import com.example.opennotes.core.model.AttachmentBlock
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -116,6 +119,7 @@ fun NoteEditor(
     state: EditorState,
     attachments: AttachmentResolver,
     onOpenAttachment: (String) -> Unit,
+    onCropImage: (AttachmentEditorBlock) -> Unit,
     onShareAttachment: (String) -> Unit,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
@@ -197,6 +201,8 @@ fun NoteEditor(
                         block = block,
                         resolver = attachments,
                         onOpen = { onOpenAttachment(block.attachmentId) },
+                        onSize = { width -> state.updateImage(block) { this.width = width } },
+                        onCrop = { onCropImage(block) },
                         onShare = { onShareAttachment(block.attachmentId) },
                         onDelete = { state.removeBlock(block) },
                     )
@@ -603,6 +609,8 @@ private fun AttachmentView(
     block: AttachmentEditorBlock,
     resolver: AttachmentResolver,
     onOpen: () -> Unit,
+    onSize: (Int?) -> Unit,
+    onCrop: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -617,16 +625,26 @@ private fun AttachmentView(
     Box(Modifier.padding(vertical = 8.dp)) {
         val m = meta
         val clickModifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })
-        if (m == null || m.mimeType.startsWith("image/")) {
+        val isImage = m == null || m.mimeType.startsWith("image/")
+        val width = block.width?.coerceIn(AttachmentBlock.MIN_IMAGE_WIDTH, 100)
+        if (isImage) {
             AsyncImage(
                 model = model,
                 contentDescription = block.caption.ifEmpty { "Image" },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    // Never upscale small images (e.g. cropped drawings) beyond their natural size.
-                    .then(if (m?.width != null) Modifier.widthIn(max = with(LocalDensity.current) { m.width.toDp() }) else Modifier)
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp, max = 420.dp)
+                    .then(
+                        if (width != null) {
+                            // The chosen share of the text width (FORMAT.md, attachment "width").
+                            Modifier.fillMaxWidth(width / 100f)
+                        } else {
+                            // Never upscale small images (e.g. cropped drawings) beyond their natural size.
+                            Modifier
+                                .then(if (m?.width != null) Modifier.widthIn(max = with(LocalDensity.current) { m.width.toDp() }) else Modifier)
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp, max = 420.dp)
+                        },
+                    )
                     .then(
                         // Reserve the final size up front so the layout does not jump while loading.
                         if (m?.width != null && m.height != null && m.height > 0) {
@@ -660,6 +678,23 @@ private fun AttachmentView(
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (isImage) {
+                listOf(25 to "Small", 50 to "Medium", 75 to "Large", 100 to "Full width", null to "Original size").forEach { (value, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        leadingIcon = {
+                            if (width == value) Icon(Icons.Filled.Check, null) else Spacer(Modifier.size(24.dp))
+                        },
+                        onClick = { menu = false; onSize(value) },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Crop") },
+                    leadingIcon = { Icon(Icons.Outlined.Crop, null) },
+                    onClick = { menu = false; onCrop() },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Share") },
                 leadingIcon = { Icon(Icons.Outlined.Share, null) },
