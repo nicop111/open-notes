@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -456,6 +458,9 @@ private fun TableView(state: EditorState, table: TableEditorBlock) {
     val colors = MaterialTheme.colorScheme
     val markColors = markColors()
     val focused = table.rows.any { row -> row.cells.any { it.isFocused } }
+    // The options menu is a popup that takes the focus from the cell; the toolbar (which holds
+    // the menu) must stay while it is open.
+    var menuOpen by remember { mutableStateOf(false) }
     val border = colors.outlineVariant
     Column(Modifier.padding(vertical = 8.dp)) {
         Box(
@@ -487,7 +492,14 @@ private fun TableView(state: EditorState, table: TableEditorBlock) {
                 }
             }
         }
-        if (focused) TableToolbar(onAction = { state.tableAction(table, it) }, headerRow = table.headerRow)
+        if (focused || menuOpen) {
+            TableToolbar(
+                onAction = { state.tableAction(table, it) },
+                headerRow = table.headerRow,
+                menuOpen = menuOpen,
+                onMenuOpen = { menuOpen = it },
+            )
+        }
     }
 }
 
@@ -529,14 +541,21 @@ private fun TableCell(
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .bringIntoViewRequester(reveal)
             .focusRequester(cell.focusRequester)
-            .onFocusChanged { state.onFocusChanged(cell, it.isFocused) }
+            .onFocusChanged {
+                if (it.isFocused) table.lastFocused = cell
+                state.onFocusChanged(cell, it.isFocused)
+            }
             .formulas(formulas, offset = 0, layout = { layout }, onTap = { slot -> state.editFormula(cell, slot.start, slot.end) }),
     )
 }
 
 @Composable
-private fun TableToolbar(onAction: (TableAction) -> Unit, headerRow: Boolean) {
-    var menu by remember { mutableStateOf(false) }
+private fun TableToolbar(
+    onAction: (TableAction) -> Unit,
+    headerRow: Boolean,
+    menuOpen: Boolean,
+    onMenuOpen: (Boolean) -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -544,12 +563,20 @@ private fun TableToolbar(onAction: (TableAction) -> Unit, headerRow: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        FilterChip(
+            selected = headerRow,
+            onClick = { onAction(TableAction.ToggleHeader) },
+            label = { Text("Header") },
+            leadingIcon = if (headerRow) {
+                { Icon(Icons.Filled.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
+            } else null,
+        )
         TextButton(onClick = { onAction(TableAction.AddRowBelow) }) { Text("+ Row") }
         TextButton(onClick = { onAction(TableAction.AddColumnRight) }) { Text("+ Column") }
         Spacer(Modifier.weight(1f))
         Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "Table options") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            IconButton(onClick = { onMenuOpen(true) }) { Icon(Icons.Outlined.MoreHoriz, "Table options") }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenuOpen(false) }) {
                 listOf(
                     TableAction.AddRowAbove to "Add row above",
                     TableAction.AddRowBelow to "Add row below",
@@ -561,7 +588,7 @@ private fun TableToolbar(onAction: (TableAction) -> Unit, headerRow: Boolean) {
                     TableAction.DeleteTable to "Delete table",
                 ).forEach { (action, label) ->
                     DropdownMenuItem(text = { Text(label) }, onClick = {
-                        menu = false
+                        onMenuOpen(false)
                         onAction(action)
                     })
                 }

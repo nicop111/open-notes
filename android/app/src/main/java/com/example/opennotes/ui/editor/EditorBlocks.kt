@@ -65,6 +65,9 @@ class TableEditorBlock(
     val rows: SnapshotStateList<TableRowState> = mutableStateListOf(*rows.toTypedArray())
     var headerRow by mutableStateOf(headerRow)
 
+    /** The cell that had the focus last; table actions apply to it while a menu holds the focus. */
+    var lastFocused: RichFieldState? = null
+
     val columnCount: Int get() = rows.maxOfOrNull { it.cells.size } ?: 0
 
     fun position(field: RichFieldState): Pair<Int, Int>? {

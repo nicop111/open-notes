@@ -124,7 +124,7 @@ fun EditorToolbar(
                 IconToggleButton(checked = showFormatting, onCheckedChange = { onToggleFormatting() }) {
                     Icon(Icons.Outlined.TextFields, "Formatting")
                 }
-                AttachMenu(onPickImage, onTakePhoto, onPickFile, onScan, onDivider = state::insertDivider)
+                AttachMenu(onPickImage, onTakePhoto, onPickFile, onScan)
                 IconButton(onClick = onDraw) { Icon(Icons.Outlined.Draw, "Drawing") }
                 IconToggleButton(checked = findOpen, onCheckedChange = { onToggleFind() }) {
                     Icon(Icons.Outlined.Search, if (findOpen) "Close find in note" else "Find in note")
@@ -149,7 +149,6 @@ private fun AttachMenu(
     onTakePhoto: () -> Unit,
     onPickFile: () -> Unit,
     onScan: () -> Unit,
-    onDivider: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     androidx.compose.foundation.layout.Box {
@@ -174,11 +173,6 @@ private fun AttachMenu(
                 text = { Text("File") },
                 leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
                 onClick = { open = false; onPickFile() },
-            )
-            DropdownMenuItem(
-                text = { Text("Divider line") },
-                leadingIcon = { Icon(Icons.Filled.HorizontalRule, null) },
-                onClick = { open = false; onDivider() },
             )
         }
     }
@@ -271,6 +265,9 @@ private fun FormattingPanel(state: EditorState, onLink: () -> Unit) {
             Spacer(Modifier.width(4.dp))
             IconButton(onClick = { state.insertTable() }, modifier = Compact) {
                 Icon(Icons.Outlined.TableChart, "Insert table")
+            }
+            IconButton(onClick = state::insertDivider, modifier = Compact) {
+                Icon(Icons.Filled.HorizontalRule, "Insert divider line")
             }
         }
     }

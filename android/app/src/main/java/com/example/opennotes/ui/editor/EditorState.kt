@@ -874,8 +874,9 @@ class EditorState(
     // region Tables
 
     fun tableAction(table: TableEditorBlock, action: TableAction) {
-        val field = focusedField
-        val (row, column) = field?.let(table::position) ?: (0 to 0)
+        val (row, column) = focusedField?.let(table::position)
+            ?: table.lastFocused?.let(table::position)
+            ?: (0 to 0)
         when (action) {
             TableAction.AddRowAbove -> table.insertRow(row)
             TableAction.AddRowBelow -> table.insertRow(row + 1)
@@ -893,7 +894,8 @@ class EditorState(
             TableAction.AddColumnLeft -> table.cell(row, column)
             TableAction.DeleteRow -> table.cell(row.coerceAtMost(table.rows.lastIndex), column)
             TableAction.DeleteColumn -> table.cell(row, column.coerceAtMost(table.columnCount - 1))
-            else -> null
+            TableAction.ToggleHeader -> table.cell(row, column)
+            TableAction.DeleteTable -> null
         }?.let { requestFocus(it) }
         changed()
     }
