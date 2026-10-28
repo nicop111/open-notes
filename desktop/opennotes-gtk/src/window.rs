@@ -8,11 +8,11 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
+use opennotes_app::opennotes_core::imaging::{self, Corners};
 use opennotes_app::opennotes_core::records::{Attachment, ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
-use opennotes_app::opennotes_core::imaging::{self, Corners};
 use opennotes_app::opennotes_core::{RichText, TableBlock, TableRow, new_id};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, StoreError, SyncStorage};
 use opennotes_app::sync::{AccountInfo, SyncEvent, SyncStatus, SyncWorker};
@@ -156,7 +156,6 @@ impl EditorHost for Host {
             window.draw_on_image(image);
         }
     }
-
 
     /// Decrypts the attachment into the cache (removed at the next start) and opens it.
     fn open_attachment(&self, id: &str) {
@@ -342,7 +341,11 @@ impl Window {
         this.select_filter(NoteFilter::All);
         this.start_clip_timer();
         // Bytes kept for undo when the app ended last time.
-        let _ = this.session.borrow_mut().store.forget_deleted_attachment_bytes(None);
+        let _ = this
+            .session
+            .borrow_mut()
+            .store
+            .forget_deleted_attachment_bytes(None);
         // Without sync nothing else arrives: sweep leftovers now (with sync after a pass).
         if matches!(this.session.borrow().store.sync_account(), Ok(None)) {
             this.sweep_attachments();
@@ -1376,7 +1379,11 @@ impl Window {
             if let Some(this) = this.upgrade() {
                 this.leave_current_note();
                 // Undo ends with the app: drop the bytes kept for it.
-                let _ = this.session.borrow_mut().store.forget_deleted_attachment_bytes(None);
+                let _ = this
+                    .session
+                    .borrow_mut()
+                    .store
+                    .forget_deleted_attachment_bytes(None);
             }
             glib::Propagation::Proceed
         });
@@ -1617,7 +1624,8 @@ impl Window {
                        count: Option<u32>,
                        depth: usize,
                        filter: NoteFilter,
-                       folder_id: Option<&str>| {
+                       folder_id: Option<&str>,
+                       expanded: Option<bool>| {
             let row_box = gtk::Box::builder()
                 .spacing(10)
                 .margin_start(depth as i32 * 16)
@@ -1647,6 +1655,30 @@ impl Window {
                         .css_classes(["dim-label", "numeric"])
                         .build(),
                 );
+            }
+            // Folders with subfolders fold them away (the arrow after the count).
+            if let (Some(expanded), Some(id)) = (expanded, folder_id) {
+                let toggle = gtk::Button::builder()
+                    .icon_name(if expanded {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    })
+                    .tooltip_text(if expanded {
+                        "Hide Subfolders"
+                    } else {
+                        "Show Subfolders"
+                    })
+                    .css_classes(["flat", "circular", "folder-expander"])
+                    .valign(gtk::Align::Center)
+                    .build();
+                let (this, id) = (Rc::downgrade(self), id.to_owned());
+                toggle.connect_clicked(move |_| {
+                    if let Some(this) = this.upgrade() {
+                        this.set_folder_expanded(&id, !expanded);
+                    }
+                });
+                row_box.append(&toggle);
             }
             let row = gtk::ListBoxRow::builder().child(&row_box).build();
             if let Some(id) = folder_id {
@@ -1687,6 +1719,7 @@ impl Window {
             0,
             NoteFilter::All,
             None,
+            None,
         );
         if let Some(Some(item)) = items.last_mut() {
             item.clipboard = true;
@@ -1700,6 +1733,7 @@ impl Window {
             0,
             NoteFilter::All,
             None,
+            None,
         );
         add_row(
             &mut items,
@@ -1708,6 +1742,7 @@ impl Window {
             Some(counts.default_folder),
             0,
             NoteFilter::Folder(None),
+            None,
             None,
         );
         // Folders as a tree, each followed by its children.
@@ -1733,7 +1768,23 @@ impl Window {
                 ordered.push((0, f.clone()));
             }
         }
+        let expanded_ids = self.prefs.borrow().expanded_folders.clone();
+        // Below a folded folder, its subtree is left out.
+        let mut hide_below: Option<usize> = None;
         for (depth, f) in &ordered {
+            if let Some(folded) = hide_below {
+                if *depth > folded {
+                    continue;
+                }
+                hide_below = None;
+            }
+            let has_children = folders
+                .iter()
+                .any(|c| c.folder.parent_id.as_deref() == Some(&f.folder.id));
+            let expanded = expanded_ids.contains(&f.folder.id);
+            if has_children && !expanded {
+                hide_below = Some(*depth);
+            }
             add_row(
                 &mut items,
                 Some("folder-symbolic"),
@@ -1746,6 +1797,7 @@ impl Window {
                 *depth,
                 NoteFilter::Folder(Some(f.folder.id.clone())),
                 Some(&f.folder.id),
+                has_children.then_some(expanded),
             );
         }
         if !smart.is_empty() {
@@ -1758,6 +1810,7 @@ impl Window {
                     Some(s.note_count),
                     0,
                     NoteFilter::Smart(s.folder.id.clone()),
+                    None,
                     None,
                 );
             }
@@ -1773,6 +1826,7 @@ impl Window {
                     0,
                     NoteFilter::Tag(t.tag.clone()),
                     None,
+                    None,
                 );
             }
         }
@@ -1784,6 +1838,7 @@ impl Window {
             Some(counts.trash),
             0,
             NoteFilter::Trash,
+            None,
             None,
         );
 
@@ -1970,8 +2025,26 @@ impl Window {
         if let Err(e) = result {
             self.toast(&e.to_string());
         }
+        // A folder dropped into another stays in sight.
+        if let Some((target, FolderDrop::Into)) = &place {
+            self.update_prefs(|p| {
+                p.expanded_folders.insert(target.clone());
+            });
+        }
         self.refresh_sidebar();
         self.refresh_list();
+    }
+
+    /// Shows or hides a folder's subfolders in the sidebar (a device preference).
+    fn set_folder_expanded(self: &Rc<Self>, id: &str, expanded: bool) {
+        self.update_prefs(|p| {
+            if expanded {
+                p.expanded_folders.insert(id.to_owned());
+            } else {
+                p.expanded_folders.remove(id);
+            }
+        });
+        self.refresh_sidebar();
     }
 
     /// "Move Up" / "Move Down": one place among the folder's siblings.
@@ -2400,7 +2473,8 @@ impl Window {
         let images = images
             .into_iter()
             .map(|(block, on_change)| {
-                // The block as it is now: every crop replaces its image.
+                let on_change: Rc<dyn Fn(AttachmentBlock)> = Rc::from(on_change);
+                // The block as it is now: every crop or drawing replaces its image.
                 let current = Rc::new(RefCell::new(block));
                 let (weak, shown) = (Rc::downgrade(self), current.clone());
                 let load: Box<dyn Fn() -> Option<(Vec<u8>, String)>> = Box::new(move || {
@@ -2410,6 +2484,22 @@ impl Window {
                     let record = session.store.attachment(&id).ok()?;
                     let bytes = session.store.attachment_bytes(&id).ok().flatten()?;
                     Some((bytes, record.file_name))
+                });
+                let (weak, drawn, apply) =
+                    (Rc::downgrade(self), current.clone(), on_change.clone());
+                let draw = editable.then(|| {
+                    Box::new(move |parent: &gtk::Window, done: Box<dyn Fn()>| {
+                        let Some(window) = weak.upgrade() else {
+                            return;
+                        };
+                        let (drawn, apply) = (drawn.clone(), apply.clone());
+                        let block = drawn.borrow().clone();
+                        window.draw_on_block(parent, block, move |block: AttachmentBlock| {
+                            *drawn.borrow_mut() = block.clone();
+                            apply(block);
+                            done();
+                        });
+                    }) as Box<dyn Fn(&gtk::Window, Box<dyn Fn()>)>
                 });
                 let weak = Rc::downgrade(self);
                 let crop = editable.then(|| {
@@ -2430,7 +2520,7 @@ impl Window {
                         }
                     }) as Box<dyn Fn(Corners) -> bool>
                 });
-                crate::viewer::ViewerImage { load, crop }
+                crate::viewer::ViewerImage { load, crop, draw }
             })
             .collect();
         crate::viewer::show(&self.window, images, index, start_cropping)
@@ -2458,20 +2548,40 @@ impl Window {
     /// drawing as a new attachment and replaces the block's image, like a crop (FORMAT.md,
     /// "Drawing on images"); the save deletes the old one (bytes kept for undo).
     fn draw_on_image(self: &Rc<Self>, (block, apply): ImageEntry) -> Option<adw::Dialog> {
+        let window = self.window.clone();
+        self.draw_on_block(&window, block, apply)
+    }
+
+    /// [`Window::draw_on_image`] with the pad on top of `parent` (the window or the viewer);
+    /// `apply` gets the block with the new image.
+    fn draw_on_block(
+        self: &Rc<Self>,
+        parent: &impl IsA<gtk::Widget>,
+        block: AttachmentBlock,
+        apply: impl Fn(AttachmentBlock) + 'static,
+    ) -> Option<adw::Dialog> {
         let (image, jpeg) = self.upright_image(&block.attachment_id)?;
         let this = Rc::downgrade(self);
-        Some(crate::drawing::open_on_image(&self.window, image, jpeg, move |bytes, w, h| {
-            if let Some(this) = this.upgrade() {
-                this.replace_image(&block, &apply, &bytes, jpeg, (w, h));
-            }
-        }))
+        Some(crate::drawing::open_on_image(
+            parent,
+            image,
+            jpeg,
+            move |bytes, w, h| {
+                if let Some(this) = this.upgrade() {
+                    this.replace_image(&block, &apply, &bytes, jpeg, (w, h));
+                }
+            },
+        ))
     }
 
     /// The upright image of an attachment at full size and whether it is a JPEG.
     fn upright_image(&self, id: &str) -> Option<(gdk_pixbuf::Pixbuf, bool)> {
         let loaded = {
             let session = self.session.borrow();
-            (session.store.attachment(id), session.store.attachment_bytes(id))
+            (
+                session.store.attachment(id),
+                session.store.attachment_bytes(id),
+            )
         };
         let (Ok(record), Ok(Some(bytes))) = loaded else {
             self.toast("The image is missing");
@@ -2527,7 +2637,10 @@ impl Window {
         let note = self.current.borrow().clone().ok_or("No note is open")?;
         let (record, bytes) = {
             let session = self.session.borrow();
-            let record = session.store.attachment(image_id).map_err(|e| e.to_string())?;
+            let record = session
+                .store
+                .attachment(image_id)
+                .map_err(|e| e.to_string())?;
             let bytes = session
                 .store
                 .attachment_bytes(image_id)
@@ -2536,7 +2649,9 @@ impl Window {
             (record, bytes)
         };
         let (pixbuf, _) = decode_pixbuf(&bytes, None).ok_or("The image could not be read")?;
-        let pixbuf = pixbuf.add_alpha(false, 0, 0, 0).map_err(|e| e.to_string())?;
+        let pixbuf = pixbuf
+            .add_alpha(false, 0, 0, 0)
+            .map_err(|e| e.to_string())?;
         let (pixels, width, height) = imaging::warp_rgba(
             &pixbuf.read_pixel_bytes(),
             pixbuf.width() as u32,
@@ -2587,7 +2702,14 @@ impl Window {
         self.session
             .borrow_mut()
             .store
-            .add_attachment(&note, &encoded, mime, &name, Some(width as i32), Some(height as i32))
+            .add_attachment(
+                &note,
+                &encoded,
+                mime,
+                &name,
+                Some(width as i32),
+                Some(height as i32),
+            )
             .map_err(|e| e.to_string())
     }
 
@@ -3348,7 +3470,12 @@ impl Window {
         if self.swept.replace(true) {
             return;
         }
-        let keep: HashSet<String> = self.editor.document().attachment_ids().into_iter().collect();
+        let keep: HashSet<String> = self
+            .editor
+            .document()
+            .attachment_ids()
+            .into_iter()
+            .collect();
         let result = self
             .session
             .borrow_mut()
@@ -3679,7 +3806,13 @@ impl Window {
                 .store
                 .create_folder(&name, parent.as_deref());
             match result {
-                Ok(_) => w.refresh_sidebar(),
+                Ok(_) => {
+                    // Show the new subfolder right away.
+                    match &parent {
+                        Some(parent) => w.set_folder_expanded(parent, true),
+                        None => w.refresh_sidebar(),
+                    }
+                }
                 Err(e) => w.toast(&e.to_string()),
             }
         });
@@ -4122,6 +4255,28 @@ impl Window {
         }
     }
 
+    /// Creates folder `name` inside the folder named `parent` (top level if there is none) and
+    /// shows or hides `parent`'s subfolders.
+    #[doc(hidden)]
+    pub fn test_subfolder(self: &Rc<Self>, name: &str, parent: &str, expanded: bool) {
+        let parent_id = (|| {
+            let mut session = self.session.borrow_mut();
+            let store = &mut session.store;
+            let existing = store.folders().ok()?;
+            let id = match existing.iter().find(|f| f.folder.name == parent) {
+                Some(f) => f.folder.id.clone(),
+                None => store.create_folder(parent, None).ok()?.id,
+            };
+            if !existing.iter().any(|f| f.folder.name == name) {
+                store.create_folder(name, Some(&id)).ok()?;
+            }
+            Some(id)
+        })();
+        if let Some(id) = parent_id {
+            self.set_folder_expanded(&id, expanded);
+        }
+    }
+
     #[doc(hidden)]
     pub fn test_show_text_options(&self, show: bool) {
         // The bar is: find row, formatting panel, buttons.
@@ -4236,25 +4391,43 @@ impl Window {
     pub fn test_draw_on_last_image(self: &Rc<Self>) -> Option<adw::Dialog> {
         let block = self.test_last_image()?;
         let editor = self.editor.clone();
-        self.draw_on_image((block, Box::new(move |block| editor.test_replace_image(block))))
+        self.draw_on_image((
+            block,
+            Box::new(move |block| editor.test_replace_image(block)),
+        ))
     }
 
     /// Bakes a sample drawing into the note's last image, as saving the pad would.
     #[doc(hidden)]
     pub fn test_bake_drawing_on_last_image(self: &Rc<Self>) {
-        let Some(block) = self.test_last_image() else { return };
-        let Some((image, jpeg)) = self.upright_image(&block.attachment_id) else { return };
+        let Some(block) = self.test_last_image() else {
+            return;
+        };
+        let Some((image, jpeg)) = self.upright_image(&block.attachment_id) else {
+            return;
+        };
         let bytes = crate::drawing::test_render_on_image(&image, jpeg);
         let editor = self.editor.clone();
         let apply = move |block| editor.test_replace_image(block);
-        self.replace_image(&block, &apply, &bytes, jpeg, (image.width(), image.height()));
+        self.replace_image(
+            &block,
+            &apply,
+            &bytes,
+            jpeg,
+            (image.width(), image.height()),
+        );
     }
 
     fn test_last_image(&self) -> Option<AttachmentBlock> {
-        self.editor.document().blocks.into_iter().rev().find_map(|b| match b {
-            Block::Attachment(a) => Some(a),
-            _ => None,
-        })
+        self.editor
+            .document()
+            .blocks
+            .into_iter()
+            .rev()
+            .find_map(|b| match b {
+                Block::Attachment(a) => Some(a),
+                _ => None,
+            })
     }
 
     // endregion

@@ -119,6 +119,16 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "03c-subfolders-folded",
+                Box::new(|w| {
+                    w.test_subfolder("Folded Child", "Folded Parent", false);
+                }),
+            ),
+            (
+                "03d-subfolders-expanded",
+                Box::new(|w| w.test_subfolder("Folded Child", "Folded Parent", true)),
+            ),
+            (
                 "04-new-note",
                 Box::new(|w| {
                     w.test_select_sidebar("All Notes");
@@ -423,6 +433,14 @@ fn main() -> glib::ExitCode {
             ),
             ("05-search", Box::new(|w| w.test_search("milk"))),
             ("05b-settings", Box::new(|w| w.test_action("settings"))),
+            (
+                "05b2-settings-encryption",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.test_open_sync_privacy();
+                    }
+                }),
+            ),
             (
                 "05c-settings-light",
                 Box::new(|w| w.test_action_with("theme", "light")),

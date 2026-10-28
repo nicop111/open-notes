@@ -1,5 +1,5 @@
 //! Full screen image viewer: the photo fitted to the screen on a dark background, with
-//! "Crop", "Save As…" and close. Escape or a click on the background closes it. With several
+//! "Crop", "Draw on Image", "Save As…" and close. Escape or a click on the background closes it. With several
 //! images (all images of a note) the arrows at the sides, the arrow keys, Page Up/Down and the
 //! scroll wheel move between them. Cropping switches to a [`CropView`] of the image with
 //! Cancel / Apply; applying replaces the image.
@@ -24,6 +24,10 @@ pub struct ViewerImage {
     /// Crops the image to the corners (replacing it); `None` when it can't be cropped (the
     /// note is read-only). Returns whether it worked (`load` then gives the new image).
     pub crop: Option<Box<dyn Fn(Corners) -> bool>>,
+    /// Opens the sketch pad over the image on top of the viewer window (decision 0016); the
+    /// callback runs once the drawing replaced the image (`load` then gives the new image).
+    /// `None` when the note is read-only.
+    pub draw: Option<Box<dyn Fn(&gtk::Window, Box<dyn Fn()>)>>,
 }
 
 fn texture(bytes: &[u8]) -> Option<gdk::Texture> {
@@ -36,6 +40,7 @@ struct Viewer {
     stack: gtk::Stack,
     picture: gtk::Picture,
     crop: gtk::Button,
+    draw: gtk::Button,
     previous: gtk::Button,
     next: gtk::Button,
     position: gtk::Label,
@@ -88,9 +93,11 @@ pub fn show(
         .margin_end(16)
         .build();
     let crop = osd("crop-symbolic", "Crop");
+    let draw = osd("draw-symbolic", "Draw on Image");
     let save = osd("document-save-symbolic", "Save As…");
     let close = osd("window-close-symbolic", "Close (Esc)");
     buttons.append(&crop);
+    buttons.append(&draw);
     buttons.append(&save);
     buttons.append(&close);
     overlay.add_overlay(&buttons);
@@ -116,6 +123,7 @@ pub fn show(
         stack: stack.clone(),
         picture: picture.clone(),
         crop: crop.clone(),
+        draw: draw.clone(),
         previous: previous.clone(),
         next: next.clone(),
         position,
@@ -142,6 +150,12 @@ pub fn show(
     crop.connect_clicked(move |_| {
         if let Some(v) = v.upgrade() {
             v.open_crop();
+        }
+    });
+    let v = Rc::downgrade(&viewer);
+    draw.connect_clicked(move |_| {
+        if let Some(v) = v.upgrade() {
+            v.open_drawing();
         }
     });
     for (button, step) in [(&previous, -1), (&next, 1)] {
@@ -233,6 +247,7 @@ impl Viewer {
         *self.shown.borrow_mut() = Some((bytes, texture, name));
         let count = self.images.len();
         self.crop.set_visible(image.crop.is_some());
+        self.draw.set_visible(image.draw.is_some());
         self.previous.set_visible(count > 1);
         self.next.set_visible(count > 1);
         self.previous.set_sensitive(index > 0);
@@ -291,6 +306,23 @@ impl Viewer {
                 let _ = std::fs::write(path, &bytes);
             }
         });
+    }
+
+    /// "Draw on Image": the sketch pad over the image; the result replaces it on screen.
+    fn open_drawing(self: &Rc<Self>) {
+        let index = self.index.get();
+        let Some(draw) = &self.images[index].draw else {
+            return;
+        };
+        let v = Rc::downgrade(self);
+        draw(
+            &self.window,
+            Box::new(move || {
+                if let Some(v) = v.upgrade() {
+                    v.show_image(index);
+                }
+            }),
+        );
     }
 
     /// The crop mode: the image with handles and a bar with the mode, Cancel and Apply.

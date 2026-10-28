@@ -12,20 +12,27 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use opennotes_app::opennotes_core::records::Clip;
 
-/// Lifetimes offered in the menu (minutes).
-pub const LIFETIMES: [(i32, &str); 9] = [
-    (1, "1 Minute"),
-    (5, "5 Minutes"),
-    (15, "15 Minutes"),
-    (30, "30 Minutes"),
-    (60, "1 Hour"),
-    (120, "2 Hours"),
-    (360, "6 Hours"),
-    (720, "12 Hours"),
-    (1440, "24 Hours"),
-];
+/// Lifetimes offered in Settings (minutes), from the core: 1 minute to 1 month.
+pub use opennotes_app::opennotes_core::records::CLIP_LIFETIME_CHOICES as LIFETIMES;
 
-/// Time left as shown on a box: "45 s", "12 min", "2 h 5 min".
+/// A lifetime as a title-case label: "5 Minutes", "1 Hour", "3 Days", "2 Weeks", "1 Month".
+pub fn lifetime_label(minutes: i32) -> String {
+    const DAY: i32 = 24 * 60;
+    let (n, unit) = match minutes {
+        m if m >= 30 * DAY && m % (30 * DAY) == 0 => (m / (30 * DAY), "Month"),
+        m if m >= 7 * DAY && m % (7 * DAY) == 0 => (m / (7 * DAY), "Week"),
+        m if m >= DAY && m % DAY == 0 => (m / DAY, "Day"),
+        m if m >= 60 && m % 60 == 0 => (m / 60, "Hour"),
+        m => (m, "Minute"),
+    };
+    if n == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{n} {unit}s")
+    }
+}
+
+/// Time left as shown on a box: "45 s", "12 min", "2 h 5 min", "3 d 4 h".
 pub fn countdown(ms_left: i64) -> String {
     let seconds = (ms_left.max(0) + 999) / 1000;
     let minutes = (seconds + 59) / 60;
@@ -33,22 +40,26 @@ pub fn countdown(ms_left: i64) -> String {
         format!("{seconds} s")
     } else if minutes < 60 {
         format!("{minutes} min")
-    } else {
+    } else if minutes < 24 * 60 {
         match minutes % 60 {
             0 => format!("{} h", minutes / 60),
             m => format!("{} h {m} min", minutes / 60),
+        }
+    } else {
+        let hours = (minutes + 59) / 60;
+        match hours % 24 {
+            0 => format!("{} d", hours / 24),
+            h => format!("{} d {h} h", hours / 24),
         }
     }
 }
 
 /// "Snippets disappear after 1 hour" for the header.
 pub fn lifetime_text(minutes: i32) -> String {
-    let label = LIFETIMES
-        .iter()
-        .find(|(m, _)| *m == minutes)
-        .map(|(_, l)| l.to_lowercase())
-        .unwrap_or_else(|| format!("{minutes} minutes"));
-    format!("Snippets disappear after {label}")
+    format!(
+        "Snippets disappear after {}",
+        lifetime_label(minutes).to_lowercase()
+    )
 }
 
 /// Most lines a box shows before it ends with "…".
@@ -164,24 +175,6 @@ impl ClipboardPage {
     pub fn new() -> Rc<ClipboardPage> {
         let title = adw::WindowTitle::new("Clipboard", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
-        let lifetime_menu = gio::Menu::new();
-        for (minutes, label) in LIFETIMES {
-            let item = gio::MenuItem::new(Some(label), None);
-            item.set_action_and_target_value(
-                Some("win.clip-lifetime"),
-                Some(&minutes.to_string().to_variant()),
-            );
-            lifetime_menu.append_item(&item);
-        }
-        let section = gio::Menu::new();
-        section.append_section(Some("Keep Snippets For"), &lifetime_menu);
-        header.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("alarm-symbolic")
-                .menu_model(&section)
-                .tooltip_text("Lifetime of Snippets")
-                .build(),
-        );
 
         let entry = gtk::Entry::builder()
             .placeholder_text("Add text and press Enter")
@@ -480,7 +473,13 @@ mod tests {
         assert_eq!(countdown(3_539_000), "59 min");
         assert_eq!(countdown(3_600_000 + 5 * 60_000), "1 h 5 min");
         assert_eq!(countdown(-5), "0 s");
+        assert_eq!(countdown(24 * 3_600_000), "1 d");
+        assert_eq!(countdown(26 * 3_600_000 + 1), "1 d 3 h");
         assert_eq!(lifetime_text(60), "Snippets disappear after 1 hour");
+        assert_eq!(lifetime_text(1440), "Snippets disappear after 1 day");
+        assert_eq!(lifetime_label(5), "5 Minutes");
+        assert_eq!(lifetime_label(14 * 1440), "2 Weeks");
+        assert_eq!(lifetime_label(30 * 1440), "1 Month");
     }
 
     #[test]

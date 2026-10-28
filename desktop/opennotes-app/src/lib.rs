@@ -164,6 +164,9 @@ pub struct DesktopSettings {
     /// Color scheme: "system", "light" or "dark" (unknown values follow the system).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Folders whose subfolders the sidebar shows (folded by default, like on Android).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub expanded_folders: std::collections::BTreeSet<String>,
 }
 
 fn default_theme() -> String {
@@ -179,6 +182,7 @@ impl Default for DesktopSettings {
         DesktopSettings {
             zoom: default_zoom(),
             theme: default_theme(),
+            expanded_folders: Default::default(),
         }
     }
 }

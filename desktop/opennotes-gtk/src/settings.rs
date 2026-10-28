@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gtk::glib;
 use opennotes_app::opennotes_core::CURRENT_VERSION;
 
-use crate::clipboard::LIFETIMES;
+use crate::clipboard::{LIFETIMES, lifetime_label};
 use crate::window::Window;
 
 const THEMES: [(&str, &str); 3] = [
@@ -39,7 +39,8 @@ notes – leave the app unencrypted.";
 /// What sync encrypts and what the server can see (same wording as on Android).
 const SYNC_PRIVACY: &str = "With sync, everything is encrypted on your device before it is sent \
 – notes, folders, attachments, clipboard snippets and settings. The key exists only on your \
-devices; the server stores data it cannot read.
+devices; the server stores data it cannot read. Nobody but you can see your notes – not even \
+the administrator of the server.
 
 The server sees only what it needs to pass data on: your username, the names of your devices, \
 how much is stored and when something changes. It never sees the text of a note, folder names, \
@@ -48,7 +49,7 @@ tags or file names.
 A new device gets the key from one of your devices through a one-time pairing code, or from \
 your recovery passphrase, which no device and no server ever stores. If you lose all your \
 devices and the passphrase, nobody can read your notes any more – not even the server’s \
-operator.";
+administrator.";
 
 const SYNC_OFF: &str = "Keep your notes in sync with your other devices – end-to-end encrypted";
 
@@ -62,12 +63,15 @@ pub struct SettingsDialog {
     subfolder_notes: adw::SwitchRow,
     clip_lifetime: adw::ComboRow,
     sync: adw::ActionRow,
+    /// The foldable encryption notes (local, sync).
+    privacy: [adw::ExpanderRow; 2],
     /// Set while [`SettingsDialog::refresh`] writes into the rows (no actions then).
     updating: Cell<bool>,
 }
 
-fn combo(title: &str, labels: impl IntoIterator<Item = &'static str>) -> adw::ComboRow {
-    let labels: Vec<&str> = labels.into_iter().collect();
+fn combo<S: AsRef<str>>(title: &str, labels: impl IntoIterator<Item = S>) -> adw::ComboRow {
+    let labels: Vec<S> = labels.into_iter().collect();
+    let labels: Vec<&str> = labels.iter().map(AsRef::as_ref).collect();
     adw::ComboRow::builder()
         .title(title)
         .model(&gtk::StringList::new(&labels))
@@ -91,19 +95,27 @@ fn nav_row(title: &str, subtitle: &str) -> adw::ActionRow {
     row
 }
 
-/// A row with an icon and a longer explanation (the encryption notes).
-fn info_row(icon: &str, title: &str, text: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
+/// A row with an icon and a short summary that unfolds into a longer explanation (the
+/// encryption notes).
+fn info_row(icon: &str, title: &str, summary: &str, text: &str) -> adw::ExpanderRow {
+    let row = adw::ExpanderRow::builder()
         .title(title)
-        .subtitle(text)
+        .subtitle(summary)
         .subtitle_lines(0)
-        .css_classes(["property-wrap"])
         .build();
     let image = gtk::Image::from_icon_name(icon);
     image.add_css_class("accent");
-    image.set_valign(gtk::Align::Start);
-    image.set_margin_top(14);
     row.add_prefix(&image);
+    let label = gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .xalign(0.0)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    row.add_row(&label);
     row
 }
 
@@ -167,7 +179,7 @@ impl SettingsDialog {
         page.add(&notes);
 
         let clipboard = adw::PreferencesGroup::builder().title("Clipboard").build();
-        let clip_lifetime = combo("Keep Snippets For", LIFETIMES.map(|(_, label)| label));
+        let clip_lifetime = combo("Keep Snippets For", LIFETIMES.map(lifetime_label));
         clip_lifetime.set_subtitle("Then they are deleted on all devices and the server");
         clipboard.add(&clip_lifetime);
         page.add(&clipboard);
@@ -202,16 +214,20 @@ impl SettingsDialog {
             ),
         );
         about.add(&about_row);
-        about.add(&info_row(
+        let local_privacy = info_row(
             "channel-secure-symbolic",
             "Encrypted on This Computer",
+            "Everything is stored encrypted with AES-256",
             LOCAL_PRIVACY,
-        ));
-        about.add(&info_row(
+        );
+        let sync_privacy = info_row(
             "emblem-synchronizing-symbolic",
             "End-to-End Encrypted Sync",
+            "Nobody but you can see your notes – not even the server’s administrator",
             SYNC_PRIVACY,
-        ));
+        );
+        about.add(&local_privacy);
+        about.add(&sync_privacy);
         page.add(&about);
 
         let dialog = adw::PreferencesDialog::builder()
@@ -231,6 +247,7 @@ impl SettingsDialog {
             subfolder_notes,
             clip_lifetime,
             sync,
+            privacy: [local_privacy, sync_privacy],
             updating: Cell::new(false),
         });
         this.refresh(window);
@@ -275,7 +292,7 @@ impl SettingsDialog {
         choose(
             &self.clip_lifetime,
             "clip-lifetime",
-            LIFETIMES.map(|(m, _)| m.to_string()).to_vec(),
+            LIFETIMES.map(|m| m.to_string()).to_vec(),
         );
         for (row, name) in [
             (&self.start_with_title, "start-with-title"),
@@ -308,6 +325,22 @@ impl SettingsDialog {
         }
     }
 
+    /// Unfolds the end-to-end encryption note and scrolls to it (for the tour).
+    #[doc(hidden)]
+    pub fn test_open_sync_privacy(&self) {
+        let row = self.privacy[1].clone();
+        row.set_expanded(true);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            if let Some(scroller) = row
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .and_downcast::<gtk::ScrolledWindow>()
+            {
+                let adjustment = scroller.vadjustment();
+                adjustment.set_value(adjustment.upper());
+            }
+        });
+    }
+
     /// Puts the current values into the rows.
     pub fn refresh(&self, window: &Window) {
         self.updating.set(true);
@@ -329,7 +362,7 @@ impl SettingsDialog {
         select(
             &self.clip_lifetime,
             &string_state(window, "clip-lifetime"),
-            &LIFETIMES.map(|(m, _)| m.to_string()),
+            &LIFETIMES.map(|m| m.to_string()),
         );
         self.start_with_title
             .set_active(bool_state(window, "start-with-title"));

@@ -47,7 +47,8 @@ the data key is stored in the GNOME keyring as “Open Notes / data-key”. For 
 
 ## Features
 
-Folders and subfolders (create, rename, delete via right click), smart folders and tags
+Folders and subfolders (create, rename, delete via right click; the arrow after a folder's count
+shows or hides its subfolders, folded by default like on Android), smart folders and tags
 (browse), Recently Deleted (restore, delete permanently), full text search, pinning, moving,
 duplicating, dragging notes onto folders; modified date next to each note in the list, modified
 date and creation date ("Modified … | Created …") above the note when scrolling up at its top; notes shown as cards, active folder and note in the accent color; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
@@ -63,7 +64,7 @@ text options (paragraph styles, marks, lists, indentation, table, divider), atta
 file) and drawing. Tables are editable (cells, rows, columns, header row – the tools appear
 while the cursor or the pointer is in the table); drawings are stored as PNG images like on
 Android; file attachments open in the default app; clicking an image shows it full screen (Crop,
-Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
+Draw on Image, Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
 the note); right-clicking an image sets its size (Small / Medium / Large / Full Width
 / Original Size), crops it or draws on it ("Draw on Image…": the drawing tools over the image;
 the drawing is baked into the image, which it replaces). Cropping works as a rectangle or in
@@ -82,8 +83,9 @@ all notes).
 
 **Settings** (gear button above the folders, Ctrl+comma) are laid out like on Android: style (system,
 light, dark), text size, the synced note preferences (new notes start with a title, sort checked
-items to the bottom, cleanup links, notes of subfolders), the clipboard lifetime, sync, backup
-export and import, about, and what is encrypted where.
+items to the bottom, cleanup links, notes of subfolders), how long clipboard snippets live (1 minute
+to 1 month, 1 day by default; only here, the clipboard page shows it), sync, backup export and
+import, about, and what is encrypted where (short summaries that unfold into the details).
 
 **Sync** (Settings → Sync): create an account on an Open Notes server
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
