@@ -181,6 +181,14 @@ fn main() -> glib::ExitCode {
                     });
                 }),
             ),
+            (
+                "s08d-storage-full",
+                Box::new(|w| {
+                    w.test_select_sidebar("Notes");
+                    w.test_sync_status(opennotes_app::sync::SyncStatus::StorageFull(0));
+                }),
+            ),
+            ("s08e-storage-free", Box::new(|w| w.sync_now())),
             ("s09-account-dialog", Box::new(|w| w.test_action("sync"))),
             (
                 "s09a-cloud-storage",

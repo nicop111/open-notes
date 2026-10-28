@@ -108,6 +108,8 @@ pub struct Window {
     sync_status: RefCell<SyncStatus>,
     /// Sync state next to undo/redo (like the Android app); hover explains it.
     sync_icon: gtk::Image,
+    /// "Cloud storage is full" above the notes list while sync can't send everything.
+    storage_banner: adw::Banner,
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
     settings_dialog: RefCell<Option<Rc<crate::settings::SettingsDialog>>>,
     find: FindBar,
@@ -445,6 +447,12 @@ impl Window {
         list_view.add_css_class("notes-pane");
         list_view.add_top_bar(&list_header);
         list_view.add_top_bar(&search_bar);
+        let storage_banner = adw::Banner::builder()
+            .title("Cloud storage is full – some changes aren't synced")
+            .button_label("Details")
+            .action_name("win.sync")
+            .build();
+        list_view.add_top_bar(&storage_banner);
         list_view.set_content(Some(&list_stack));
         let show_sidebar = icon_button("sidebar-show-symbolic", "Show Folders");
         show_sidebar.set_halign(gtk::Align::Start);
@@ -690,6 +698,7 @@ impl Window {
             sync_account: RefCell::new(None),
             sync_status: RefCell::new(SyncStatus::Off),
             sync_icon,
+            storage_banner,
             sync_dialog: RefCell::new(None),
             settings_dialog: RefCell::new(None),
             find,
@@ -3913,6 +3922,12 @@ impl Window {
             gtk::prelude::WidgetExt::activate_action(&self.window, &format!("win.{name}"), None);
     }
 
+    /// Shows a sync status as if a pass had reported it (the tour's "storage full").
+    #[doc(hidden)]
+    pub fn test_sync_status(self: &Rc<Self>, status: SyncStatus) {
+        self.on_sync_event(SyncEvent::Status(status));
+    }
+
     #[doc(hidden)]
     pub fn test_action_with(&self, name: &str, value: &str) {
         let _ = gtk::prelude::WidgetExt::activate_action(
@@ -4305,8 +4320,9 @@ impl Window {
         *self.loaded.borrow_mut() = Some(document);
     }
 
-    /// Same states and texts as the Android indicator: synced, synchronizing (turning) or
-    /// offline (problems count as offline: nothing reaches the server). Hidden while sync is off.
+    /// Same states and texts as the Android indicator: synced, synchronizing (turning), cloud
+    /// storage full (with a banner above the notes list) or offline (other problems count as
+    /// offline: nothing reaches the server). Hidden while sync is off.
     fn update_sync_icon(&self) {
         let status = self.sync_status.borrow();
         let configured = self.sync_account.borrow().is_some();
@@ -4331,7 +4347,7 @@ impl Window {
                 "Not syncing: this device was removed from the account.".to_owned(),
             ),
             SyncStatus::StorageFull(_) => (
-                "sync-offline-symbolic",
+                "sync-full-symbolic",
                 "The cloud storage is full: new changes stay on this device until there is space \
                  (Settings → Sync → Cloud Storage)."
                     .to_owned(),
@@ -4340,6 +4356,8 @@ impl Window {
         };
         icon.set_icon_name(Some(name));
         icon.set_tooltip_text(Some(&text));
+        self.storage_banner
+            .set_revealed(matches!(&*status, SyncStatus::StorageFull(_)));
         if matches!(&*status, SyncStatus::Syncing) {
             icon.add_css_class("sync-turning");
         } else {

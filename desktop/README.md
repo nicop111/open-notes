@@ -94,8 +94,10 @@ Changes are sent right after saving and arrive from other devices within a secon
 offline changes go out later. The dialog lists the account's devices; removing one logs it out. Edits to different paragraphs of the same note merge; if two
 devices change the same paragraph, both versions are kept one below the other. The icon next
 to undo and redo shows the status. **Cloud Storage** (below Security) shows what the account
-uses on the server – text and images/files as a bar against the server's limit, if any – and a
-full storage shows in the status (new changes wait on this computer).
+uses on the server – text (notes and other entries) and images/files as a bar against the
+server's limit, if any. When it is full, the sync icon turns into a cloud with an exclamation
+mark and a banner above the notes list says that some changes aren't synced (they wait on this
+computer).
 
 Not yet: editing smart folders, image captions.
 

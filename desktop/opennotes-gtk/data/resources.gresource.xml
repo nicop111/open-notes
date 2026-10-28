@@ -16,6 +16,7 @@
     <file preprocess="xml-stripblanks">icons/scalable/actions/sync-done-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/sync-offline-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/sync-busy-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/sync-full-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/divider-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/crop-symbolic.svg</file>
   </gresource>

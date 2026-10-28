@@ -51,6 +51,27 @@ fn count(n: u64, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
+/// "12 notes · 27 other entries (…)" for the Text row. The server counts every record: also
+/// folders, settings, image details and markers of deleted items; older servers don't say how
+/// many of them are notes.
+fn records_text(records: u64, notes: Option<u64>) -> String {
+    match notes {
+        Some(notes) => {
+            let others = records.saturating_sub(notes);
+            let notes = count(notes, "note", "notes");
+            if others == 0 {
+                notes
+            } else {
+                format!(
+                    "{notes} · {} (folders, settings, deleted items…)",
+                    count(others, "other entry", "other entries")
+                )
+            }
+        }
+        None => count(records, "note or other entry", "notes and other entries"),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StorageColor {
     Text,
@@ -1253,7 +1274,7 @@ impl SyncDialog {
                 };
                 rows.push(legend(
                     "Text",
-                    count(usage.count.records, "note or other entry", "notes and other entries"),
+                    records_text(usage.count.records, usage.count.notes),
                     usage.used.records,
                     StorageColor::Text,
                 ));
