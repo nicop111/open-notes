@@ -153,6 +153,7 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                                 onSettings = { nav.navigate(SettingsRoute) },
                                 onNewNote = { newNote(null) },
                                 onOpenClipboard = { nav.navigate(ClipboardRoute) },
+                                onOpenSync = { nav.navigate(SyncRoute) },
                             )
                         }
                         composable<ClipboardRoute> {
@@ -166,6 +167,7 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                                 onOpenNote = { openNote(it) },
                                 onNewNote = ::newNote,
                                 onSearch = { nav.navigate(SearchRoute) },
+                                onOpenSync = { nav.navigate(SyncRoute) },
                                 selectedNoteId = if (twoPane) selectedId else null,
                             )
                         }

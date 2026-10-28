@@ -987,7 +987,7 @@ private fun CloudStorageCard(sync: SyncManager, refresh: Any) {
                         )
                     }
                 }
-                StorageLegend(colors.primary, "Text", plural(u.records, "note or other entry", "notes and other entries"), size(u.textBytes))
+                StorageLegend(colors.primary, "Text", recordsText(u.records, u.notes), size(u.textBytes))
                 StorageLegend(colors.tertiary, "Images and files", plural(u.files, "file", "files"), size(u.fileBytes))
                 if (limit != null) {
                     StorageLegend(
@@ -1003,6 +1003,18 @@ private fun CloudStorageCard(sync: SyncManager, refresh: Any) {
 }
 
 private fun plural(n: ULong, one: String, many: String) = if (n == 1uL) "1 $one" else "$n $many"
+
+/**
+ * "12 notes · 27 other entries (…)" for the Text row. The server counts every record: also
+ * folders, settings, image details and markers of deleted items; older servers don't say how
+ * many of them are notes.
+ */
+private fun recordsText(records: ULong, notes: ULong?): String {
+    if (notes == null) return plural(records, "note or other entry", "notes and other entries")
+    val others = if (records > notes) records - notes else 0uL
+    val text = plural(notes, "note", "notes")
+    return if (others == 0uL) text else "$text · ${plural(others, "other entry", "other entries")} (folders, settings, deleted items…)"
+}
 
 /** Rounded track with the text part, then the images and files part; tiny parts keep a sliver. */
 @Composable

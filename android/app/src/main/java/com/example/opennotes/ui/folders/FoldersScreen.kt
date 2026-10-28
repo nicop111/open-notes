@@ -107,6 +107,7 @@ fun FoldersScreen(
     onSettings: () -> Unit,
     onNewNote: () -> Unit,
     onOpenClipboard: () -> Unit,
+    onOpenSync: () -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.container.notes
@@ -135,36 +136,39 @@ fun FoldersScreen(
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            LargeTopAppBar(
-                title = { Text("Open Notes") },
-                actions = {
-                    if (reordering) {
-                        TextButton(onClick = { reordering = false }) { Text("Done") }
-                        return@LargeTopAppBar
-                    }
-                    com.example.opennotes.ui.sync.SyncIndicator()
-                    IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
-                    Box {
-                        IconButton(onClick = { newMenu = true }) {
-                            Icon(Icons.Outlined.CreateNewFolder, "New folder")
+            Column {
+                LargeTopAppBar(
+                    title = { Text("Open Notes") },
+                    actions = {
+                        if (reordering) {
+                            TextButton(onClick = { reordering = false }) { Text("Done") }
+                            return@LargeTopAppBar
                         }
-                        DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("New Folder") },
-                                leadingIcon = { Icon(Icons.Outlined.Folder, null) },
-                                onClick = { newMenu = false; dialog = FolderDialog.Create(null) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("New Smart Folder") },
-                                leadingIcon = { Icon(Icons.Outlined.FolderSpecial, null) },
-                                onClick = { newMenu = false; dialog = FolderDialog.EditSmart(null) },
-                            )
+                        com.example.opennotes.ui.sync.SyncIndicator()
+                        IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
+                        Box {
+                            IconButton(onClick = { newMenu = true }) {
+                                Icon(Icons.Outlined.CreateNewFolder, "New folder")
+                            }
+                            DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("New Folder") },
+                                    leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                                    onClick = { newMenu = false; dialog = FolderDialog.Create(null) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New Smart Folder") },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderSpecial, null) },
+                                    onClick = { newMenu = false; dialog = FolderDialog.EditSmart(null) },
+                                )
+                            }
                         }
-                    }
-                    IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                        IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+                com.example.opennotes.ui.sync.StorageFullBanner(onOpenSync)
+            }
         },
         floatingActionButton = {
             if (!reordering) FloatingActionButton(onClick = onNewNote) { Icon(Icons.Outlined.EditNote, "New note") }

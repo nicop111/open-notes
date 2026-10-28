@@ -72,7 +72,7 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
@@ -138,6 +138,7 @@ fun NotesListScreen(
     onOpenNote: (String) -> Unit,
     onNewNote: (folderId: String?) -> Unit,
     onSearch: () -> Unit,
+    onOpenSync: () -> Unit,
     selectedNoteId: String? = null,
 ) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
@@ -232,49 +233,52 @@ fun NotesListScreen(
                 )
                 return@Scaffold
             }
-            LargeTopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            state.title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (vm.folderId != null) {
-                                Modifier.clickable(onClickLabel = "Rename folder") { renaming = true }
-                            } else {
-                                Modifier
-                            },
-                        )
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                actions = {
-                    com.example.opennotes.ui.sync.SyncIndicator()
-                    IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
-                    if (isTrash) {
-                        IconButton(onClick = { confirmEmpty = true }, enabled = state.count > 0) {
-                            Icon(Icons.Outlined.DeleteForever, "Delete all")
-                        }
-                    } else {
-                        val gallery = state.settings.layout == NotesLayout.Gallery
-                        IconButton(onClick = { vm.setLayout(if (gallery) NotesLayout.List else NotesLayout.Gallery) }) {
-                            Icon(if (gallery) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView, if (gallery) "View as list" else "View as gallery")
-                        }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Sort and group") }
-                            SortMenu(
-                                expanded = menuOpen,
-                                sort = state.view.sort,
-                                group = state.view.group,
-                                onSort = { vm.setSort(it); menuOpen = false },
-                                onGroup = { vm.setGroup(it); menuOpen = false },
-                                onDismiss = { menuOpen = false },
+            Column {
+                LargeTopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                state.title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (vm.folderId != null) {
+                                    Modifier.clickable(onClickLabel = "Rename folder") { renaming = true }
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                    },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    actions = {
+                        com.example.opennotes.ui.sync.SyncIndicator()
+                        IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
+                        if (isTrash) {
+                            IconButton(onClick = { confirmEmpty = true }, enabled = state.count > 0) {
+                                Icon(Icons.Outlined.DeleteForever, "Delete all")
+                            }
+                        } else {
+                            val gallery = state.settings.layout == NotesLayout.Gallery
+                            IconButton(onClick = { vm.setLayout(if (gallery) NotesLayout.List else NotesLayout.Gallery) }) {
+                                Icon(if (gallery) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView, if (gallery) "View as list" else "View as gallery")
+                            }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, "Sort and group") }
+                                SortMenu(
+                                    expanded = menuOpen,
+                                    sort = state.view.sort,
+                                    group = state.view.group,
+                                    onSort = { vm.setSort(it); menuOpen = false },
+                                    onGroup = { vm.setGroup(it); menuOpen = false },
+                                    onDismiss = { menuOpen = false },
+                                )
+                            }
+                        }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+                com.example.opennotes.ui.sync.StorageFullBanner(onOpenSync)
+            }
         },
         floatingActionButton = {
             if (!isTrash && !selecting) FloatingActionButton(onClick = { onNewNote(vm.newNoteFolderId) }) {

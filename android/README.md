@@ -62,7 +62,9 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   regenerates the passphrase and key (after the same check); any device becomes the
   administrator device with the passphrase, also right when logging in with it. **Cloud
   storage** shows what the account uses on the server – text and images/files as a bar against
-  the limit the server sets – and tells you when it is full (new changes then wait on the phone)
+  the limit the server sets, with the number of notes and other entries – and tells you when it
+  is full: the sync icon turns into a cloud with an exclamation mark and a banner above the
+  folders and notes lists says that some changes aren't synced (they wait on the phone)
 - **Clipboard**: text snippets for your other devices, with a share target, lifetimes and
   countdowns (can be turned off)
 - Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for
