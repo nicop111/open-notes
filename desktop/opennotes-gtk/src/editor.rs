@@ -32,6 +32,25 @@ use opennotes_app::opennotes_core::{
 };
 
 const OBJECT: char = '\u{FFFC}';
+
+/// Most undo steps kept per note.
+const MAX_HISTORY: usize = 200;
+
+#[derive(Clone)]
+struct Snapshot {
+    document: NoteDocument,
+    cursor: i32,
+}
+
+#[derive(Default)]
+struct History {
+    past: Vec<Snapshot>,
+    future: Vec<Snapshot>,
+    /// The document as last recorded.
+    current: Option<Snapshot>,
+    /// The timer that records the next snapshot once editing pauses.
+    pending: Option<glib::SourceId>,
+}
 const ATOMIC: [Mark; 2] = [Mark::Link, Mark::Mention];
 
 /// Marks with their values, e.g. a link with its URL.
@@ -129,6 +148,12 @@ pub struct Editor {
     pending_marks: RefCell<Option<MarkSet>>,
     on_change: RefCell<Option<Box<dyn Fn()>>>,
     on_state: RefCell<Option<Box<dyn Fn()>>>,
+    /// Undo history of whole documents: GTK's text undo can't bring back embedded widgets
+    /// (images, formulas, tables), so it stays off.
+    history: RefCell<History>,
+    /// The undo and redo buttons (`bind_undo_buttons`).
+    undo_buttons: RefCell<Option<(gtk::Widget, gtk::Widget)>>,
+    this: RefCell<std::rc::Weak<Editor>>,
     /// Images in the note with their pixel size, resized when the view width changes.
     images: RefCell<Vec<Rc<NoteImage>>>,
     /// Dividers in the note, kept as wide as the text column.
@@ -273,6 +298,9 @@ impl Editor {
             on_state: RefCell::new(None),
             tables: RefCell::new(Vec::new()),
             rise_tags: RefCell::new(HashMap::new()),
+            history: RefCell::new(History::default()),
+            undo_buttons: RefCell::new(None),
+            this: RefCell::new(std::rc::Weak::new()),
             images: RefCell::new(Vec::new()),
             dividers: RefCell::new(Vec::new()),
             zoom: Cell::new(1.0),
@@ -282,6 +310,8 @@ impl Editor {
             find: RefCell::new((Vec::new(), 0)),
             host,
         });
+        *editor.this.borrow_mut() = Rc::downgrade(&editor);
+        editor.buffer.set_enable_undo(false);
         editor.create_tags();
         editor.connect_signals();
         // Keep images within the view when it gets narrower or wider.
@@ -350,28 +380,108 @@ impl Editor {
         }
     }
 
-    pub fn undo(&self) {
-        if self.view.is_editable() && self.buffer.can_undo() {
-            self.buffer.undo();
+    pub fn undo(self: &Rc<Self>) {
+        if !self.view.is_editable() {
+            return;
         }
+        self.record();
+        let snapshot = {
+            let mut h = self.history.borrow_mut();
+            let Some(previous) = h.past.pop() else { return };
+            if let Some(current) = h.current.replace(previous.clone()) {
+                h.future.push(current);
+            }
+            previous
+        };
+        self.restore(&snapshot);
     }
 
-    pub fn redo(&self) {
-        if self.view.is_editable() && self.buffer.can_redo() {
-            self.buffer.redo();
+    pub fn redo(self: &Rc<Self>) {
+        if !self.view.is_editable() {
+            return;
         }
+        self.record();
+        let snapshot = {
+            let mut h = self.history.borrow_mut();
+            let Some(next) = h.future.pop() else { return };
+            if let Some(current) = h.current.replace(next.clone()) {
+                h.past.push(current);
+            }
+            next
+        };
+        self.restore(&snapshot);
     }
 
-    /// Keeps the sensitivity of undo/redo buttons in sync with the buffer's history.
+    /// Shows a snapshot from the history and reports it as a change (the window saves it).
+    fn restore(self: &Rc<Self>, snapshot: &Snapshot) {
+        let scroll = self.scroller.vadjustment().value();
+        self.load(&snapshot.document);
+        self.set_cursor_offset(snapshot.cursor);
+        let adjustment = self.scroller.vadjustment();
+        glib::idle_add_local_once(move || adjustment.set_value(scroll));
+        self.update_undo_buttons();
+        if let Some(f) = self.on_change.borrow().as_ref() {
+            f();
+        }
+        self.notify_state();
+    }
+
+    /// Takes the document into the history if it changed since the last snapshot (after a
+    /// pause in editing, and before undo/redo).
+    fn record(&self) {
+        if let Some(source) = self.history.borrow_mut().pending.take() {
+            source.remove();
+        }
+        let document = self.document();
+        let mut h = self.history.borrow_mut();
+        if h.current.as_ref().is_some_and(|c| c.document == document) {
+            return;
+        }
+        let snapshot = Snapshot {
+            document,
+            cursor: self.cursor_offset(),
+        };
+        if let Some(current) = h.current.replace(snapshot) {
+            h.past.push(current);
+            if h.past.len() > MAX_HISTORY {
+                h.past.remove(0);
+            }
+        }
+        h.future.clear();
+        drop(h);
+        self.update_undo_buttons();
+    }
+
+    /// A change happened: record it once editing pauses (like Android's 800 ms).
+    fn schedule_record(&self) {
+        let this = self.this.borrow().clone();
+        let source = glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            if let Some(this) = this.upgrade() {
+                this.history.borrow_mut().pending = None;
+                this.record();
+            }
+        });
+        if let Some(old) = self.history.borrow_mut().pending.replace(source) {
+            old.remove();
+        }
+        self.update_undo_buttons();
+    }
+
+    /// Keeps the sensitivity of the undo/redo buttons in step with the history.
     pub fn bind_undo_buttons(&self, undo: &impl IsA<gtk::Widget>, redo: &impl IsA<gtk::Widget>) {
-        self.buffer
-            .bind_property("can-undo", undo, "sensitive")
-            .sync_create()
-            .build();
-        self.buffer
-            .bind_property("can-redo", redo, "sensitive")
-            .sync_create()
-            .build();
+        *self.undo_buttons.borrow_mut() = Some((undo.clone().upcast(), redo.clone().upcast()));
+        self.update_undo_buttons();
+    }
+
+    fn update_undo_buttons(&self) {
+        let (can_undo, can_redo) = {
+            let h = self.history.borrow();
+            (!h.past.is_empty() || h.pending.is_some(), !h.future.is_empty())
+        };
+        if let Some((undo, redo)) = self.undo_buttons.borrow().as_ref() {
+            undo.set_sensitive(can_undo);
+            redo.set_sensitive(can_redo);
+        }
     }
 
     /// Called when the paragraph style or the marks at the cursor may have changed.
@@ -880,11 +990,38 @@ impl Editor {
 
     // region Loading and saving
 
-    /// Replaces the content with `document`.
+    /// Replaces the content with `document` and starts a new undo history.
     pub fn set_document(self: &Rc<Self>, document: &NoteDocument) {
+        self.load(document);
+        let mut h = self.history.borrow_mut();
+        if let Some(source) = h.pending.take() {
+            source.remove();
+        }
+        *h = History {
+            current: Some(Snapshot {
+                document: document.clone(),
+                cursor: 0,
+            }),
+            ..History::default()
+        };
+        drop(h);
+        self.update_undo_buttons();
+    }
+
+    /// Replaces the content with `document`, a version of the same state (e.g. with revived
+    /// image copies), keeping the undo history. Keeps the cursor.
+    pub fn update_document(self: &Rc<Self>, document: &NoteDocument) {
+        let cursor = self.cursor_offset();
+        self.load(document);
+        self.set_cursor_offset(cursor);
+        if let Some(current) = self.history.borrow_mut().current.as_mut() {
+            current.document = document.clone();
+        }
+    }
+
+    fn load(self: &Rc<Self>, document: &NoteDocument) {
         self.loading.set(true);
         self.busy.set(true);
-        self.buffer.set_enable_undo(false);
         for id in self.meta.borrow().keys().cloned().collect::<Vec<_>>() {
             if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
                 self.buffer.delete_mark(&mark);
@@ -949,7 +1086,6 @@ impl Editor {
         }
         self.normalize();
         self.buffer.place_cursor(&self.buffer.start_iter());
-        self.buffer.set_enable_undo(true);
         self.busy.set(false);
         self.loading.set(false);
     }
@@ -1854,9 +1990,8 @@ impl Editor {
         }
     }
 
-    /// Moves the checked items of the checklist around `line` to its end (like Android). The
-    /// move is irreversible: GTK's undo would bring the lines back without their block ids and
-    /// styles, so the history is cleared instead.
+    /// Moves the checked items of the checklist around `line` to its end (like Android); undo
+    /// brings the old order back (snapshot history).
     fn sort_checklist(self: &Rc<Self>, line: i32) {
         let is_item = |l: i32| {
             l >= 0
@@ -1889,8 +2024,8 @@ impl Editor {
     }
 
     /// Rebuilds the lines from `first` on in `order` (old line numbers), keeping block ids,
-    /// properties and the cursor's place in its block. Irreversible: GTK's undo would bring the
-    /// lines back without their block ids and styles, so the history is cleared instead.
+    /// properties and the cursor's place in its block. Undoable through the snapshot history
+    /// (GTK's own undo is off).
     fn reorder_lines(self: &Rc<Self>, first: i32, order: Vec<i32>) {
         let last = first + order.len() as i32 - 1;
         if order.iter().copied().eq(first..=last) {
@@ -1917,7 +2052,6 @@ impl Editor {
         });
 
         self.busy.set(true);
-        self.buffer.begin_irreversible_action();
         for (_, id, _) in &items {
             if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
                 self.buffer.delete_mark(&mark);
@@ -1949,7 +2083,6 @@ impl Editor {
             iter.set_offset((iter.offset() + column).min(line_end.offset()));
             self.buffer.place_cursor(&iter);
         }
-        self.buffer.end_irreversible_action();
         self.busy.set(false);
         self.notify();
     }
@@ -2250,6 +2383,26 @@ impl Editor {
 
     fn connect_signals(self: &Rc<Self>) {
         self.connect_paste();
+        // Our history instead of the text view's own undo (which is off).
+        let shortcuts = gtk::ShortcutController::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        for (trigger, redo) in [
+            ("<Control>z", false),
+            ("<Control><Shift>z", true),
+            ("<Control>y", true),
+        ] {
+            let this = Rc::downgrade(self);
+            shortcuts.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(trigger),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    if let Some(this) = this.upgrade() {
+                        if redo { this.redo() } else { this.undo() }
+                    }
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
+        self.view.add_controller(shortcuts);
         let this = Rc::downgrade(self);
         self.buffer.connect_insert_text(move |buffer, iter, text| {
             let Some(this) = this.upgrade() else { return };
@@ -2563,6 +2716,7 @@ impl Editor {
         if let Some(f) = self.on_change.borrow().as_ref() {
             f();
         }
+        self.schedule_record();
         self.notify_state();
     }
 

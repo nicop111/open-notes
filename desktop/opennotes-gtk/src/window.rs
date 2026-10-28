@@ -3204,9 +3204,7 @@ impl Window {
             }
             Ok(None) => {
                 if revived.is_some() {
-                    let cursor = self.editor.cursor_offset();
-                    self.editor.set_document(&document);
-                    self.editor.set_cursor_offset(cursor);
+                    self.editor.update_document(&document);
                 }
             }
             Err(e) => {
