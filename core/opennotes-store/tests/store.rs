@@ -437,10 +437,82 @@ fn replaced_images_are_deleted_unless_another_note_uses_them() {
     assert!(!s.delete_attachment_unless_used(&old).unwrap());
     assert!(s.attachment_bytes(&old).unwrap().is_some());
 
-    // Once no note refers to it, it goes (tombstone, file removed).
+    // Once no note refers to it, it goes (tombstone, file removed): deleting the copy for good
+    // takes it along.
     s.delete_note_permanently(&copy).unwrap();
-    assert!(s.delete_attachment_unless_used(&old).unwrap());
     assert!(s.attachment(&old).unwrap().deleted_at.is_some());
+    assert!(!s.delete_attachment_unless_used(&old).unwrap(), "already deleted");
     assert!(!dir.join("attachments").join(&old).exists());
     assert!(!s.delete_attachment_unless_used(&cropped).unwrap());
+}
+
+#[test]
+fn removed_images_are_deleted_at_once_but_their_bytes_stay_for_undo() {
+    let (mut s, clock, dir) = store("removed-images");
+    let note = s
+        .create_note(None, &NoteDocument::from_plain_text("Photos"))
+        .unwrap();
+    let image = |s: &mut Store, bytes: &[u8]| {
+        s.add_attachment(&note, bytes, "image/png", "p.png", None, None)
+            .unwrap()
+            .id
+    };
+    let (a, b) = (image(&mut s, b"a"), image(&mut s, b"b"));
+    let mut doc = s.document(&note).unwrap();
+    for id in [&a, &b] {
+        doc.blocks.push(Block::Attachment(AttachmentBlock::new(id.clone())));
+    }
+    s.save_document(&note, &doc).unwrap();
+    let full = doc.clone();
+
+    // `b` is removed: deleted (synced tombstone) right after the save, bytes kept for undo.
+    doc.blocks.pop();
+    s.save_document(&note, &doc).unwrap();
+    assert_eq!(s.delete_unused_attachments(&[a.clone(), b.clone()], true).unwrap(), 1);
+    assert!(s.attachment(&b).unwrap().deleted_at.is_some());
+    assert_eq!(s.attachment_bytes(&b).unwrap().as_deref(), Some(&b"b"[..]));
+
+    // Undo brings it back as a new attachment with the same bytes, once.
+    let mut revived = std::collections::HashMap::new();
+    let back = s.revive_attachments(&note, &full, &mut revived).unwrap().unwrap();
+    let copy = back.attachment_ids()[1].clone();
+    assert_ne!(copy, b);
+    assert_eq!(s.attachment_bytes(&copy).unwrap().as_deref(), Some(&b"b"[..]));
+    let again = s.revive_attachments(&note, &full, &mut revived).unwrap().unwrap();
+    assert_eq!(again.attachment_ids()[1], copy);
+    assert!(s.revive_attachments(&note, &back, &mut revived).unwrap().is_none());
+    s.save_document(&note, &back).unwrap();
+
+    // Closing forgets the kept bytes.
+    assert_eq!(s.forget_deleted_attachment_bytes(None).unwrap(), 1);
+    assert!(s.attachment_bytes(&b).unwrap().is_none());
+
+    // Notes in Recently Deleted keep their images; deleting them for good takes them along.
+    s.trash_note(&note).unwrap();
+    assert_eq!(s.delete_unused_attachments(&[a.clone()], true).unwrap(), 0);
+    s.delete_note_permanently(&note).unwrap();
+    assert!(s.attachment(&a).unwrap().deleted_at.is_some());
+    assert!(s.attachment_bytes(&a).unwrap().is_none());
+
+    // The sweep: leftovers of notes on this device, old enough and not held by the open note.
+    let other = s
+        .create_note(None, &NoteDocument::from_plain_text("Other"))
+        .unwrap();
+    let left = s
+        .add_attachment(&other, b"left", "image/png", "l.png", None, None)
+        .unwrap()
+        .id;
+    let held = s
+        .add_attachment(&other, b"held", "image/png", "h.png", None, None)
+        .unwrap()
+        .id;
+    let now = clock.load(Ordering::SeqCst);
+    assert_eq!(s.sweep_unused_attachments(&Default::default(), now).unwrap(), 0, "too new");
+    clock.fetch_add(2 * 86_400_000, Ordering::SeqCst);
+    let now = clock.load(Ordering::SeqCst);
+    let keep = [held.clone()].into_iter().collect();
+    assert_eq!(s.sweep_unused_attachments(&keep, now).unwrap(), 1);
+    assert!(s.attachment(&left).unwrap().deleted_at.is_some());
+    assert!(s.attachment(&held).unwrap().deleted_at.is_none());
+    let _ = std::fs::remove_dir_all(dir);
 }

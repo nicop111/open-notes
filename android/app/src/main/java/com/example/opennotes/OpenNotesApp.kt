@@ -5,12 +5,14 @@ import com.example.opennotes.data.crypto.EncryptionManager
 import com.example.opennotes.data.crypto.EncryptionMigration
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.settings.SettingsRepository
+import com.example.opennotes.data.sync.SyncStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,5 +82,15 @@ class OpenNotesApp : Application() {
         container.clipboard.start()
         _startState.value = StartState.Ready
         appScope.launch { container.notes.purgeExpiredTrash() }
+        // Bytes kept for undo when the app ended with a note open (decision 0015).
+        appScope.launch { container.notes.forgetDeletedAttachmentBytes() }
+        appScope.launch {
+            // Leftover images and files (decision 0015); with sync after a complete pass, so a
+            // note that refers to one isn't still on its way. Dirty tombstones sync by themselves.
+            if (container.sync.hasAccount()) {
+                container.sync.status.first { it is SyncStatus.UpToDate || it is SyncStatus.StorageFull }
+            }
+            container.notes.sweepUnusedAttachments()
+        }
     }
 }

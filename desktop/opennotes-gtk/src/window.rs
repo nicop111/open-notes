@@ -2,7 +2,7 @@
 //! (`AdwOverlaySplitView` around an `AdwNavigationSplitView`, collapsing on narrow windows).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -97,6 +97,10 @@ pub struct Window {
     current: RefCell<Option<String>>,
     save_generation: Cell<u32>,
     dirty: Cell<bool>,
+    /// Deleted attachments undo brought back, and their copies (`Store::revive_attachments`).
+    revived: RefCell<HashMap<String, String>>,
+    /// Whether leftovers were swept this run (once, after the first complete sync pass).
+    swept: Cell<bool>,
     updating: Cell<bool>,
     /// Decoded images of notes and thumbnails, shared with the editor.
     images: Rc<ImageLoader>,
@@ -330,6 +334,12 @@ impl Window {
         this.refresh_sidebar();
         this.select_filter(NoteFilter::All);
         this.start_clip_timer();
+        // Bytes kept for undo when the app ended last time.
+        let _ = this.session.borrow_mut().store.forget_deleted_attachment_bytes(None);
+        // Without sync nothing else arrives: sweep leftovers now (with sync after a pass).
+        if matches!(this.session.borrow().store.sync_account(), Ok(None)) {
+            this.sweep_attachments();
+        }
         this.start_sync();
         this
     }
@@ -691,6 +701,8 @@ impl Window {
             current: RefCell::new(None),
             save_generation: Cell::new(0),
             dirty: Cell::new(false),
+            revived: RefCell::new(HashMap::new()),
+            swept: Cell::new(false),
             updating: Cell::new(false),
             images: ImageLoader::new(),
             loaded: RefCell::new(None),
@@ -1356,6 +1368,8 @@ impl Window {
         self.window.connect_close_request(move |_| {
             if let Some(this) = this.upgrade() {
                 this.leave_current_note();
+                // Undo ends with the app: drop the bytes kept for it.
+                let _ = this.session.borrow_mut().store.forget_deleted_attachment_bytes(None);
             }
             glib::Propagation::Proceed
         });
@@ -2428,11 +2442,8 @@ impl Window {
         let mut block = block.clone();
         block.attachment_id = self.crop_attachment(&old, corners)?.id;
         apply(block.clone());
-        // The note must refer to the new image before the old one goes.
+        // The save deletes the old image (its bytes stay for undo until the app closes).
         self.save_now();
-        let result = self.session.borrow_mut().store.delete_attachment_unless_used(&old);
-        self.report(result.map(|_| ()));
-        self.images.forget(&old);
         Ok(block)
     }
 
@@ -3162,8 +3173,21 @@ impl Window {
         let Some(id) = self.current.borrow().clone() else {
             return;
         };
-        let document = self.editor.document();
+        let mut document = self.editor.document();
         let loaded = self.loaded.borrow().clone();
+        // Undo brought back a deleted image: it returns as a copy (decision 0015).
+        let revived = self.session.borrow_mut().store.revive_attachments(
+            &id,
+            &document,
+            &mut self.revived.borrow_mut(),
+        );
+        let revived = match revived {
+            Ok(revived) => revived,
+            Err(e) => return self.toast(&e.to_string()),
+        };
+        if let Some(revived) = &revived {
+            document = revived.clone();
+        }
         let result = {
             let mut session = self.session.borrow_mut();
             match &loaded {
@@ -3178,13 +3202,38 @@ impl Window {
                 self.editor.set_document(&merged);
                 self.editor.set_cursor_offset(cursor);
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if revived.is_some() {
+                    let cursor = self.editor.cursor_offset();
+                    self.editor.set_document(&document);
+                    self.editor.set_cursor_offset(cursor);
+                }
+            }
             Err(e) => {
                 self.toast(&e.to_string());
                 return;
             }
         }
-        *self.loaded.borrow_mut() = self.session.borrow().store.document(&id).ok();
+        let stored = self.session.borrow().store.document(&id).ok();
+        // Images and files the save dropped (removed, cropped, drawn on) are deleted now, so
+        // the server drops them too; their bytes stay here for undo until the app closes.
+        if let (Some(before), Some(after)) = (&loaded, &stored) {
+            let now: HashSet<String> = after.attachment_ids().into_iter().collect();
+            let dropped: Vec<String> = before
+                .attachment_ids()
+                .into_iter()
+                .filter(|id| !now.contains(id))
+                .collect();
+            if !dropped.is_empty() {
+                let result = self
+                    .session
+                    .borrow_mut()
+                    .store
+                    .delete_unused_attachments(&dropped, true);
+                self.report(result.map(|_| ()));
+            }
+        }
+        *self.loaded.borrow_mut() = stored;
         if let Ok(summary) = self.session.borrow().store.note_summary(&id) {
             self.editor
                 .set_dates(summary.updated_at, summary.created_at);
@@ -3217,6 +3266,24 @@ impl Window {
             *self.current.borrow_mut() = None;
             self.refresh_list();
             self.refresh_sidebar();
+        }
+    }
+
+    /// Deletes attachments no note refers to that older versions or an interrupted session
+    /// left behind (decision 0015). Keeps the open note's, and anything from the last day: a
+    /// note referring to it may still be on its way.
+    fn sweep_attachments(&self) {
+        if self.swept.replace(true) {
+            return;
+        }
+        let keep: HashSet<String> = self.editor.document().attachment_ids().into_iter().collect();
+        let result = self
+            .session
+            .borrow_mut()
+            .store
+            .sweep_unused_attachments(&keep, now_ms() - 86_400_000);
+        if result.is_ok_and(|n| n > 0) {
+            self.sync_if_dirty();
         }
     }
 
@@ -4259,6 +4326,7 @@ impl Window {
                 }
             }
             SyncEvent::Finished(report) => {
+                self.sweep_attachments();
                 if report.changed.is_empty() {
                     return;
                 }

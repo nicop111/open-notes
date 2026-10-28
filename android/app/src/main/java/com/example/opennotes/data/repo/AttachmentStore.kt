@@ -125,18 +125,14 @@ class AttachmentStore(
         }
     }
 
-    /** Deletes one attachment: its file goes, its record becomes a tombstone (synced). */
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+    /**
+     * Deletes one attachment: its record becomes a tombstone (synced). Its file goes too, unless
+     * [keepBytes] keeps it for undo (decision 0015; [deleteBytes] removes it later).
+     */
+    suspend fun delete(id: String, keepBytes: Boolean = false) = withContext(Dispatchers.IO) {
         val attachment = dao.get(id) ?: return@withContext
-        file(id).delete()
+        if (!keepBytes) file(id).delete()
         if (attachment.deletedAt == null) {
-            dao.upsert(attachment.copy(deletedAt = clock(), revision = attachment.revision + 1))
-        }
-    }
-
-    suspend fun deleteForNote(noteId: String) = withContext(Dispatchers.IO) {
-        for (attachment in dao.forNote(noteId)) {
-            file(attachment.id).delete()
             dao.upsert(attachment.copy(deletedAt = clock(), revision = attachment.revision + 1))
         }
     }

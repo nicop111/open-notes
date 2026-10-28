@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.export.MarkdownExporter
 import com.example.opennotes.core.model.NoteCodec
+import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.toFfi
 import com.example.opennotes.core.model.toModel
@@ -77,6 +78,46 @@ class NoteEditorViewModel(
     /** [EditorState.contentVersion] at the last save: unsaved edits exist while it differs. */
     private var savedVersion = 0
 
+    /**
+     * Every attachment the note referred to since it was opened: the sweep leaves them alone,
+     * and the bytes of those deleted meanwhile (kept for undo) go when the note closes.
+     */
+    private val sessionAttachments = mutableSetOf<String>()
+
+    /** Deleted attachments undo brought back, and their copies. */
+    private val revived = mutableMapOf<String, String>()
+
+    private fun hold(vararg documents: NoteDocument?) {
+        val ids = documents.filterNotNull().flatMap(::attachmentIds)
+        sessionAttachments += ids
+        repo.holdAttachments(ids)
+    }
+
+    /**
+     * Saves [document] like [NotesRepository.saveDocument], first reviving deleted images undo
+     * brought back, then deletes what the save dropped compared with [before] (removed, cropped
+     * or drawn-on images) – bytes kept for undo while the note is open. Returns the saved
+     * document.
+     */
+    private suspend fun store(document: NoteDocument, before: NoteDocument?, keepBytes: Boolean = true): NoteDocument {
+        val replace = repo.reviveAttachments(noteId, document, revived)
+        val saved = if (replace.isEmpty()) {
+            document
+        } else {
+            editor?.remapAttachments(replace)
+            document.copy(blocks = document.blocks.map { b ->
+                if (b is AttachmentBlock) replace[b.attachmentId]?.let { b.copy(attachmentId = it) } ?: b else b
+            })
+        }
+        hold(saved)
+        repo.saveDocument(noteId, saved)
+        if (before != null) {
+            val now = attachmentIds(saved).toSet()
+            repo.deleteUnusedAttachments(attachmentIds(before).filter { it !in now }, keepBytes)
+        }
+        return saved
+    }
+
     /** Saves and reactions to stored changes run one at a time. */
     private val saveLock = Mutex()
 
@@ -113,6 +154,7 @@ class NoteEditorViewModel(
 
     private fun show(document: NoteDocument) {
         val state = EditorState(document, sortCheckedItems = { sortChecked }, cleanLinks = { cleanLinks })
+        hold(document)
         loaded = document
         savedVersion = state.contentVersion
         editor = state
@@ -146,22 +188,22 @@ class NoteEditorViewModel(
         val state = editor ?: return
         val version = state.contentVersion
         val edited = state.toDocument()
+        hold(edited, loaded)
         try {
             val stored = repo.getDocument(noteId)
             val base = loaded
             if (stored != null && base != null && NoteCodec.encode(stored) != NoteCodec.encode(base)) {
                 // Sync changed the note while it was edited: keep both, merged by block.
-                val merged = mergeDocuments(base.toFfi(), edited.toFfi(), stored.toFfi()).toModel()
+                val merged = store(mergeDocuments(base.toFfi(), edited.toFfi(), stored.toFfi()).toModel(), stored)
                 loaded = merged
-                repo.saveDocument(noteId, merged)
                 if (editor === state) show(merged)
                 return
             }
+            val saved = store(edited, stored)
             if (editor === state) {
-                loaded = edited
+                loaded = saved
                 savedVersion = version
             }
-            repo.saveDocument(noteId, edited)
         } catch (_: LegacyLockedNoteException) {
         }
     }
@@ -260,9 +302,8 @@ class NoteEditorViewModel(
         val (bytes, mimeType, size) = cropped
         val attachment = attachmentStore.save(noteId, bytes, mimeType, size.first, size.second)
         state.replaceImage(block, attachment.id)
-        // The note must refer to the new image before the old one goes.
+        // The save deletes the old image (its bytes stay for undo until the note closes).
         save()
-        if (!repo.isAttachmentUsed(old)) attachmentStore.delete(old)
         return attachment.id
     }
 
@@ -277,9 +318,16 @@ class NoteEditorViewModel(
         closed = true
         val state = editor ?: return
         val document = state.toDocument()
+        val before = loaded
         app.appScope.launch {
-            runCatching { repo.saveDocument(noteId, document) }
+            saveLock.withLock {
+                runCatching { store(document, runCatching { repo.getDocument(noteId) }.getOrNull() ?: before, keepBytes = false) }
+            }
             repo.discardIfEmpty(noteId)
+            // Undo ends with the editor: drop the bytes kept for it.
+            val held = sessionAttachments.toList()
+            repo.forgetDeletedAttachmentBytes(held)
+            repo.releaseAttachments(held)
         }
     }
 
@@ -288,3 +336,6 @@ class NoteEditorViewModel(
         onClose()
     }
 }
+
+private fun attachmentIds(document: NoteDocument): List<String> =
+    document.blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId }

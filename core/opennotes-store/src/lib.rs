@@ -908,9 +908,15 @@ impl Store {
     }
 
     /// Permanently deletes a note: a tombstone (content wiped) so the deletion can propagate
-    /// once sync exists, or a hard delete if it never left this device.
+    /// once sync exists, or a hard delete if it never left this device. Its images and files
+    /// go too, unless another note (e.g. a copy) still refers to them.
     pub fn delete_note_permanently(&mut self, id: &str) -> Result<()> {
         self.transaction(|s| {
+            // Owned by the note, or (in a copy) by the note it was copied from.
+            let mut attachments: Vec<String> = s.attachments_of(id)?.into_iter().map(|a| a.id).collect();
+            if let Ok(document) = s.document(id) {
+                attachments.extend(document.attachment_ids());
+            }
             let synced: i64 = s
                 .conn
                 .query_row("SELECT synced_revision FROM notes WHERE id = ?1", [id], |r| r.get(0))
@@ -928,7 +934,8 @@ impl Store {
                 )?;
             }
             s.conn.execute("DELETE FROM note_tags WHERE note_id = ?1", [id])?;
-            s.delete_attachments_of(id, now)
+            s.delete_unused_attachments(&attachments, false)?;
+            Ok(())
         })
     }
 
@@ -1252,11 +1259,35 @@ impl Store {
 
     /// Deletes an attachment (tombstone, bytes removed) unless a note (also one in Recently
     /// Deleted) still refers to it – copies of a note share attachments. Returns whether it was
-    /// deleted. Used after a crop replaced an image (FORMAT.md, "Cropping images"); save the
-    /// note first.
+    /// deleted. Save the note first.
+    ///
+    /// Nothing is deleted while legacy locked notes exist: their references can't be read.
     pub fn delete_attachment_unless_used(&mut self, id: &str) -> Result<bool> {
+        self.retire(id, false)
+    }
+
+    /// Deletes those of `ids` no note refers to any more. With `keep_bytes` the deletion is
+    /// only a tombstone (it syncs, so the server drops the blob) and the local file stays for
+    /// undo: an image removed, cropped or drawn on while a note is open (FORMAT.md, "Attachment",
+    /// decision 0015). Clients pass the attachments the stored note referred to before a save
+    /// and no longer does; `forget_deleted_attachment_bytes` removes the kept files later.
+    /// Returns how many were deleted.
+    pub fn delete_unused_attachments(&mut self, ids: &[String], keep_bytes: bool) -> Result<usize> {
+        let mut deleted = 0;
+        for id in ids.iter().collect::<HashSet<_>>() {
+            if self.retire(id, keep_bytes)? {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+
+    fn retire(&mut self, id: &str, keep_bytes: bool) -> Result<bool> {
         // Validates the id too (it goes into the LIKE pattern).
         let path = self.attachment_path(id)?;
+        if self.has_legacy_locked()? {
+            return Ok(false);
+        }
         let pattern = format!("%\"attachmentId\":\"{id}\"%");
         let users: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL AND content LIKE ?1",
@@ -1267,23 +1298,109 @@ impl Store {
             return Ok(false);
         }
         let now = self.now();
-        let _ = std::fs::remove_file(path);
-        self.conn.execute(
+        if !keep_bytes {
+            let _ = std::fs::remove_file(path);
+        }
+        let changed = self.conn.execute(
             "UPDATE attachments SET deleted_at = ?2, revision = revision + 1 WHERE id = ?1 AND deleted_at IS NULL",
             params![id, now],
         )?;
-        Ok(true)
+        Ok(changed > 0)
     }
 
-    fn delete_attachments_of(&self, note_id: &str, now: i64) -> Result<()> {
-        for a in self.attachments_of(note_id)? {
-            let _ = std::fs::remove_file(self.attachment_path(&a.id)?);
+    /// Undo brought back an image whose attachment was deleted meanwhile (its bytes kept for
+    /// undo): attachments are immutable and the server dropped the blob, so it comes back as a
+    /// new attachment of `note_id` with the same bytes. `revived` maps deleted ids to their
+    /// copies for the time the note is open, so undoing back and forth doesn't copy again.
+    /// Returns the document with the new ids, or `None` if nothing needed reviving.
+    pub fn revive_attachments(
+        &mut self,
+        note_id: &str,
+        document: &NoteDocument,
+        revived: &mut HashMap<String, String>,
+    ) -> Result<Option<NoteDocument>> {
+        let mut changed = false;
+        for id in document.attachment_ids() {
+            let Ok(old) = self.attachment(&id) else { continue };
+            if old.deleted_at.is_none() {
+                continue;
+            }
+            if let Some(copy) = revived.get(&id)
+                && self.attachment(copy).is_ok_and(|a| a.deleted_at.is_none())
+            {
+                changed = true;
+                continue;
+            }
+            let Some(bytes) = self.attachment_bytes(&id)? else { continue };
+            let copy = self.add_attachment(
+                note_id,
+                &bytes,
+                &old.mime_type,
+                &old.file_name,
+                old.width,
+                old.height,
+            )?;
+            revived.insert(id, copy.id);
+            changed = true;
         }
-        self.conn.execute(
-            "UPDATE attachments SET deleted_at = ?2, revision = revision + 1 WHERE note_id = ?1 AND deleted_at IS NULL",
-            params![note_id, now],
-        )?;
-        Ok(())
+        Ok(changed.then(|| {
+            document.map_attachment_ids(|id| revived.get(id).cloned().unwrap_or_else(|| id.to_owned()))
+        }))
+    }
+
+    /// Removes the files kept for undo of deleted attachments: those among `ids`, or all with
+    /// `None` (when the app closes or starts). Returns how many were removed.
+    pub fn forget_deleted_attachment_bytes(&mut self, ids: Option<&[String]>) -> Result<usize> {
+        let deleted: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM attachments WHERE deleted_at IS NOT NULL")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut removed = 0;
+        for id in deleted {
+            if ids.is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            if std::fs::remove_file(self.attachment_path(&id)?).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Deletes attachments no note refers to that were left behind (versions before decision
+    /// 0015, or a crash before a save). Only those created before `created_before` whose own
+    /// note is on this device, and none in `keep` (the open note's). Run it after a complete
+    /// sync pass, so a note's newer version that refers to an attachment isn't still on its
+    /// way. Returns how many were deleted.
+    pub fn sweep_unused_attachments(
+        &mut self,
+        keep: &HashSet<String>,
+        created_before: i64,
+    ) -> Result<usize> {
+        let candidates: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT a.id FROM attachments a JOIN notes n ON n.id = a.note_id \
+                 WHERE a.deleted_at IS NULL AND a.created_at < ?1",
+            )?;
+            stmt.query_map([created_before], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let candidates: Vec<String> = candidates
+            .into_iter()
+            .filter(|id| !keep.contains(id))
+            .collect();
+        self.delete_unused_attachments(&candidates, false)
+    }
+
+    fn has_legacy_locked(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notes WHERE locked IS NOT NULL AND deleted_at IS NULL)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     // endregion

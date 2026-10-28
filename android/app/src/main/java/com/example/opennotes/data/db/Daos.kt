@@ -49,6 +49,10 @@ interface NoteDao {
     @Query("SELECT COUNT(*) FROM notes WHERE deletedAt IS NULL AND content LIKE '%' || :text || '%'")
     suspend fun countContaining(text: String): Int
 
+    /** Notes still locked with the per-note lock of older app versions (their references can't be read). */
+    @Query("SELECT COUNT(*) FROM notes WHERE locked IS NOT NULL AND deletedAt IS NULL")
+    suspend fun countLegacyLocked(): Int
+
     @Query("SELECT * FROM notes WHERE id = :id")
     fun observe(id: String): Flow<NoteEntity?>
 
@@ -151,6 +155,16 @@ interface AttachmentDao {
 
     @Query("SELECT * FROM attachments")
     suspend fun getAllIncludingDeleted(): List<AttachmentEntity>
+
+    @Query("SELECT id FROM attachments WHERE deletedAt IS NOT NULL")
+    suspend fun deletedIds(): List<String>
+
+    /** Live attachments created before [before] whose note is on this device. */
+    @Query(
+        "SELECT a.id FROM attachments a JOIN notes n ON n.id = a.noteId " +
+            "WHERE a.deletedAt IS NULL AND a.createdAt < :before",
+    )
+    suspend fun liveIdsWithNoteCreatedBefore(before: Long): List<String>
 
     @Upsert
     suspend fun upsert(attachment: AttachmentEntity)

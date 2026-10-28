@@ -109,10 +109,10 @@ are displayed inline; other files are shown as a file card.
 | `width` | Optional (images only). Display width in percent of the text column, an integer `10..100`; readers clamp other values into that range. Absent: the image's natural size, at most as wide as the text. Clients offer it as the image's size and keep the aspect ratio. Omitted when absent; readers that don't know it may drop it when they rewrite the block. |
 
 **Cropping images** (decisions 0012, 0013). Cropping **replaces** the image: attachments are
-immutable, so the client writes the result as a new attachment of the same note, points
-`attachmentId` at it and deletes the old attachment (tombstone, bytes removed) unless another
-note still refers to it (copies of a note share attachments). The original is not kept; cropping
-again works on the cropped image.
+immutable, so the client writes the result as a new attachment of the same note and points
+`attachmentId` at it; the old attachment is then deleted like any image a note no longer refers
+to (see [Attachment](#attachment)). The original is not kept beyond undo; cropping again works on
+the cropped image.
 
 - The cut-out is a quadrilateral given by four integer pixel positions in the **upright image**
   (EXIF orientation applied), in the order top left, top right, bottom right, bottom left. A
@@ -206,7 +206,29 @@ edit (new `updatedAt`, `revision` + 1). The default **"Notes"** folder is implic
   "sha256": "hex", "width": 800, "height": 600, "createdAt": 0, "deletedAt": null, "encrypted": false }
 ```
 
-The bytes are stored separately (one immutable blob per attachment id). `sha256` allows
+The bytes are stored separately (one immutable blob per attachment id).
+
+**Deleting attachments** (decision 0015). An attachment lives as long as a note refers to it
+(an `attachment` block with its id in a note that is not a tombstone – notes in Recently
+Deleted count; copies of a note share attachments):
+
+- When a save drops a reference (an image removed, cropped or otherwise replaced), the client
+  compares the stored document before and after the save and deletes each dropped attachment no
+  note refers to any more: a tombstone (`deletedAt`, synced, so the server drops the blob).
+- The client may keep the deleted attachment's **local bytes for undo** while the note is open
+  (Android) or until the app closes (desktop), then removes them – also on the next start after
+  a crash. If undo brings a deleted attachment's block back, the client writes the kept bytes as
+  a **new attachment** of the note and points the block at it (a deleted attachment never comes
+  back; the copy uploads like a new image). It reuses one copy per deleted id while the note is
+  open.
+- Deleting a note permanently deletes its own attachments and those it referred to, each only
+  if no other note refers to it.
+- Leftovers (no note refers to them, e.g. from versions before this rule) are deleted by a sweep
+  after a complete sync pass (or at start without sync): only attachments whose own note is on
+  the device, older than a day (a note version that refers to it may still be on its way), and
+  not shown in an open editor.
+- Nothing is deleted automatically while legacy locked notes exist on the device: their
+  references can't be read. `sha256` allows
 integrity checks after decryption/download. Images are stored as they were added (camera photos
 in full resolution; scans as JPEG of at most 2400 px). Smaller synced copies of photos are
 considered in [SYNC.md](SYNC.md#future-attachment-compression); one of the variants would add a

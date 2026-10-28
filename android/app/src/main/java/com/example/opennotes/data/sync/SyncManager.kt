@@ -278,6 +278,9 @@ class SyncManager(
     suspend fun devices(): List<SyncDevice> = withContext(Dispatchers.IO) { syncDevices(store) }
 
     /** What the account stores on the server and its limit (spec/SYNC.md, "Storage and quotas"). */
+    /** Whether this device syncs (an account is stored), read from the database. */
+    suspend fun hasAccount(): Boolean = withContext(Dispatchers.IO) { dao.account() != null }
+
     suspend fun storageUsage(): SyncStorageUsage = withContext(Dispatchers.IO) { syncStorageUsage(store) }
 
     suspend fun removeDevice(id: String) = withContext(Dispatchers.IO) { syncRemoveDevice(store, id) }

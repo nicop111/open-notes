@@ -349,6 +349,74 @@ class NotesRepository(
         )
     }
 
+    /** Attachments the open editors show: the sweep leaves them alone. */
+    private val held = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun holdAttachments(ids: Collection<String>) { held.addAll(ids) }
+
+    fun releaseAttachments(ids: Collection<String>) { held.removeAll(ids.toSet()) }
+
+    /**
+     * Deletes those of [ids] no note (also one in Recently Deleted) refers to – a synced
+     * tombstone, so the server drops the blob. With [keepBytes] the file stays for undo: an
+     * image removed, cropped or drawn on while the note is open (FORMAT.md "Attachment",
+     * decision 0015). Nothing while legacy locked notes exist: their references can't be read.
+     */
+    suspend fun deleteUnusedAttachments(ids: Collection<String>, keepBytes: Boolean = false): Int {
+        if (notes.countLegacyLocked() > 0) return 0
+        var deleted = 0
+        for (id in ids.toSet()) {
+            if (attachmentDao.get(id)?.deletedAt != null || isAttachmentUsed(id)) continue
+            attachments.delete(id, keepBytes)
+            deleted++
+        }
+        return deleted
+    }
+
+    /**
+     * Undo brought back images whose attachments were deleted meanwhile (bytes kept for undo):
+     * attachments are immutable and the server dropped the blob, so each comes back as a new
+     * attachment of [noteId] with the same bytes. [revived] maps deleted ids to their copies
+     * while the note is open, so undoing back and forth doesn't copy again. Returns the ids to
+     * replace in the document (empty if nothing needed reviving).
+     */
+    suspend fun reviveAttachments(noteId: String, document: NoteDocument, revived: MutableMap<String, String>): Map<String, String> {
+        val replace = mutableMapOf<String, String>()
+        for (id in document.blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId }.toSet()) {
+            val old = attachmentDao.get(id) ?: continue
+            if (old.deletedAt == null) continue
+            val copy = revived[id]?.takeIf { attachmentDao.get(it)?.deletedAt == null }
+                ?: run {
+                    val bytes = attachments.readBytes(id) ?: return@run null
+                    attachments.save(noteId, bytes, old.mimeType, old.width, old.height).id
+                }
+                ?: continue
+            revived[id] = copy
+            replace[id] = copy
+        }
+        return replace
+    }
+
+    /** Removes the files kept for undo of deleted attachments: those among [ids], or all. */
+    suspend fun forgetDeletedAttachmentBytes(ids: Collection<String>? = null) {
+        val keep = ids?.toSet()
+        for (id in attachmentDao.deletedIds()) {
+            if (keep == null || id in keep) attachments.deleteBytes(id)
+        }
+    }
+
+    /**
+     * Deletes attachments no note refers to that were left behind (versions before decision
+     * 0015, or the app ended before a save): those of notes on this device, older than a day (a
+     * note referring to one may still be on its way) and not shown by an open editor. Run after
+     * a complete sync pass.
+     */
+    suspend fun sweepUnusedAttachments(): Int {
+        val candidates = attachmentDao.liveIdsWithNoteCreatedBefore(clock() - TimeUnit.DAYS.toMillis(1))
+        val keep = synchronized(held) { held.toSet() }
+        return deleteUnusedAttachments(candidates.filter { it !in keep })
+    }
+
     /** Whether a note (also one in Recently Deleted) refers to the attachment; copies of a note share them. */
     suspend fun isAttachmentUsed(attachmentId: String): Boolean =
         notes.countContaining("\"attachmentId\":\"$attachmentId\"") > 0
@@ -371,11 +439,19 @@ class NotesRepository(
 
     /**
      * Permanently deletes a note. It becomes a tombstone (content wiped) so the deletion can be
-     * propagated to other devices once sync exists.
+     * propagated to other devices. Its images and files go too, unless another note (e.g. a
+     * copy) still refers to them.
      */
     suspend fun deletePermanently(id: String) = db.withTransaction {
         val note = notes.get(id) ?: return@withTransaction
         val now = clock()
+        // Owned by the note, or (in a copy) by the note it was copied from.
+        val attachmentIds = attachmentDao.forNote(id).map { it.id } +
+            if (note.locked == null && note.deletedAt == null) {
+                NoteCodec.decode(note.content).blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId }
+            } else {
+                emptyList()
+            }
         if (note.syncedRevision == 0L) {
             // Never left this device: nothing to propagate.
             notes.hardDelete(id)
@@ -385,7 +461,7 @@ class NotesRepository(
             )
         }
         tags.clear(id)
-        attachments.deleteForNote(id)
+        deleteUnusedAttachments(attachmentIds)
     }
 
     /** Writes a note record as-is (used by backup import and, later, sync). */

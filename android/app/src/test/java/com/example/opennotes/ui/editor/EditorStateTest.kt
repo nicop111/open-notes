@@ -2,6 +2,7 @@ package com.example.opennotes.ui.editor
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.example.opennotes.core.model.AttachmentBlock
 import com.example.opennotes.core.model.BlockStyle
 import com.example.opennotes.core.model.Mark
 import com.example.opennotes.core.model.NoteDocument
@@ -118,6 +119,19 @@ class EditorStateTest {
         assertEquals("a", s.text(0))
         s.redo()
         assertEquals("ab", s.text(0))
+    }
+
+    @Test
+    fun removedImageComesBackWithUndoAndCanPointAtItsCopy() {
+        val s = EditorState(NoteDocument(blocks = listOf(TextBlock(content = RichText("a")), AttachmentBlock(attachmentId = "old"))))
+        s.removeBlock(s.blocks.first { it is AttachmentEditorBlock })
+        s.recordHistory()
+        s.undo()
+        assertEquals(listOf("old"), s.toDocument().blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId })
+        // The deleted attachment was revived as a copy: the block follows, the history stays.
+        s.remapAttachments(mapOf("old" to "copy"))
+        assertEquals(listOf("copy"), s.toDocument().blocks.filterIsInstance<AttachmentBlock>().map { it.attachmentId })
+        assertTrue(s.canRedo)
     }
 
     @Test
