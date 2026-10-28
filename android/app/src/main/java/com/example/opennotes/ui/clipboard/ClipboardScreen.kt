@@ -14,6 +14,8 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -84,6 +86,7 @@ import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.text.Links
 import com.example.opennotes.data.settings.SyncedSettings
 import com.example.opennotes.ffi.Clip
+import com.example.opennotes.ffi.clipLifetimeChoices
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -93,24 +96,34 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Lifetimes offered for snippets (minutes), 1 minute to 24 hours. */
-val ClipLifetimes = listOf(1, 5, 15, 30, 60, 120, 360, 720, 1440)
+/** Lifetimes offered for snippets (minutes) from the core: 1 minute to 1 month (decision 0017). */
+val ClipLifetimes: List<Int> by lazy { clipLifetimeChoices() }
 
-fun lifetimeLabel(minutes: Int): String = when {
-    minutes % 60 == 0 && minutes >= 60 -> (minutes / 60).let { if (it == 1) "1 hour" else "$it hours" }
-    minutes == 1 -> "1 minute"
-    else -> "$minutes minutes"
+/** "5 minutes", "1 hour", "3 days", "2 weeks", "1 month". */
+fun lifetimeLabel(minutes: Int): String {
+    val day = 24 * 60
+    val (n, unit) = when {
+        minutes >= 30 * day && minutes % (30 * day) == 0 -> minutes / (30 * day) to "month"
+        minutes >= 7 * day && minutes % (7 * day) == 0 -> minutes / (7 * day) to "week"
+        minutes >= day && minutes % day == 0 -> minutes / day to "day"
+        minutes >= 60 && minutes % 60 == 0 -> minutes / 60 to "hour"
+        else -> minutes to "minute"
+    }
+    return if (n == 1) "1 $unit" else "$n ${unit}s"
 }
 
-/** Time left on a snippet: "45 s", "12 min", "2 h 5 min". */
+/** Time left on a snippet: "45 s", "12 min", "2 h 5 min", "3 d 4 h". */
 fun countdown(msLeft: Long): String {
     val seconds = (msLeft.coerceAtLeast(0) + 999) / 1000
     val minutes = (seconds + 59) / 60
+    val hours = (minutes + 59) / 60
     return when {
         seconds < 60 -> "$seconds s"
         minutes < 60 -> "$minutes min"
-        minutes % 60 == 0L -> "${minutes / 60} h"
-        else -> "${minutes / 60} h ${minutes % 60} min"
+        minutes < 24 * 60 && minutes % 60 == 0L -> "${minutes / 60} h"
+        minutes < 24 * 60 -> "${minutes / 60} h ${minutes % 60} min"
+        hours % 24 == 0L -> "${hours / 24} d"
+        else -> "${hours / 24} d ${hours % 24} h"
     }
 }
 
@@ -135,7 +148,6 @@ fun ClipboardScreen(onBack: () -> Unit) {
         }
     }
     val shown = clips.filter { it.expiresAt > now }
-    var lifetimeMenu by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     val system = remember { context.getSystemService(ClipboardManager::class.java) }
 
@@ -165,27 +177,6 @@ fun ClipboardScreen(onBack: () -> Unit) {
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     com.example.opennotes.ui.sync.SyncIndicator()
-                    Box {
-                        IconButton(onClick = { lifetimeMenu = true }) { Icon(Icons.Outlined.Timer, "Keep snippets for") }
-                        DropdownMenu(expanded = lifetimeMenu, onDismissRequest = { lifetimeMenu = false }) {
-                            Text(
-                                "Keep snippets for",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                            for (minutes in ClipLifetimes) {
-                                DropdownMenuItem(
-                                    text = { Text(lifetimeLabel(minutes)) },
-                                    leadingIcon = { RadioButton(selected = minutes == synced.clipLifetimeMinutes, onClick = null) },
-                                    onClick = {
-                                        lifetimeMenu = false
-                                        scope.launch { app.container.syncedSettings.setClipLifetime(minutes) }
-                                    },
-                                )
-                            }
-                        }
-                    }
                 },
             )
         },
@@ -423,7 +414,7 @@ fun ClipLifetimeDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Uni
         onDismissRequest = onDismiss,
         title = { Text("Keep snippets for") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 for (minutes in ClipLifetimes) {
                     Row(
                         Modifier

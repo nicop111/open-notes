@@ -5,6 +5,11 @@ import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.animation.animateContentSize
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
@@ -257,17 +262,17 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
-                ListItem(
-                    headlineContent = { Text("Encrypted on this phone") },
-                    supportingContent = { Text(LOCAL_PRIVACY) },
-                    leadingContent = { Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                InfoRow(
+                    Icons.Outlined.Lock,
+                    "Encrypted on this phone",
+                    "Everything is stored encrypted with AES-256",
+                    LOCAL_PRIVACY,
                 )
-                ListItem(
-                    headlineContent = { Text("End-to-end encrypted sync") },
-                    supportingContent = { Text(SYNC_PRIVACY) },
-                    leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                InfoRow(
+                    Icons.Outlined.CloudSync,
+                    "End-to-end encrypted sync",
+                    "Nobody but you can see your notes – not even the server's administrator",
+                    SYNC_PRIVACY,
                 )
             }
         }
@@ -396,13 +401,43 @@ private const val LOCAL_PRIVACY =
 private const val SYNC_PRIVACY =
     "With sync, everything is encrypted on your device before it is sent – notes, folders, attachments, " +
         "clipboard snippets and settings. The key exists only on your devices; the server stores data it " +
-        "cannot read.\n\n" +
+        "cannot read. Nobody but you can see your notes – not even the administrator of the server.\n\n" +
         "The server sees only what it needs to pass data on: your username, the names of your devices, how " +
         "much is stored and when something changes. It never sees the text of a note, folder names, tags or " +
         "file names.\n\n" +
         "A new device gets the key from one of your devices through a one-time pairing code, or from your " +
         "recovery passphrase, which no device and no server ever stores. If you lose all your devices and the " +
-        "passphrase, nobody can read your notes any more – not even the server's operator."
+        "passphrase, nobody can read your notes any more – not even the server's administrator."
+
+/** A row with a short [summary] that unfolds into the longer [text] (the encryption notes). */
+@Composable
+private fun InfoRow(icon: ImageVector, title: String, summary: String, text: String) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.animateContentSize()) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = { Text(summary) },
+            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+            trailingContent = {
+                Icon(
+                    if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    if (open) "Less" else "More",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.clickable { open = !open },
+        )
+        if (open) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 56.dp, end = 24.dp, bottom = 16.dp),
+            )
+        }
+    }
+}
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {

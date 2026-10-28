@@ -69,8 +69,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   the limit the server sets, with the number of notes and other entries – and tells you when it
   is full: the sync icon turns into a cloud with an exclamation mark and a banner above the
   folders and notes lists says that some changes aren't synced (they wait on the phone)
-- **Clipboard**: text snippets for your other devices, with a share target, lifetimes and
-  countdowns (can be turned off)
+- **Clipboard**: text snippets for your other devices, with a share target and countdowns; they
+  live 1 day by default, 1 minute to 1 month as set in Settings → Clipboard (can be turned off)
 - Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for
   that export, or a plain `.zip` (documented formats)
 - Light/dark/system theme, dynamic color
