@@ -1,6 +1,7 @@
 # 0010 – Expiring clipboard snippets and synced settings
 
-- Status: decided (requested by the owner, structure chosen by Claude)
+- Status: decided (requested by the owner, structure chosen by Claude); lifetime range and
+  default changed by 0017
 - Date: 2026-10-21
 
 ## Context

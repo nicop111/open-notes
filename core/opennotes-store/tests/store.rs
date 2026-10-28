@@ -339,7 +339,7 @@ fn clips_expire_and_are_purged() {
     use opennotes_store::SyncStorage;
     let (mut store, clock, dir) = store("clips");
     let first = store.add_clip("https://example.org").unwrap();
-    assert_eq!(first.expires_at - first.created_at, 60 * 60_000);
+    assert_eq!(first.expires_at - first.created_at, 24 * 60 * 60_000);
     assert!(store.add_clip("  \n").is_err());
     store
         .update_settings(|s| s.clip_lifetime_minutes = Some(5))

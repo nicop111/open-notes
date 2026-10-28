@@ -1,5 +1,5 @@
 {
-  "description": "Settings record (FORMAT.md, \"Settings\"): every preference optional and omitted when unset, empty views omitted, unknown sort values read as edited, group defaults to true.",
+  "description": "Settings record (FORMAT.md, \"Settings\"): every preference optional and omitted when unset, empty views omitted, unknown sort values read as edited, group defaults to true; clipLifetimeMinutes in expected is the effective lifetime (default 1440, clamped to 1–43200).",
   "type": "settings",
   "cases": [
     {
@@ -15,7 +15,8 @@
           "createdAt": 1,
           "updatedAt": 2,
           "revision": 3
-        }
+        },
+        "clipLifetimeMinutes": 1440
       }
     },
     {
@@ -69,7 +70,46 @@
             }
           },
           "revision": 4
-        }
+        },
+        "clipLifetimeMinutes": 30
+      }
+    },
+    {
+      "input": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 5,
+        "clipLifetimeMinutes": 50000
+      },
+      "expected": {
+        "encoded": {
+          "id": "settings",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "clipLifetimeMinutes": 50000,
+          "revision": 5
+        },
+        "clipLifetimeMinutes": 43200
+      }
+    },
+    {
+      "input": {
+        "id": "settings",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "revision": 5,
+        "clipLifetimeMinutes": 0
+      },
+      "expected": {
+        "encoded": {
+          "id": "settings",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "clipLifetimeMinutes": 0,
+          "revision": 5
+        },
+        "clipLifetimeMinutes": 1
       }
     }
   ]

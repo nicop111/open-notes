@@ -13,7 +13,8 @@ are planned.
 - **End-to-end encrypted sync** with your own server: the server stores only ciphertext. New
   devices join with a one-time code (QR code or 8 characters); a 12-word recovery passphrase
   is shown once for emergencies.
-- **Clipboard:** text snippets that expire, synced between your devices.
+- **Clipboard:** text snippets that expire (after a day by default, up to a month), synced
+  between your devices.
 - **No Google Play services**, no tracking, documented open formats.
 
 ## Repository

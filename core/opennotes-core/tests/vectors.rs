@@ -131,10 +131,16 @@ fn record_vectors() {
                 "manifest" => round_trip::<BackupManifest>(input),
                 other => panic!("unknown record type {other}"),
             };
+            let mut expected = json!({ "encoded": actual });
+            if kind == "settings" {
+                // The effective clip lifetime: default applied, clamped.
+                let settings: Settings = codec::decode(&input.to_string()).unwrap();
+                expected["clipLifetimeMinutes"] = json!(settings.clip_lifetime_minutes());
+            }
             if update_mode() {
-                case["expected"] = json!({ "encoded": actual });
+                case["expected"] = expected;
             } else {
-                assert_eq!(actual, case["expected"]["encoded"], "{name} case {i}");
+                assert_eq!(expected, case["expected"], "{name} case {i}");
             }
         }
         if update_mode() {
@@ -239,7 +245,9 @@ fn imaging_vectors() {
                 .unwrap()
                 .iter()
                 .map(|p| {
-                    let (x, y) = map.unwrap().map(p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                    let (x, y) = map
+                        .unwrap()
+                        .map(p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
                     json!([round(x), round(y)])
                 })
                 .collect();
@@ -263,7 +271,8 @@ fn imaging_vectors() {
             );
             let rgba: Vec<u8> = serde_json::from_value(source["rgba"].clone()).unwrap();
             let (out, ow, oh) =
-                imaging::warp_rgba(&rgba, w, h, w as usize * 4, &corners(&case["corners"])).unwrap();
+                imaging::warp_rgba(&rgba, w, h, w as usize * 4, &corners(&case["corners"]))
+                    .unwrap();
             let actual = json!({ "width": ow, "height": oh, "rgba": out });
             if update_mode() {
                 case["expected"] = actual;

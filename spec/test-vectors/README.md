@@ -80,8 +80,9 @@ the given corners; `expected.rgba` must match exactly. Regenerated with the docu
 ```
 
 Decode `input` as the given record type and re-encode it; the result must equal `encoded` (as
-JSON values). Optional fields that are `null` are omitted, defaults are written. Expected values
-are regenerated together with the document vectors.
+JSON values). Optional fields that are `null` are omitted, defaults are written. Settings
+vectors also expect `clipLifetimeMinutes`: the effective clip lifetime (default applied,
+clamped). Expected values are regenerated together with the document vectors.
 
 ## `crypto/*.json`
 

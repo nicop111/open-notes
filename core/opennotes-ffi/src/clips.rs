@@ -143,7 +143,7 @@ impl From<Settings> for r::Settings {
     }
 }
 
-/// A new clip living `lifetime_minutes` (clamped to 1–1440) from `now`.
+/// A new clip living `lifetime_minutes` (clamped to 1–43200) from `now`.
 #[uniffi::export]
 pub fn new_clip(text: String, now: i64, lifetime_minutes: i32) -> Clip {
     r::Clip::new(text, now, lifetime_minutes).into()
@@ -163,6 +163,12 @@ pub fn clip_deleted(clip: Clip, now: i64) -> Clip {
     let mut c = r::Clip::from(clip);
     c.delete(now);
     c.into()
+}
+
+/// Lifetimes clients offer, in minutes (1 minute to 30 days).
+#[uniffi::export]
+pub fn clip_lifetime_choices() -> Vec<i32> {
+    r::CLIP_LIFETIME_CHOICES.to_vec()
 }
 
 /// Longest clip text in UTF-8 bytes.
@@ -187,7 +193,7 @@ pub fn encode_settings(settings: Settings) -> Result<String> {
     Ok(core::codec::encode(&r::Settings::from(settings))?)
 }
 
-/// Clip lifetime in minutes with the default applied and clamped to 1–1440.
+/// Clip lifetime in minutes with the default (1440) applied and clamped to 1–43200.
 #[uniffi::export]
 pub fn settings_clip_lifetime_minutes(settings: Settings) -> i32 {
     r::Settings::from(settings).clip_lifetime_minutes()

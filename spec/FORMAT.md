@@ -270,7 +270,7 @@ codes, addresses). It lives for a limited time and is then removed everywhere fo
 - `text` is immutable (plain text, may contain line breaks; clients refuse more than 1 MiB of
   UTF-8). Clients show clips newest `updatedAt` first (ties by `id`).
 - **Lifetime**: a new clip gets `expiresAt = createdAt + lifetime`, with the lifetime from the
-  settings (`clipLifetimeMinutes`, 1 to 1440, default 60). **Push to top** sets
+  settings (`clipLifetimeMinutes`, 1 to 43200 = 30 days, default 1440 = 24 hours). **Push to top** sets
   `updatedAt = now` and `expiresAt = now + lifetime` (a normal edit, `revision` + 1).
 - **Expiry**: once `expiresAt` has passed, a client deletes the clip completely – the record, its
   tombstone and anything sync kept about it – without writing a tombstone. Expired clips are never
@@ -293,7 +293,7 @@ user, with the fixed id `settings`.
 
 | Field | Meaning | Default |
 | --- | --- | --- |
-| `clipLifetimeMinutes` | Lifetime of new and pushed clips; values outside 1–1440 are clamped. | 60 |
+| `clipLifetimeMinutes` | Lifetime of new and pushed clips; values outside 1–43200 (30 days) are clamped. Clients offer 1, 5, 15 and 30 minutes, 1, 2, 6 and 12 hours, 1, 2 and 3 days, 1 and 2 weeks and 1 month (30 days). | 1440 |
 | `showSubfolderNotes` | A folder also lists (and counts) the notes of its subfolders. | `true` |
 | `startWithTitle` | New notes start with a title line. | `true` |
 | `sortCheckedItems` | Checked checklist items move to the end of their list (a note's own `sortChecked` overrides it). | `false` |

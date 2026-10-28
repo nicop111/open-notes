@@ -122,8 +122,25 @@ pub struct SmartFolder {
 
 /// Shortest, default and longest clip lifetime (FORMAT.md, "Clip").
 pub const CLIP_MIN_LIFETIME_MINUTES: i32 = 1;
-pub const CLIP_DEFAULT_LIFETIME_MINUTES: i32 = 60;
-pub const CLIP_MAX_LIFETIME_MINUTES: i32 = 24 * 60;
+pub const CLIP_DEFAULT_LIFETIME_MINUTES: i32 = 24 * 60;
+pub const CLIP_MAX_LIFETIME_MINUTES: i32 = 30 * 24 * 60;
+/// Lifetimes clients offer (minutes): 1 minute to 1 month (30 days).
+pub const CLIP_LIFETIME_CHOICES: [i32; 14] = [
+    1,
+    5,
+    15,
+    30,
+    60,
+    2 * 60,
+    6 * 60,
+    12 * 60,
+    24 * 60,
+    2 * 24 * 60,
+    3 * 24 * 60,
+    7 * 24 * 60,
+    14 * 24 * 60,
+    30 * 24 * 60,
+];
 /// Longest clip text in UTF-8 bytes.
 pub const CLIP_MAX_BYTES: usize = 1024 * 1024;
 
@@ -179,7 +196,7 @@ impl Clip {
     }
 }
 
-/// A lifetime in minutes clamped to 1–1440, in milliseconds.
+/// A lifetime in minutes clamped to 1–43200 (30 days), in milliseconds.
 pub fn clip_lifetime_ms(minutes: i32) -> i64 {
     i64::from(minutes.clamp(CLIP_MIN_LIFETIME_MINUTES, CLIP_MAX_LIFETIME_MINUTES)) * 60_000
 }
@@ -309,7 +326,7 @@ impl Settings {
         }
     }
 
-    /// Clip lifetime in minutes, clamped to 1–1440.
+    /// Clip lifetime in minutes (default 1440 = 24 hours), clamped to 1–43200 (30 days).
     pub fn clip_lifetime_minutes(&self) -> i32 {
         self.clip_lifetime_minutes
             .unwrap_or(CLIP_DEFAULT_LIFETIME_MINUTES)
