@@ -187,8 +187,10 @@ sequenceDiagram
     Eng-->>App: report: which records changed (refresh the UI), storage full?
 ```
 
-The settings' "Cloud storage" asks `GET /v1/account/storage`: bytes of records (text) and blobs
-(images and files) and the account's limit, which the server operator sets (decision 0014).
+The settings' "Cloud storage" asks `GET /v1/account/storage`: bytes and counts of records (text;
+`count.notes` says how many are live notes) and blobs (images and files) and the account's
+limit, which the server operator sets (decision 0014). A pass reporting "storage full" turns the
+sync icon into a cloud with an exclamation mark and shows a banner above the notes list.
 
 ### Live updates
 

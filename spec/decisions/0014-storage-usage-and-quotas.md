@@ -16,6 +16,10 @@ encryption), so the split must come from what it already sees.
   **blobs** (attachment bytes), plus the account's `limit` (`null` = none). Clients label them
   "Text" and "Images and files". No new metadata reaches the server: it always knew envelope and
   blob sizes.
+- `count.notes` (added 2026-10-28): how many records are live notes, so clients can show "N
+  notes · M other entries" – the record count alone includes folders, attachment records,
+  settings and tombstones and looked wrong to the owner. The server already knows record types
+  and tombstone flags; optional, older servers leave it out.
 - Limits are set by the server operator: a server default (`OPENNOTES_DEFAULT_QUOTA`, unset =
   no limit) and a per-account override (`opennotes-server quota <user> <size|none|default>`),
   stored in `accounts.quota_bytes` (schema v4; `NULL` = default, `-1` = no limit).

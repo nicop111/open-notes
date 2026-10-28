@@ -576,6 +576,8 @@ pub struct SyncStorageUsage {
     pub text_bytes: u64,
     pub file_bytes: u64,
     pub records: u64,
+    /// How many of `records` are notes (not tombstones); `None` from older servers.
+    pub notes: Option<u64>,
     pub files: u64,
     pub limit: Option<u64>,
 }
@@ -587,6 +589,7 @@ pub fn sync_storage_usage(store: Arc<dyn SyncStore>) -> SyncResult<SyncStorageUs
         text_bytes: usage.used.records,
         file_bytes: usage.used.blobs,
         records: usage.count.records,
+        notes: usage.count.notes,
         files: usage.count.blobs,
         limit: usage.limit,
     })

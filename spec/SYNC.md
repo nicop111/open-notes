@@ -245,11 +245,16 @@ attachment records, tombstones) and **blobs** (the encrypted attachment bytes �
 other files). `GET /v1/account/storage` answers
 
 ```json
-{ "used": { "records": 81234, "blobs": 52428800 }, "count": { "records": 412, "blobs": 37 },
-  "limit": 1073741824 }
+{ "used": { "records": 81234, "blobs": 52428800 },
+  "count": { "records": 412, "notes": 120, "blobs": 37 }, "limit": 1073741824 }
 ```
 
-in bytes; `limit` is `null` when the account has no limit. Clients show records as "text" and
+in bytes; `limit` is `null` when the account has no limit. `count.notes` is how many of the
+records are notes that exist (type `note`, not a tombstone; notes in Recently Deleted count – the
+server can't tell them apart). Clients show it as "N notes · M other entries" because the record
+count alone looks far too high to users (it includes folders, attachment records, settings and
+tombstones). It's optional: servers before it leave it out, clients then show the record count
+as "notes and other entries". Clients show records as "text" and
 blobs as "images and files" (the server can't tell images from other files; a client may split
 the blobs further with its own attachment records).
 

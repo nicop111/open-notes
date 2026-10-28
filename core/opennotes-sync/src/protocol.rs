@@ -217,6 +217,10 @@ pub struct StorageParts {
     pub records: u64,
     #[serde(default)]
     pub blobs: u64,
+    /// Only in `count`: how many of the records are notes that exist (not tombstones; notes in
+    /// Recently Deleted count). `None` from servers before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<u64>,
 }
 
 impl StorageParts {

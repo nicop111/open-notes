@@ -894,7 +894,9 @@ fn storage_usage_and_quota() {
     assert!(body["used"]["records"].as_u64().unwrap() > 1_000, "{body}");
     assert_eq!(body["used"]["blobs"], 5_000);
     assert_eq!(body["count"]["records"], 1);
+    assert_eq!(body["count"]["notes"], 1);
     assert_eq!(body["count"]["blobs"], 1);
+    assert!(body["used"].get("notes").is_none(), "{body}");
 
     // A full account can still delete: a tombstone is smaller than the note.
     let tombstone = serde_json::to_value(
@@ -914,4 +916,8 @@ fn storage_usage_and_quota() {
     .unwrap();
     let (_, body) = client.post("/v1/records", json!({ "envelopes": [tombstone] }));
     assert_eq!(body["results"][0]["status"], "ok", "{body}");
+    // The tombstone is still a record, but no longer a note.
+    let (_, body) = client.get("/v1/account/storage");
+    assert_eq!(body["count"]["records"], 1);
+    assert_eq!(body["count"]["notes"], 0);
 }

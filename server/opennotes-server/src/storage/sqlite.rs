@@ -142,13 +142,22 @@ fn usage(c: &Connection, account_id: &str) -> rusqlite::Result<StorageResponsePa
         [account_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let notes: i64 = c.query_row(
+        "SELECT COUNT(*) FROM records WHERE account_id = ?1 AND type = 'note' AND deleted = 0",
+        [account_id],
+        |r| r.get(0),
+    )?;
     let parts = |records: i64, blobs: i64| opennotes_sync::protocol::StorageParts {
         records: records as u64,
         blobs: blobs as u64,
+        notes: None,
     };
     Ok(StorageResponseParts {
         bytes: parts(record_bytes, blob_bytes),
-        count: parts(records, blobs),
+        count: opennotes_sync::protocol::StorageParts {
+            notes: Some(notes as u64),
+            ..parts(records, blobs)
+        },
     })
 }
 

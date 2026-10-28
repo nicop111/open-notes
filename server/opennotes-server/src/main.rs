@@ -133,10 +133,11 @@ fn quota(config: &Config, username: &str, limit: Option<&str>) -> Result<(), Str
     };
     println!("{username}: limit {limit}");
     println!(
-        "used {} – text {} ({} records), images and files {} ({} blobs)",
+        "used {} – text {} ({} records, {} of them notes), images and files {} ({} blobs)",
         human(usage.bytes.total()),
         human(usage.bytes.records),
         usage.count.records,
+        usage.count.notes.unwrap_or(0),
         human(usage.bytes.blobs),
         usage.count.blobs
     );
