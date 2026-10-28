@@ -131,6 +131,8 @@ pub struct Editor {
     on_state: RefCell<Option<Box<dyn Fn()>>>,
     /// Images in the note with their pixel size, resized when the view width changes.
     images: RefCell<Vec<Rc<NoteImage>>>,
+    /// Dividers in the note, kept as wide as the text column.
+    dividers: RefCell<Vec<gtk::Separator>>,
     /// The widget of each table anchor (GTK only reports anchor widgets after layout).
     tables: RefCell<Vec<(gtk::TextChildAnchor, gtk::Box)>>,
     /// `rise:<px>` tags that lower formulas by their descent (text views put the bottom of
@@ -272,6 +274,7 @@ impl Editor {
             tables: RefCell::new(Vec::new()),
             rise_tags: RefCell::new(HashMap::new()),
             images: RefCell::new(Vec::new()),
+            dividers: RefCell::new(Vec::new()),
             zoom: Cell::new(1.0),
             sort_checked: Cell::new(false),
             note_sort_checked: Cell::new(None),
@@ -291,6 +294,13 @@ impl Editor {
                     for image in this.images.borrow().iter() {
                         this.size_image(image);
                     }
+                    // The view gets its new width in the coming layout pass.
+                    let this = Rc::downgrade(&this);
+                    glib::idle_add_local_once(move || {
+                        if let Some(this) = this.upgrade() {
+                            this.size_dividers();
+                        }
+                    });
                 }
             });
         // Recolor links when switching between light and dark.
@@ -433,6 +443,28 @@ impl Editor {
         let page = self.scroller.hadjustment().page_size() as i32;
         let available = if page > 0 { page.min(820) - 64 } else { 520 };
         available.max(80)
+    }
+
+    /// Width between the view's margins, the full width of the text (`text_width` before the
+    /// view has a size).
+    fn column_width(&self) -> i32 {
+        let view = self.view.width();
+        if view > 0 {
+            // A pixel of slack on each side so the line doesn't wrap.
+            (view - self.view.left_margin() - self.view.right_margin() - 2).max(80)
+        } else {
+            self.text_width()
+        }
+    }
+
+    /// Gives every divider still in the note the width of the text column.
+    fn size_dividers(&self) {
+        let width = self.column_width();
+        let mut dividers = self.dividers.borrow_mut();
+        dividers.retain(|d| d.parent().is_some());
+        for divider in dividers.iter() {
+            divider.set_size_request(width, -1);
+        }
     }
 
     /// Width available for images at their natural size: at most 520 px and never wider than
@@ -863,6 +895,7 @@ impl Editor {
         self.anchors.borrow_mut().clear();
         self.tables.borrow_mut().clear();
         self.images.borrow_mut().clear();
+        self.dividers.borrow_mut().clear();
         self.version.set(document.version);
         self.note_sort_checked.set(document.sort_checked);
         *self.pending_marks.borrow_mut() = None;
@@ -1194,9 +1227,10 @@ impl Editor {
             Block::Attachment(a) => self.attachment_widget(a),
             Block::Divider(_) => {
                 let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
-                sep.set_size_request(560, -1);
+                sep.set_size_request(self.column_width(), -1);
                 sep.set_margin_top(10);
                 sep.set_margin_bottom(10);
+                self.dividers.borrow_mut().push(sep.clone());
                 sep.upcast()
             }
             // Tables are built by `table_widget`, which needs the anchor.
