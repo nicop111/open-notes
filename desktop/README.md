@@ -65,9 +65,11 @@ while the cursor or the pointer is in the table); drawings are stored as PNG ima
 Android; file attachments open in the default app; clicking an image shows it full screen (Crop,
 Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
 the note); right-clicking an image sets its size (Small / Medium / Large / Full Width
-/ Original Size) or crops it. Cropping works as a rectangle or in perspective (drag the four
-corners onto a page photographed at an angle); the crop replaces the image (the original is
-not kept). Images are decoded in the background at the size they are shown and cached; links open with a click (hand cursor on hover), also web addresses typed or pasted as
+/ Original Size), crops it or draws on it ("Draw on Image…": the drawing tools over the image;
+the drawing is baked into the image, which it replaces). Cropping works as a rectangle or in
+perspective (drag the four corners onto a page photographed at an angle); the crop replaces
+the image. Undo (Ctrl+Z) brings back removed, cropped and drawn-on images until the app is
+closed, although they are deleted from the sync server right away. Images are decoded in the background at the size they are shown and cached; links open with a click (hand cursor on hover), also web addresses typed or pasted as
 plain text, in notes and clipboard snippets. **Cleanup Links** (Settings, on by default) strips
 tracking parameters from pasted links. **Alt+Up / Alt+Down** (or the right-click menu) move a
 list item with its indented children among its siblings. The note menu has "Sort Checked

@@ -381,6 +381,24 @@ fn main() -> glib::ExitCode {
             ),
             ("04e8-cropped-shown", Box::new(|w| w.editor().scroll_to_end())),
             (
+                "04e8b-draw-on-image",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_draw_on_last_image() {
+                        DIALOG.with(|d| *d.borrow_mut() = Some(dialog));
+                    }
+                }),
+            ),
+            (
+                "04e8c-drawn-on",
+                Box::new(|w| {
+                    if let Some(d) = DIALOG.with(|d| d.borrow_mut().take()) {
+                        d.close();
+                    }
+                    w.test_bake_drawing_on_last_image();
+                    w.editor().scroll_to_end();
+                }),
+            ),
+            (
                 "04e9-viewer-two-images",
                 Box::new(|w| {
                     if let Some(viewer) = w.test_show_last_image(false) {

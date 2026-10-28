@@ -21,6 +21,7 @@ import com.example.opennotes.data.repo.LegacyLockedNoteException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PointF
 import com.example.opennotes.ffi.cropOutputSize
@@ -301,8 +302,30 @@ class NoteEditorViewModel(
         } ?: return null
         val (bytes, mimeType, size) = cropped
         val attachment = attachmentStore.save(noteId, bytes, mimeType, size.first, size.second)
-        state.replaceImage(block, attachment.id)
+        // Undoable: the old image's bytes stay until the note closes (decision 0015).
+        state.updateImage(block) { attachmentId = attachment.id }
         // The save deletes the old image (its bytes stay for undo until the note closes).
+        save()
+        return attachment.id
+    }
+
+    /** The upright image of an attachment at full size and whether it is a JPEG (for drawing on it). */
+    suspend fun uprightImage(id: String): Pair<Bitmap, Boolean>? = withContext(Dispatchers.Default) {
+        runCatching {
+            val bytes = checkNotNull(attachmentStore.readBytes(id))
+            ScanImaging.decodeUpright(bytes) to (attachmentStore.get(id)?.mimeType == "image/jpeg")
+        }.getOrNull()
+    }
+
+    /**
+     * The image of [block] with a drawing baked in ([bytes], FORMAT.md "Drawing on images")
+     * replaces it like a crop: a new attachment, undoable; the save deletes the old one. Returns
+     * the new attachment id.
+     */
+    suspend fun replaceWithDrawing(block: AttachmentEditorBlock, bytes: ByteArray, jpeg: Boolean, width: Int, height: Int): String? {
+        val state = editor ?: return null
+        val attachment = attachmentStore.save(noteId, bytes, if (jpeg) "image/jpeg" else "image/png", width, height)
+        state.updateImage(block) { attachmentId = attachment.id }
         save()
         return attachment.id
     }

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -120,6 +121,7 @@ fun NoteEditor(
     attachments: AttachmentResolver,
     onOpenAttachment: (String) -> Unit,
     onCropImage: (AttachmentEditorBlock) -> Unit,
+    onDrawOnImage: (AttachmentEditorBlock) -> Unit,
     onShareAttachment: (String) -> Unit,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
@@ -203,6 +205,7 @@ fun NoteEditor(
                         onOpen = { onOpenAttachment(block.attachmentId) },
                         onSize = { width -> state.updateImage(block) { this.width = width } },
                         onCrop = { onCropImage(block) },
+                        onDraw = { onDrawOnImage(block) },
                         onShare = { onShareAttachment(block.attachmentId) },
                         onDelete = { state.removeBlock(block) },
                     )
@@ -611,6 +614,7 @@ private fun AttachmentView(
     onOpen: () -> Unit,
     onSize: (Int?) -> Unit,
     onCrop: () -> Unit,
+    onDraw: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -693,6 +697,11 @@ private fun AttachmentView(
                     text = { Text("Crop") },
                     leadingIcon = { Icon(Icons.Outlined.Crop, null) },
                     onClick = { menu = false; onCrop() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Draw on image") },
+                    leadingIcon = { Icon(Icons.Outlined.Draw, null) },
+                    onClick = { menu = false; onDraw() },
                 )
             }
             DropdownMenuItem(

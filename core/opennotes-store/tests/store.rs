@@ -489,7 +489,7 @@ fn removed_images_are_deleted_at_once_but_their_bytes_stay_for_undo() {
 
     // Notes in Recently Deleted keep their images; deleting them for good takes them along.
     s.trash_note(&note).unwrap();
-    assert_eq!(s.delete_unused_attachments(&[a.clone()], true).unwrap(), 0);
+    assert_eq!(s.delete_unused_attachments(std::slice::from_ref(&a), true).unwrap(), 0);
     s.delete_note_permanently(&note).unwrap();
     assert!(s.attachment(&a).unwrap().deleted_at.is_some());
     assert!(s.attachment_bytes(&a).unwrap().is_none());

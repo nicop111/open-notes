@@ -1,10 +1,13 @@
 //! A simple sketch pad, like the Android one: the drawing is stored as a PNG attachment on a
-//! white "paper" background, so every client can display it without a vector format.
+//! white "paper" background, so every client can display it without a vector format. The same
+//! pad draws on an image (FORMAT.md, "Drawing on images"): the strokes are baked into a copy of
+//! the image at its full size.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::gdk_pixbuf::Pixbuf;
 use gtk::{cairo, gdk, glib};
 
 /// Same ink colors and pen widths as the Android app.
@@ -144,19 +147,106 @@ fn render(strokes: &[Stroke]) -> Option<(Vec<u8>, i32, i32)> {
     Some((texture.save_to_png_bytes().to_vec(), width, height))
 }
 
+/// Renders the strokes (drawn on the image shown `scale` times its size) onto the upright
+/// image at its full size: JPEG (quality 90) if `jpeg`, PNG otherwise. Returns the bytes.
+fn render_on_image(image: &Pixbuf, scale: f64, strokes: &[Stroke], jpeg: bool) -> Option<Vec<u8>> {
+    let (width, height) = (image.width(), image.height());
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        cr.set_source_pixbuf(image, 0.0, 0.0);
+        cr.paint().ok()?;
+        cr.scale(1.0 / scale, 1.0 / scale);
+        for stroke in strokes {
+            draw_stroke(&cr, stroke);
+        }
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?.to_vec();
+    if !jpeg {
+        let format = if cfg!(target_endian = "little") {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::A8r8g8b8Premultiplied
+        };
+        let texture = gdk::MemoryTexture::new(
+            width,
+            height,
+            format,
+            &glib::Bytes::from_owned(data),
+            stride,
+        );
+        return Some(texture.save_to_png_bytes().to_vec());
+    }
+    // A JPEG is opaque: the premultiplied channels are the colors.
+    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    for row in data.chunks(stride).take(height as usize) {
+        for px in row[..width as usize * 4].as_chunks::<4>().0 {
+            let p = u32::from_ne_bytes(*px);
+            rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+    }
+    Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(rgb),
+        gtk::gdk_pixbuf::Colorspace::Rgb,
+        false,
+        8,
+        width,
+        height,
+        width * 3,
+    )
+    .save_to_bufferv("jpeg", &[("quality", "90")])
+    .ok()
+}
+
 /// Shows the sketch pad; `on_save` receives the PNG bytes and size.
 pub fn open(
     parent: &impl IsA<gtk::Widget>,
     on_save: impl Fn(Vec<u8>, i32, i32) + 'static,
 ) -> adw::Dialog {
+    open_pad(parent, None, Box::new(on_save))
+}
+
+/// Shows the sketch pad over `image` (upright, full size). `on_save` receives the image with
+/// the drawing baked in (JPEG if `jpeg`, else PNG) and its size, which is the image's.
+pub fn open_on_image(
+    parent: &impl IsA<gtk::Widget>,
+    image: Pixbuf,
+    jpeg: bool,
+    on_save: impl Fn(Vec<u8>, i32, i32) + 'static,
+) -> adw::Dialog {
+    open_pad(parent, Some((image, jpeg)), Box::new(on_save))
+}
+
+type OnSave = Box<dyn Fn(Vec<u8>, i32, i32)>;
+
+fn open_pad(
+    parent: &impl IsA<gtk::Widget>,
+    background: Option<(Pixbuf, bool)>,
+    on_save: OnSave,
+) -> adw::Dialog {
     let state = Rc::new(RefCell::new(State {
         width: 1,
         ..Default::default()
     }));
+    // The image fits the canvas; strokes are in canvas coordinates.
+    let shown = background.as_ref().map(|(image, _)| {
+        let (w, h) = (image.width() as f64, image.height() as f64);
+        let scale = (CANVAS.0 as f64 / w).min(CANVAS.1 as f64 / h).min(1.0);
+        let (sw, sh) = (((w * scale).round() as i32).max(1), ((h * scale).round() as i32).max(1));
+        let preview = image
+            .scale_simple(sw, sh, gtk::gdk_pixbuf::InterpType::Bilinear)
+            .unwrap_or_else(|| image.clone());
+        (preview, scale)
+    });
+    let (canvas_w, canvas_h) = shown
+        .as_ref()
+        .map_or(CANVAS, |(p, _)| (p.width(), p.height()));
 
     let area = gtk::DrawingArea::builder()
-        .content_width(CANVAS.0)
-        .content_height(CANVAS.1)
+        .content_width(canvas_w)
+        .content_height(canvas_h)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .css_classes(["drawing-paper"])
@@ -164,8 +254,12 @@ pub fn open(
     area.set_cursor_from_name(Some("crosshair"));
     {
         let state = state.clone();
+        let preview = shown.as_ref().map(|(p, _)| p.clone());
         area.set_draw_func(move |_, cr, _, _| {
-            cr.set_source_rgb(1.0, 1.0, 1.0);
+            match &preview {
+                Some(image) => cr.set_source_pixbuf(image, 0.0, 0.0),
+                None => cr.set_source_rgb(1.0, 1.0, 1.0),
+            }
             let _ = cr.paint();
             for stroke in &state.borrow().strokes {
                 draw_stroke(cr, stroke);
@@ -206,13 +300,13 @@ pub fn open(
     area.add_controller(drag);
 
     let dialog = adw::Dialog::builder()
-        .title("Drawing")
+        .title(if background.is_some() { "Draw on Image" } else { "Drawing" })
         .content_width(CANVAS.0 + 48)
         .content_height(CANVAS.1 + 160)
         .build();
     let header = adw::HeaderBar::new();
     let insert = gtk::Button::builder()
-        .label("_Insert")
+        .label(if background.is_some() { "_Save" } else { "_Insert" })
         .use_underline(true)
         .css_classes(["suggested-action"])
         .build();
@@ -325,8 +419,20 @@ pub fn open(
     {
         let (state, dialog_ref) = (state.clone(), dialog.downgrade());
         insert.connect_clicked(move |_| {
-            if let Some((png, w, h)) = render(&state.borrow().strokes) {
-                on_save(png, w, h);
+            let strokes = &state.borrow().strokes;
+            match (&background, &shown) {
+                // Nothing drawn: the image stays as it is.
+                (Some(_), _) if strokes.is_empty() => {}
+                (Some((image, jpeg)), Some((_, scale))) => {
+                    if let Some(bytes) = render_on_image(image, *scale, strokes, *jpeg) {
+                        on_save(bytes, image.width(), image.height());
+                    }
+                }
+                _ => {
+                    if let Some((png, w, h)) = render(strokes) {
+                        on_save(png, w, h);
+                    }
+                }
             }
             if let Some(d) = dialog_ref.upgrade() {
                 d.close();
@@ -361,4 +467,31 @@ pub fn test_png() -> Vec<u8> {
         },
     ];
     render(&strokes).expect("rendered").0
+}
+
+/// A sample drawing (a red circle and a blue arrow) baked into `image`, for tests.
+#[doc(hidden)]
+pub fn test_render_on_image(image: &Pixbuf, jpeg: bool) -> Vec<u8> {
+    let scale = (CANVAS.0 as f64 / image.width() as f64)
+        .min(CANVAS.1 as f64 / image.height() as f64)
+        .min(1.0);
+    let circle = (0..=48)
+        .map(|i| {
+            let a = i as f64 / 48.0 * std::f64::consts::TAU;
+            (300.0 + a.cos() * 120.0, 250.0 + a.sin() * 90.0)
+        })
+        .collect();
+    let strokes = [
+        Stroke {
+            points: circle,
+            color: INK_COLORS[2],
+            width: 6.0,
+        },
+        Stroke {
+            points: vec![(600.0, 480.0), (440.0, 320.0), (440.0, 380.0), (440.0, 320.0), (500.0, 320.0)],
+            color: INK_COLORS[1],
+            width: 6.0,
+        },
+    ];
+    render_on_image(image, scale, &strokes, jpeg).expect("rendered")
 }

@@ -72,6 +72,9 @@ pub trait EditorHost {
     /// in crop mode; the viewer moves between all `images` of the note. A crop comes back
     /// through the image's callback as the new block.
     fn show_images(&self, images: Vec<ImageEntry>, index: usize, start_cropping: bool);
+    /// "Draw on Image…" was chosen: the image with the drawing comes back through the entry's
+    /// callback as the new block.
+    fn draw_on_image(&self, image: ImageEntry);
 }
 
 #[derive(Clone)]
@@ -1524,27 +1527,30 @@ impl Editor {
         let editable = self.view.is_editable();
         let entries = images
             .iter()
-            .filter_map(|image| {
-                let block = self.attachment_block(&image.anchor)?;
-                let this = Rc::downgrade(self);
-                let weak = Rc::downgrade(image);
-                let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
-                    if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
-                        && editable
-                    {
-                        this.set_attachment_block(&image.anchor, block);
-                        this.load_image(&image);
-                        this.notify();
-                    }
-                });
-                Some((block, on_change))
-            })
+            .filter_map(|image| self.image_entry(image, editable))
             .collect();
         self.host
             .show_images(entries, index, start_cropping && editable);
     }
 
-    /// Right click on an image: its size, crop and full screen.
+    /// The image's block and the callback that puts a changed block (cropped, drawn on) back.
+    fn image_entry(self: &Rc<Self>, image: &Rc<NoteImage>, editable: bool) -> Option<ImageEntry> {
+        let block = self.attachment_block(&image.anchor)?;
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(image);
+        let on_change: Box<dyn Fn(AttachmentBlock)> = Box::new(move |block| {
+            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
+                && editable
+            {
+                this.set_attachment_block(&image.anchor, block);
+                this.load_image(&image);
+                this.notify();
+            }
+        });
+        Some((block, on_change))
+    }
+
+    /// Right click on an image: its size, crop, drawing and full screen.
     fn image_menu(self: &Rc<Self>, image: &Rc<NoteImage>, x: f64, y: f64) {
         let Some(block) = self.attachment_block(&image.anchor) else {
             return;
@@ -1575,6 +1581,17 @@ impl Editor {
             }
         });
         group.add_action(&size);
+        let draw = gio::SimpleAction::new("draw", None);
+        let this = Rc::downgrade(self);
+        let weak = Rc::downgrade(image);
+        draw.connect_activate(move |_, _| {
+            if let (Some(this), Some(image)) = (this.upgrade(), weak.upgrade())
+                && let Some(entry) = this.image_entry(&image, true)
+            {
+                this.host.draw_on_image(entry);
+            }
+        });
+        group.add_action(&draw);
         let show = gio::SimpleAction::new("show", None);
         let crop = gio::SimpleAction::new("crop", None);
         for (action, cropping) in [(&show, false), (&crop, true)] {
@@ -1590,6 +1607,7 @@ impl Editor {
         let editable = self.view.is_editable();
         size.set_enabled(editable);
         crop.set_enabled(editable);
+        draw.set_enabled(editable);
 
         let menu = gio::Menu::new();
         let sizes = gio::Menu::new();
@@ -1607,6 +1625,7 @@ impl Editor {
         menu.append_section(Some("Size"), &sizes);
         let more = gio::Menu::new();
         more.append(Some("_Crop…"), Some("image.crop"));
+        more.append(Some("_Draw on Image…"), Some("image.draw"));
         more.append(Some("Show _Full Screen"), Some("image.show"));
         menu.append_section(None, &more);
 

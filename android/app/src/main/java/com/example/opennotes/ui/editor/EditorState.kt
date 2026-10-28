@@ -862,10 +862,6 @@ class EditorState(
     }
 
     /**
-     * Shows [attachmentId] (a crop of the old image) in [block]. The old image is deleted after
-     * a crop, so this can't be undone: the undo history starts again here.
-     */
-    /**
      * Points image blocks at revived copies of deleted attachments (decision 0015), keeping the
      * history: undoing to a state with an old id revives it to the same copy again.
      */
@@ -873,15 +869,6 @@ class EditorState(
         for (block in blocks) {
             if (block is AttachmentEditorBlock) ids[block.attachmentId]?.let { block.attachmentId = it }
         }
-    }
-
-    fun replaceImage(block: AttachmentEditorBlock, attachmentId: String) {
-        block.attachmentId = attachmentId
-        changed()
-        history.reset(toDocument())
-        recordedVersion = contentVersion
-        canUndo = false
-        canRedo = false
     }
 
     fun removeBlock(block: EditorBlock) {

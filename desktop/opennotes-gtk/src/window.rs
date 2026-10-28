@@ -151,6 +151,13 @@ impl EditorHost for Host {
         }
     }
 
+    fn draw_on_image(&self, image: ImageEntry) {
+        if let Some(window) = self.0.upgrade() {
+            window.draw_on_image(image);
+        }
+    }
+
+
     /// Decrypts the attachment into the cache (removed at the next start) and opens it.
     fn open_attachment(&self, id: &str) {
         let Some(window) = self.0.upgrade() else {
@@ -2447,6 +2454,73 @@ impl Window {
         Ok(block)
     }
 
+    /// Opens the sketch pad over an image of the open note; saving writes the image with the
+    /// drawing as a new attachment and replaces the block's image, like a crop (FORMAT.md,
+    /// "Drawing on images"); the save deletes the old one (bytes kept for undo).
+    fn draw_on_image(self: &Rc<Self>, (block, apply): ImageEntry) -> Option<adw::Dialog> {
+        let (image, jpeg) = self.upright_image(&block.attachment_id)?;
+        let this = Rc::downgrade(self);
+        Some(crate::drawing::open_on_image(&self.window, image, jpeg, move |bytes, w, h| {
+            if let Some(this) = this.upgrade() {
+                this.replace_image(&block, &apply, &bytes, jpeg, (w, h));
+            }
+        }))
+    }
+
+    /// The upright image of an attachment at full size and whether it is a JPEG.
+    fn upright_image(&self, id: &str) -> Option<(gdk_pixbuf::Pixbuf, bool)> {
+        let loaded = {
+            let session = self.session.borrow();
+            (session.store.attachment(id), session.store.attachment_bytes(id))
+        };
+        let (Ok(record), Ok(Some(bytes))) = loaded else {
+            self.toast("The image is missing");
+            return None;
+        };
+        let Some((image, _)) = decode_pixbuf(&bytes, None) else {
+            self.toast("The image could not be read");
+            return None;
+        };
+        Some((image, record.mime_type == "image/jpeg"))
+    }
+
+    /// Stores the drawn-on image as a new attachment of the open note and points the block at
+    /// it; the save deletes the old image (bytes kept for undo).
+    fn replace_image(
+        self: &Rc<Self>,
+        block: &AttachmentBlock,
+        apply: &dyn Fn(AttachmentBlock),
+        bytes: &[u8],
+        jpeg: bool,
+        (width, height): (i32, i32),
+    ) {
+        let Some(note) = self.current.borrow().clone() else {
+            return;
+        };
+        let (mime, name) = if jpeg {
+            ("image/jpeg", "drawing.jpg")
+        } else {
+            ("image/png", "drawing.png")
+        };
+        let added = self.session.borrow_mut().store.add_attachment(
+            &note,
+            bytes,
+            mime,
+            name,
+            Some(width),
+            Some(height),
+        );
+        match added {
+            Ok(attachment) => {
+                let mut block = block.clone();
+                block.attachment_id = attachment.id;
+                apply(block);
+                self.save_now();
+            }
+            Err(e) => self.toast(&e.to_string()),
+        }
+    }
+
     /// Writes the cut-out of an image as a new attachment of the open note: JPEG for a JPEG
     /// image, PNG otherwise.
     fn crop_attachment(&self, image_id: &str, corners: &Corners) -> Result<Attachment, String> {
@@ -4155,6 +4229,25 @@ impl Window {
                 println!("crop failed: {message}");
             }
         }
+    }
+
+    /// Opens "Draw on Image" on the note's last image.
+    #[doc(hidden)]
+    pub fn test_draw_on_last_image(self: &Rc<Self>) -> Option<adw::Dialog> {
+        let block = self.test_last_image()?;
+        let editor = self.editor.clone();
+        self.draw_on_image((block, Box::new(move |block| editor.test_replace_image(block))))
+    }
+
+    /// Bakes a sample drawing into the note's last image, as saving the pad would.
+    #[doc(hidden)]
+    pub fn test_bake_drawing_on_last_image(self: &Rc<Self>) {
+        let Some(block) = self.test_last_image() else { return };
+        let Some((image, jpeg)) = self.upright_image(&block.attachment_id) else { return };
+        let bytes = crate::drawing::test_render_on_image(&image, jpeg);
+        let editor = self.editor.clone();
+        let apply = move |block| editor.test_replace_image(block);
+        self.replace_image(&block, &apply, &bytes, jpeg, (image.width(), image.height()));
     }
 
     fn test_last_image(&self) -> Option<AttachmentBlock> {

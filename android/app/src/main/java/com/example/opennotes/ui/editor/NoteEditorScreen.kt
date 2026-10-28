@@ -134,6 +134,18 @@ fun NoteEditorScreen(
     // The note's images (attachment ids) in the full screen viewer and the one it opened on.
     var viewingImages by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var croppingImage by remember { mutableStateOf<AttachmentEditorBlock?>(null) }
+    // The image being drawn on: its block, the upright image and whether it is a JPEG.
+    var drawingOn by remember { mutableStateOf<Triple<AttachmentEditorBlock, android.graphics.Bitmap, Boolean>?>(null) }
+    val drawOn: (AttachmentEditorBlock) -> Unit = { block ->
+        scope.launch {
+            val image = vm.uprightImage(block.attachmentId)
+            if (image == null) {
+                Toast.makeText(context, "Could not open the image", Toast.LENGTH_SHORT).show()
+            } else {
+                drawingOn = Triple(block, image.first, image.second)
+            }
+        }
+    }
     var findOpen by remember { mutableStateOf(false) }
     val isLocked = note?.locked != null
     // The top bar slides out while scrolling down and back in when scrolling up.
@@ -376,6 +388,7 @@ fun NoteEditorScreen(
                         }
                     },
                     onCropImage = { croppingImage = it },
+                    onDrawOnImage = drawOn,
                     onShareAttachment = { id ->
                         scope.launch {
                             val meta = vm.attachments.metadata(id)
@@ -497,6 +510,24 @@ fun NoteEditorScreen(
             },
         )
     }
+    drawingOn?.let { (block, image, jpeg) ->
+        DrawingDialog(
+            background = image,
+            jpeg = jpeg,
+            onDismiss = { drawingOn = null },
+            onSave = { bytes, w, h ->
+                drawingOn = null
+                val old = block.attachmentId
+                scope.launch {
+                    val shown = vm.replaceWithDrawing(block, bytes, jpeg, w, h)
+                    // The drawing replaced the image: the viewer shows the new one in its place.
+                    if (shown != null) {
+                        viewingImages = viewingImages?.let { (ids, index) -> ids.map { if (it == old) shown else it } to index }
+                    }
+                }
+            },
+        )
+    }
     croppingImage?.let { block ->
         ImageCropDialog(
             loadImage = { vm.attachmentBytes(block.attachmentId) },
@@ -525,6 +556,10 @@ fun NoteEditorScreen(
             onCrop = { id ->
                 state?.blocks?.filterIsInstance<AttachmentEditorBlock>()?.firstOrNull { it.attachmentId == id }
                     ?.let { croppingImage = it }
+            },
+            onDraw = { id ->
+                state?.blocks?.filterIsInstance<AttachmentEditorBlock>()?.firstOrNull { it.attachmentId == id }
+                    ?.let(drawOn)
             },
             onSaveToGallery = { id ->
                 scope.launch {

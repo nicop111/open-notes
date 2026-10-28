@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,7 +44,8 @@ import coil3.compose.AsyncImage
 /**
  * Full screen images of a note: swipe between them, pinch to zoom (double tap toggles zoom; a
  * zoomed image pans instead of swiping). [images] are attachment ids, [loadModel] gives what
- * the image loader shows for one. [onSaveToGallery] and [onCrop] act on the image on screen.
+ * the image loader shows for one. [onSaveToGallery], [onCrop] and [onDraw] act on the image on
+ * screen.
  */
 @Composable
 fun ImageViewerDialog(
@@ -53,6 +55,7 @@ fun ImageViewerDialog(
     onDismiss: () -> Unit,
     onSaveToGallery: ((String) -> Unit)? = null,
     onCrop: ((String) -> Unit)? = null,
+    onDraw: ((String) -> Unit)? = null,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val pager = rememberPagerState(initialPage = initial.coerceIn(0, (images.size - 1).coerceAtLeast(0))) { images.size }
@@ -91,6 +94,9 @@ fun ImageViewerDialog(
             ) {
                 if (onCrop != null && current != null) {
                     IconButton(onClick = { onCrop(current) }) { Icon(Icons.Outlined.Crop, "Crop", tint = Color.White) }
+                }
+                if (onDraw != null && current != null) {
+                    IconButton(onClick = { onDraw(current) }) { Icon(Icons.Outlined.Draw, "Draw on image", tint = Color.White) }
                 }
                 if (onSaveToGallery != null && current != null) {
                     IconButton(onClick = { onSaveToGallery(current) }) {

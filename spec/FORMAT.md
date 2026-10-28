@@ -132,6 +132,15 @@ the cropped image.
 Pinned down by [test-vectors/imaging/](test-vectors/imaging/) (size, mapping and a pixel
 example) and `document/images.json` (encoding of `width`).
 
+**Drawing on images** (decision 0016). Like a crop, drawing on an image **replaces** it: the
+client draws the strokes over the upright image (EXIF orientation applied) with the sketch pad's
+tools (same inks and pen widths as drawings), bakes them in at the image's full size (strokes
+scale with the image as shown while drawing) and writes the result as a new attachment of the
+note – JPEG (quality 90) if the image was JPEG, otherwise PNG, with `width` and `height` of the
+result – and points `attachmentId` at it; the block's `width` stays. The old image is deleted
+like any dropped one (undo brings it back while the note is open, see
+[Attachment](#attachment)). Saving without strokes keeps the image. No vector data is stored.
+
 #### `divider`
 
 ```json
