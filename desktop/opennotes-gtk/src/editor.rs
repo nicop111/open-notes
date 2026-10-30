@@ -3120,19 +3120,59 @@ impl Editor {
         });
     }
 
-    /// Inserts a block (attachment, divider) on its own line after the cursor's line, followed
-    /// by an empty body line to continue typing.
+    /// Inserts a block (attachment, divider, table) on its own line, as on Android: an empty
+    /// line (other than a title) becomes the block, a cursor inside a line splits it, at the
+    /// start of a line the block goes before it, otherwise after it. An empty body line to
+    /// continue typing follows only when the block ends the note.
     pub fn insert_block(self: &Rc<Self>, block: Block) {
+        let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert()).offset();
         let line = self.cursor_line();
         self.edit(|this| {
-            let (_, end) = this.line_bounds(line).unwrap();
-            let mut at = end;
-            this.buffer.insert(&mut at, "\n");
-            let block_start = at.offset();
+            let (start, end) = this.line_bounds(line).unwrap();
+            let text_line = this.block_anchor_on_line(line).is_none();
+            let meta = this.line_meta(line);
+            let marker = start
+                .child_anchor()
+                .and_then(|a| this.anchor_kind(&a))
+                .is_some_and(|k| matches!(k, AnchorKind::Marker(..)));
+            let text_start = start.offset() + i32::from(marker);
+            let block_start = if text_line
+                && meta.style != BlockStyle::Title
+                && this.line_rich_text(line).text.is_empty()
+            {
+                // The empty line goes; the block gets a new id (a block never changes type).
+                if let Some(id) = this.line_id(line) {
+                    this.remove_id(&id);
+                }
+                let (mut s, mut e) = (start, end);
+                this.buffer.delete(&mut s, &mut e);
+                s.offset()
+            } else if text_line && cursor > text_start && cursor < end.offset() {
+                let mut at = this.buffer.iter_at_offset(cursor);
+                this.buffer.insert(&mut at, "\n\n");
+                this.new_line_id(line + 2, LineMeta::with_style(meta.style, meta.indent));
+                cursor + 1
+            } else if text_line && cursor <= text_start && text_start < end.offset() {
+                let id = this.line_id(line);
+                let mut at = start;
+                this.buffer.insert(&mut at, "\n");
+                // The id stays with the text, now on the next line.
+                if let Some(mark) = id.and_then(|id| this.buffer.mark(&format!("blk:{id}"))) {
+                    this.buffer
+                        .move_mark(&mark, &this.buffer.iter_at_line(line + 1).unwrap());
+                }
+                start.offset()
+            } else {
+                let mut at = end;
+                this.buffer.insert(&mut at, "\n");
+                at.offset()
+            };
             let mut at = this.buffer.iter_at_offset(block_start);
             this.insert_block_anchor(&mut at, block);
             let mut after = this.buffer.iter_at_offset(block_start + 1);
-            this.buffer.insert(&mut after, "\n");
+            if after.is_end() {
+                this.buffer.insert(&mut after, "\n");
+            }
             this.normalize_ids();
             this.buffer
                 .place_cursor(&this.buffer.iter_at_offset(block_start + 2));
