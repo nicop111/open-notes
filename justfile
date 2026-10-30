@@ -82,9 +82,9 @@ desktop-tour out_dir="target/tour":
 deb:
     desktop/packaging/build-deb.sh
 
-# Build the Debian package and install it
+# Build the Debian package and install it (reinstalls: every build has the same version number)
 install-deb: deb
-    sudo apt install ./target/debian/open-notes_*.deb
+    sudo apt install --reinstall ./target/debian/open-notes_*.deb
 
 # ── Android ──────────────────────────────────────────────────────────────────
 
