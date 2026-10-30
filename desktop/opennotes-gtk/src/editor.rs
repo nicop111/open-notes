@@ -22,9 +22,11 @@ use gtk::{gdk, gio, glib, pango};
 
 use crate::formula::{self, FormulaResponse, FormulaView};
 use crate::images::{ImageLoader, ImageSize};
+use crate::note_view::NoteView;
 use opennotes_app::opennotes_core::records::Attachment;
 use opennotes_app::opennotes_core::structure::{
-    ListMove, list_item_move, list_numbers, match_markdown_shortcut, number_label,
+    LineDisplay, ListMove, line_display, list_item_move, list_numbers, match_markdown_shortcut,
+    number_label,
 };
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, MAX_INDENT, Mark, NoteDocument, RichText,
@@ -192,6 +194,17 @@ const INDENT_STEP: f64 = 28.0;
 /// About 1.25 em, the proportions of the Android editor.
 const MARKER_WIDTH: f64 = 22.0;
 
+/// Code blocks: space between the box and the text inside it, and around the box.
+const CODE_PADDING: i32 = 10;
+const CODE_GAP: i32 = 4;
+/// Space above and below a formula on its own line.
+const FORMULA_LINE_GAP: i32 = 10;
+
+/// Background of code (marks and code blocks), readable on light and dark backgrounds.
+fn code_background() -> gdk::RGBA {
+    gdk::RGBA::new(0.5, 0.5, 0.5, 0.18)
+}
+
 /// Zoom levels of the note text.
 pub const ZOOM_LEVELS: [f64; 4] = [1.0, 1.25, 1.5, 1.75];
 /// The standard text size ("Normal").
@@ -247,17 +260,16 @@ fn marker_class(style: BlockStyle) -> u8 {
 impl Editor {
     pub fn new(host: Rc<dyn EditorHost>) -> Rc<Editor> {
         let buffer = gtk::TextBuffer::new(None);
-        let view = gtk::TextView::builder()
-            .buffer(&buffer)
-            .wrap_mode(gtk::WrapMode::WordChar)
-            .left_margin(24)
-            .right_margin(24)
-            .top_margin(18)
-            .bottom_margin(48)
-            .pixels_below_lines(4)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let note_view = NoteView::new(&buffer);
+        let view: gtk::TextView = note_view.clone().upcast();
+        view.set_wrap_mode(gtk::WrapMode::WordChar);
+        view.set_left_margin(PAGE_MARGIN as i32);
+        view.set_right_margin(PAGE_MARGIN as i32);
+        view.set_top_margin(18);
+        view.set_bottom_margin(48);
+        view.set_pixels_below_lines(4);
+        view.set_hexpand(true);
+        view.set_vexpand(true);
         view.add_css_class("note-editor");
         let clamp = adw::ClampScrollable::builder()
             .maximum_size(820)
@@ -322,6 +334,12 @@ impl Editor {
         editor.buffer.set_enable_undo(false);
         editor.create_tags();
         editor.connect_signals();
+        let this = Rc::downgrade(&editor);
+        note_view.set_below_text(move |_, snapshot| {
+            if let Some(this) = this.upgrade() {
+                this.snapshot_code_blocks(snapshot);
+            }
+        });
         // Keep images within the view when it gets narrower or wider.
         let this = Rc::downgrade(&editor);
         editor
@@ -763,6 +781,36 @@ impl Editor {
                 .foreground_rgba(&on_current)
                 .build(),
         );
+        // Code and formula lines (FORMAT.md, "Code lines and formula lines"); the boxes of code
+        // blocks are drawn by `snapshot_code_blocks`.
+        let tags = [
+            gtk::TextTag::builder()
+                .name("code-block")
+                .left_margin(PAGE_MARGIN as i32 + CODE_PADDING)
+                .right_margin(PAGE_MARGIN as i32 + CODE_PADDING)
+                // Hides the background of code marks: the box is drawn below. Not alpha 0:
+                // Pango reads a background alpha of 0 as opaque.
+                .background_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.001))
+                .build(),
+            gtk::TextTag::builder()
+                .name("code-first")
+                .pixels_above_lines(CODE_GAP + CODE_PADDING)
+                .build(),
+            gtk::TextTag::builder()
+                .name("code-last")
+                .pixels_below_lines(CODE_GAP + CODE_PADDING)
+                .build(),
+            gtk::TextTag::builder()
+                .name("formula-line")
+                .justification(gtk::Justification::Center)
+                .pixels_above_lines(FORMULA_LINE_GAP)
+                .pixels_below_lines(FORMULA_LINE_GAP)
+                .build(),
+        ];
+        for tag in tags {
+            table.add(&tag);
+        }
+        self.raise_display_tags();
     }
 
     /// Margins of the indent and list tags for the current zoom.
@@ -850,7 +898,7 @@ impl Editor {
             Mark::Strike => tag.set_strikethrough(true),
             Mark::Code => {
                 tag.set_family(Some("monospace"));
-                tag.set_background_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.18)));
+                tag.set_background_rgba(Some(&code_background()));
             }
             Mark::Highlight => tag.set_background_rgba(Some(&gdk::RGBA::new(1.0, 0.85, 0.2, 0.45))),
             Mark::Link | Mark::Mention => {
@@ -863,7 +911,18 @@ impl Editor {
             Mark::Math => {}
         }
         self.buffer.tag_table().add(&tag);
+        self.raise_display_tags();
         tag
+    }
+
+    /// Keeps the tags that override mark backgrounds above the mark tags (which are created
+    /// later, so they would win): code blocks hide the background of their code marks, find
+    /// highlights show everywhere.
+    fn raise_display_tags(&self) {
+        let top = self.buffer.tag_table().size() - 1;
+        for name in ["code-block", "find", "find-current"] {
+            self.tag(name).set_priority(top);
+        }
     }
 
     fn marks_of(tags: &[gtk::TextTag]) -> Vec<(Mark, Option<String>)> {
@@ -2206,6 +2265,7 @@ impl Editor {
         }
         self.normalize_ids();
         self.update_numbers();
+        self.update_line_displays();
     }
 
     /// Every line gets exactly one id mark at its start; marks that ended up inside a line (after
@@ -2398,6 +2458,74 @@ impl Editor {
         }
         if meta.style == BlockStyle::Checklist && meta.checked {
             self.buffer.apply_tag(&self.tag("checked"), &s, &e);
+        }
+    }
+
+    /// Tags code lines (consecutive ones form one block, its first and last line get the space
+    /// for the box) and formula lines.
+    fn update_line_displays(&self) {
+        let displays: Vec<LineDisplay> = (0..self.buffer.line_count())
+            .map(|line| {
+                if self.block_anchor_on_line(line).is_some() {
+                    LineDisplay::Normal
+                } else {
+                    line_display(self.line_meta(line).style, &self.line_rich_text(line))
+                }
+            })
+            .collect();
+        let tags = ["code-block", "code-first", "code-last", "formula-line"].map(|n| self.tag(n));
+        let code = |line: usize| displays.get(line) == Some(&LineDisplay::Code);
+        for (line, display) in displays.iter().enumerate() {
+            let Some((s, mut e)) = self.line_bounds(line as i32) else {
+                continue;
+            };
+            e.forward_char();
+            let wanted = [
+                code(line),
+                code(line) && (line == 0 || !code(line - 1)),
+                code(line) && !code(line + 1),
+                *display == LineDisplay::Formula,
+            ];
+            for (tag, on) in tags.iter().zip(wanted) {
+                if on {
+                    self.buffer.apply_tag(tag, &s, &e);
+                } else {
+                    self.buffer.remove_tag(tag, &s, &e);
+                }
+            }
+        }
+    }
+
+    /// Draws a box with rounded corners behind each code block, across the text width (in
+    /// buffer coordinates, below the text).
+    fn snapshot_code_blocks(&self, snapshot: &gtk::Snapshot) {
+        let tag = self.tag("code-block");
+        let mut iter = self.buffer.start_iter();
+        if !iter.starts_tag(Some(&tag)) && !iter.forward_to_tag_toggle(Some(&tag)) {
+            return;
+        }
+        let visible = self.view.visible_rect();
+        let left = PAGE_MARGIN as f32;
+        let width = (self.view.width() as f32 - 2.0 * left).max(0.0);
+        loop {
+            let start = iter;
+            iter.forward_to_tag_toggle(Some(&tag));
+            // The last character of the block (the newline of its last line).
+            let mut last = iter;
+            last.backward_char();
+            let (top, _) = self.view.line_yrange(&start);
+            let (y, height) = self.view.line_yrange(&last);
+            let (top, bottom) = (top + CODE_GAP, y + height - CODE_GAP);
+            if bottom > visible.y() && top < visible.y() + visible.height() {
+                let rect =
+                    gtk::graphene::Rect::new(left, top as f32, width, (bottom - top) as f32);
+                snapshot.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rect, 6.0));
+                snapshot.append_color(&code_background(), &rect);
+                snapshot.pop();
+            }
+            if !iter.forward_to_tag_toggle(Some(&tag)) {
+                break;
+            }
         }
     }
 

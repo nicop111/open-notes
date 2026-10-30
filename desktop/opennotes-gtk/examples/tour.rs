@@ -507,6 +507,41 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "06z-code-and-formula-lines",
+                Box::new(|w| {
+                    use opennotes_app::opennotes_core::{Block, DividerBlock, codec};
+                    w.test_new_note();
+                    let e = w.editor();
+                    let text = |text: &str, spans: &str| {
+                        format!(
+                            r#"{{"type":"text","style":"body","content":{{"text":"{text}","spans":[{spans}]}}}}"#
+                        )
+                    };
+                    let code = |n: usize| format!(r#"{{"start":0,"end":{n},"type":"code"}}"#);
+                    let blocks = [
+                        r#"{"type":"text","style":"title","content":{"text":"Code and formulas"}}"#
+                            .to_owned(),
+                        text("Some text", ""),
+                        text("", ""),
+                        text("After the divider, a code block:", ""),
+                        text("let x = 1;", &code(10)),
+                        text(r#"println!(\"{x}\");"#, &code(16)),
+                        text("Text with `inline code` and x^2", r#"{"start":11,"end":22,"type":"code"},{"start":28,"end":31,"type":"math"}"#),
+                        text(r"\\sum_{i=1}^n i = \\frac{n(n+1)}{2}", r#"{"start":0,"end":33,"type":"math"}"#),
+                        text("One code line:", ""),
+                        text("cargo test", &code(10)),
+                    ];
+                    let json = format!(r#"{{"version":1,"blocks":[{}]}}"#, blocks.join(","));
+                    e.set_document(&codec::decode_document(&json).unwrap());
+                    // The empty third line becomes the divider, without empty lines around it.
+                    e.set_cursor_offset("Code and formulas\nSome text\n".chars().count() as i32);
+                    e.insert_block(Block::Divider(DividerBlock { id: String::new() }));
+                    let doc = e.document();
+                    assert_eq!(doc.blocks.len(), 10, "the divider took the empty line's place");
+                    assert!(matches!(doc.blocks[2], Block::Divider(_)));
+                }),
+            ),
+            (
                 "07-narrow-width",
                 Box::new(|w| w.window.set_default_size(420, 760)),
             ),
