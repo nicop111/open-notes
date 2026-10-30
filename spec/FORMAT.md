@@ -178,6 +178,18 @@ Other spans overlapping a formula are kept but need not be rendered inside it. T
 export writes `$source$`. Each `math` span is its own formula: touching `math` spans are not
 merged (overlapping ones are).
 
+**Code lines and formula lines** (a display rule, so every app looks alike; nothing extra is
+stored). A `body` paragraph with at least one non-whitespace character is
+- a **formula line** if it has exactly one `math` span and every non-whitespace character lies
+  inside it: the formula is shown centered, with a little space above and below;
+- otherwise a **code line** if every non-whitespace character lies inside a `code` span: the
+  line is shown as a code block – a box with rounded corners across the full text width.
+  Consecutive code lines share one box.
+
+A character counts as inside a span only with all its UTF-16 code units. Other styles (lists,
+quotes, headings, `monospaced`) keep their own look. Pinned down by
+[test-vectors/display/](test-vectors/display/).
+
 Spans of different types may overlap. Writers should normalize spans (sorted by start, no empty
 spans, touching spans of the same type and value merged – except `math`, see above). Unknown span
 types are dropped.

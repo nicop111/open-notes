@@ -1,7 +1,9 @@
 //! Rules for displaying a document's structure: list numbering, collapsed sections, number
-//! labels and the Markdown-like typing shortcuts. Editors on every platform should behave alike.
+//! labels, code and formula lines and the Markdown-like typing shortcuts. Editors on every
+//! platform should behave alike.
 
-use crate::model::{Block, BlockStyle, MAX_INDENT};
+use crate::model::{Block, BlockStyle, MAX_INDENT, Mark, RichText};
+use crate::text::is_whitespace;
 
 /// Number shown in front of each `numbered` paragraph (`None` for every other block).
 /// Numbering is tracked per indent level; deeper levels restart when returning to a shallower
@@ -156,6 +158,56 @@ pub fn list_item_move(blocks: &[Block], index: usize, up: bool) -> Option<ListMo
             end,
             to: index + (next_end - end),
         })
+    }
+}
+
+/// How a paragraph is laid out (FORMAT.md, "Code lines and formula lines").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineDisplay {
+    Normal,
+    /// Part of a code block: consecutive code lines share one box across the text width.
+    Code,
+    /// A formula on its own: centered, with some space above and below.
+    Formula,
+}
+
+/// A `body` paragraph is a formula line if it holds one `math` span and nothing but whitespace
+/// around it, and a code line if every non-whitespace character is inside a `code` span.
+pub fn line_display(style: BlockStyle, content: &RichText) -> LineDisplay {
+    if style != BlockStyle::Body {
+        return LineDisplay::Normal;
+    }
+    // Every non-whitespace character as its UTF-16 range.
+    let mut offset = 0;
+    let visible: Vec<(i32, i32)> = content
+        .text
+        .chars()
+        .filter_map(|c| {
+            let at = offset;
+            offset += c.len_utf16() as i32;
+            (!is_whitespace(c)).then_some((at, offset))
+        })
+        .collect();
+    if visible.is_empty() {
+        return LineDisplay::Normal;
+    }
+    let covered = |mark: Mark| {
+        let spans: Vec<_> = content
+            .spans
+            .iter()
+            .filter(|s| s.mark == mark && s.start < s.end)
+            .collect();
+        (
+            spans.len(),
+            visible
+                .iter()
+                .all(|&(a, b)| spans.iter().any(|s| s.start <= a && b <= s.end)),
+        )
+    };
+    match (covered(Mark::Math), covered(Mark::Code)) {
+        ((1, true), _) => LineDisplay::Formula,
+        (_, (_, true)) => LineDisplay::Code,
+        _ => LineDisplay::Normal,
     }
 }
 

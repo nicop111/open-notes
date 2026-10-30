@@ -330,3 +330,28 @@ fn imaging_vectors() {
         }
     }
 }
+
+#[test]
+fn line_display_vectors() {
+    use opennotes_core::Block;
+    use structure::LineDisplay;
+    for (name, mut vector) in vectors("display") {
+        for case in vector["cases"].as_array_mut().unwrap() {
+            let block: Block = codec::decode(&case["block"].to_string()).unwrap();
+            let text = block.as_text().unwrap();
+            let actual = match structure::line_display(text.style, &text.content) {
+                LineDisplay::Normal => "normal",
+                LineDisplay::Code => "code",
+                LineDisplay::Formula => "formula",
+            };
+            if update_mode() {
+                case["expected"] = json!(actual);
+            } else {
+                assert_eq!(json!(actual), case["expected"], "{name}: {}", case["name"]);
+            }
+        }
+        if update_mode() {
+            write_vector("display", &name, &vector);
+        }
+    }
+}

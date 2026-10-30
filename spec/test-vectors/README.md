@@ -9,6 +9,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | `records/` | [FORMAT.md](../FORMAT.md#records) – folder, note, attachment, smart folder, clip, settings and manifest JSON |
 | `crypto/` | [CRYPTO.md](../CRYPTO.md) – AES-256-GCM blobs, password-wrapped data key |
 | `editing/` | [FORMAT.md](../FORMAT.md#text--a-paragraph) – moving list items up and down |
+| `display/` | [FORMAT.md](../FORMAT.md#richtext) – code lines and formula lines |
 | `links/` | [FORMAT.md](../FORMAT.md#links-in-text) – detected links in text, "Cleanup links" |
 | `imaging/` | [FORMAT.md](../FORMAT.md#attachment) – cropping images: result size, perspective mapping, pixels |
 | `files/` | [FORMAT.md](../FORMAT.md#files) – size limit, which files previews show as text |
@@ -21,7 +22,7 @@ Who runs them:
 | Rust core, `core/opennotes-core/tests/vectors.rs` (**reference**, `cargo test`) | all |
 | Rust sync crate, `core/opennotes-sync/tests/vectors.rs` (**reference**, `cargo test`) | sync |
 | Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto, links (files: once the web client has files) |
-| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links, editing, files (`FileVectorsTest.kt`) |
+| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links, editing, display (`LineDisplayVectorsTest.kt`), files (`FileVectorsTest.kt`) |
 | Android, `android/app/.../CryptoVectorsTest.kt` | crypto |
 
 ## `document/*.json`
@@ -55,6 +56,12 @@ reference implementation with `UPDATE_VECTORS=1 cargo test --test vectors` (repo
 "expected" } ] }`. `expected` is `null` (the item can't move that way, or the block is no list
 item) or `{ "start", "end", "to" }`: blocks `start..end` (the item and its children) move to
 begin at index `to` of the resulting list. Regenerated with the document vectors.
+
+## `display/*.json`
+
+`lines.json`: `cases` of `{ "name", "block": TextBlock JSON, "expected" }` with `expected` one of
+`"normal"`, `"code"` (part of a code block) or `"formula"` (a centered formula line).
+Regenerated with the document vectors.
 
 ## `links/*.json`
 

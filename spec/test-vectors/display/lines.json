@@ -1,0 +1,398 @@
+{
+  "description": "Code lines and formula lines (FORMAT.md, \"Code lines and formula lines\"): each case is a text block; expected is \"normal\", \"code\" or \"formula\". Expected values come from the reference implementation.",
+  "cases": [
+    {
+      "name": "plain text",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "hello",
+          "spans": []
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "empty paragraph",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "",
+          "spans": []
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "whole line code",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "let x = 1;",
+          "spans": [
+            {
+              "start": 0,
+              "end": 10,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "code"
+    },
+    {
+      "name": "code with uncovered surrounding whitespace",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "  ls -la  ",
+          "spans": [
+            {
+              "start": 2,
+              "end": 8,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "code"
+    },
+    {
+      "name": "code in two touching spans",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "ab cd",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "code"
+            },
+            {
+              "start": 3,
+              "end": 5,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "code"
+    },
+    {
+      "name": "partly code",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "run ls now",
+          "spans": [
+            {
+              "start": 4,
+              "end": 6,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "only whitespace marked as code",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "   ",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "code plus other marks",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "fn main()",
+          "spans": [
+            {
+              "start": 0,
+              "end": 9,
+              "type": "code"
+            },
+            {
+              "start": 0,
+              "end": 2,
+              "type": "bold"
+            }
+          ]
+        }
+      },
+      "expected": "code"
+    },
+    {
+      "name": "code line in a list item stays a list item",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "bullet",
+        "content": {
+          "text": "ls",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "code line in a heading",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "heading",
+        "content": {
+          "text": "ls",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "monospaced paragraph",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "monospaced",
+        "content": {
+          "text": "ls",
+          "spans": [
+            {
+              "start": 0,
+              "end": 2,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "formula alone",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "x^2",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "formula"
+    },
+    {
+      "name": "formula with surrounding whitespace incl. no-break space",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "  x^2 ",
+          "spans": [
+            {
+              "start": 2,
+              "end": 5,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "formula"
+    },
+    {
+      "name": "formula with text",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "so x^2",
+          "spans": [
+            {
+              "start": 3,
+              "end": 6,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "two formulas",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "a b",
+          "spans": [
+            {
+              "start": 0,
+              "end": 1,
+              "type": "math"
+            },
+            {
+              "start": 2,
+              "end": 3,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "formula also marked as code",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "x^2",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "math"
+            },
+            {
+              "start": 0,
+              "end": 3,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "formula"
+    },
+    {
+      "name": "U+0085 is not whitespace",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "x",
+          "spans": [
+            {
+              "start": 1,
+              "end": 2,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "UTF-16 offsets: emoji in code",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "😀 ok",
+          "spans": [
+            {
+              "start": 0,
+              "end": 5,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "code"
+    },
+    {
+      "name": "UTF-16 offsets: emoji not covered",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "body",
+        "content": {
+          "text": "😀 ok",
+          "spans": [
+            {
+              "start": 0,
+              "end": 1,
+              "type": "code"
+            },
+            {
+              "start": 3,
+              "end": 5,
+              "type": "code"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    },
+    {
+      "name": "formula line in a title",
+      "block": {
+        "type": "text",
+        "id": "b",
+        "style": "title",
+        "content": {
+          "text": "x^2",
+          "spans": [
+            {
+              "start": 0,
+              "end": 3,
+              "type": "math"
+            }
+          ]
+        }
+      },
+      "expected": "normal"
+    }
+  ]
+}
