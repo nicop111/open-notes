@@ -174,6 +174,8 @@ pub trait SyncStore: Send + Sync {
     fn has_attachment_bytes(&self, id: String) -> Result<bool, CoreError>;
     fn put_attachment_bytes(&self, id: String, bytes: Vec<u8>) -> Result<(), CoreError>;
     fn living_attachments(&self) -> Result<Vec<String>, CoreError>;
+    /// Ids of living clips with a file (their bytes are stored like attachments', by clip id).
+    fn living_file_clips(&self) -> Result<Vec<String>, CoreError>;
     fn keep_unreadable(
         &self,
         record_type: String,
@@ -389,6 +391,10 @@ impl s::SyncStorage for Adapter {
         self.0.living_attachments().map_err(err)
     }
 
+    fn living_file_clips(&self) -> core::Result<Vec<String>> {
+        self.0.living_file_clips().map_err(err)
+    }
+
     fn keep_unreadable(
         &mut self,
         record_type_name: &str,
@@ -563,10 +569,32 @@ pub fn sync_logout(store: Arc<dyn SyncStore>) -> SyncResult<()> {
     Ok(client::account::logout(&mut Adapter(store))?)
 }
 
-/// One pass: pull + merge, push, blobs.
+/// One pass: pull + merge, push, blobs (images only; other files via [`sync_download_file`]).
 #[uniffi::export]
 pub fn sync_once(store: Arc<dyn SyncStore>) -> SyncResult<SyncReport> {
     Ok(client::sync_once(&mut Adapter(store))?.into())
+}
+
+/// Downloads the bytes of one attachment (`record_type` = `attachment`) or file clip (`clip`)
+/// on demand (decision 0018). `false`: the server does not have them (yet).
+#[uniffi::export]
+pub fn sync_download_file(
+    store: Arc<dyn SyncStore>,
+    record_type: String,
+    id: String,
+) -> SyncResult<bool> {
+    Ok(client::download_blob(
+        &mut Adapter(store),
+        &record_type,
+        &id,
+    )?)
+}
+
+/// Downloads every file that is not on this device yet (before a backup export). Returns how
+/// many.
+#[uniffi::export]
+pub fn sync_download_all_files(store: Arc<dyn SyncStore>) -> SyncResult<u32> {
+    Ok(client::download_all_blobs(&mut Adapter(store))? as u32)
 }
 
 /// What the account stores on the server (spec/SYNC.md, "Storage and quotas"): bytes of
@@ -1132,6 +1160,23 @@ mod tests {
                 .filter_map(|r| match &r.record {
                     SyncRecord::Attachment { attachment } if attachment.deleted_at.is_none() => {
                         Some(attachment.id.clone())
+                    }
+                    _ => None,
+                })
+                .collect())
+        }
+        fn living_file_clips(&self) -> Result<Vec<String>, CoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .records
+                .values()
+                .filter_map(|r| match &r.record {
+                    SyncRecord::Clip { clip }
+                        if clip.deleted_at.is_none() && clip.file.is_some() =>
+                    {
+                        Some(clip.id.clone())
                     }
                     _ => None,
                 })

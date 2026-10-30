@@ -5,9 +5,11 @@
 //! [`Store::purge_expired_clips`]; callers run it on a timer ([`Store::next_clip_expiry`]) and the
 //! lists never show expired clips in between.
 
-use opennotes_core::records::{CLIP_MAX_BYTES, Clip, SETTINGS_ID, Settings};
+use opennotes_core::files;
+use opennotes_core::records::{CLIP_MAX_BYTES, Clip, ClipFile, SETTINGS_ID, Settings};
 use opennotes_sync::names::record_type;
 use rusqlite::{OptionalExtension, Row, params};
+use sha2::{Digest, Sha256};
 
 use crate::{Result, Store, StoreError};
 
@@ -32,13 +34,18 @@ CREATE TABLE settings (
 );
 ";
 
+/// Schema version 4: file clips (decision 0018); `file` holds the clip's `file` as JSON.
+pub(crate) const SCHEMA_V4: &str = "ALTER TABLE clips ADD COLUMN file TEXT;";
+
 pub(crate) const CLIP_COLUMNS: &str =
-    "id, text, created_at, updated_at, expires_at, deleted_at, revision";
+    "id, text, created_at, updated_at, expires_at, deleted_at, revision, file";
 
 pub(crate) fn clip(row: &Row) -> rusqlite::Result<Clip> {
+    let file: Option<String> = row.get(7)?;
     Ok(Clip {
         id: row.get(0)?,
         text: row.get(1)?,
+        file: file.and_then(|json| serde_json::from_str(&json).ok()),
         created_at: row.get(2)?,
         updated_at: row.get(3)?,
         expires_at: row.get(4)?,
@@ -49,6 +56,15 @@ pub(crate) fn clip(row: &Row) -> rusqlite::Result<Clip> {
 
 fn invalid(message: &str) -> StoreError {
     StoreError::Core(opennotes_core::Error::InvalidData(message.into()))
+}
+
+/// Refuses files over 100 MiB (FORMAT.md, "Files").
+pub(crate) fn check_file_size(byte_size: u64) -> Result<()> {
+    if files::is_allowed_size(byte_size) {
+        Ok(())
+    } else {
+        Err(StoreError::TooLarge)
+    }
 }
 
 impl Store {
@@ -77,13 +93,20 @@ impl Store {
             .ok_or(StoreError::NotFound)
     }
 
+    /// Writes a clip; a tombstone loses its file's bytes.
     pub(crate) fn put_clip(&self, c: &Clip) -> Result<()> {
+        let file = c
+            .file
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(opennotes_core::Error::from)?;
         self.conn.execute(
             &format!(
-                "INSERT INTO clips ({CLIP_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO clips ({CLIP_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(id) DO UPDATE SET text = excluded.text, created_at = excluded.created_at, \
                  updated_at = excluded.updated_at, expires_at = excluded.expires_at, \
-                 deleted_at = excluded.deleted_at, revision = excluded.revision"
+                 deleted_at = excluded.deleted_at, revision = excluded.revision, file = excluded.file"
             ),
             params![
                 c.id,
@@ -92,9 +115,13 @@ impl Store {
                 c.updated_at,
                 c.expires_at,
                 c.deleted_at,
-                c.revision
+                c.revision,
+                file
             ],
         )?;
+        if c.deleted_at.is_some() {
+            self.remove_attachment_file(&c.id)?;
+        }
         Ok(())
     }
 
@@ -118,6 +145,35 @@ impl Store {
         Ok(clip)
     }
 
+    /// Pins a file to the clipboard (decision 0018): its bytes are stored like an attachment's,
+    /// under the clip's id. Files over 100 MiB are refused.
+    pub fn add_file_clip(
+        &mut self,
+        bytes: &[u8],
+        mime_type: &str,
+        file_name: &str,
+        width: Option<i32>,
+        height: Option<i32>,
+    ) -> Result<Clip> {
+        check_file_size(bytes.len() as u64)?;
+        let mut clip = Clip::new(
+            String::new(),
+            self.now(),
+            self.settings()?.clip_lifetime_minutes(),
+        );
+        clip.file = Some(ClipFile {
+            file_name: file_name.to_owned(),
+            mime_type: mime_type.to_owned(),
+            byte_size: bytes.len() as i64,
+            sha256: hex::encode(Sha256::digest(bytes)),
+            width,
+            height,
+        });
+        self.write_attachment_bytes(&clip.id, bytes)?;
+        self.put_clip(&clip)?;
+        Ok(clip)
+    }
+
     /// Moves a clip to the top and restarts its lifetime.
     pub fn push_clip(&mut self, id: &str) -> Result<()> {
         let mut clip = self.clip(id)?;
@@ -134,10 +190,21 @@ impl Store {
         self.put_clip(&clip)
     }
 
-    /// Deletes expired clips for good, including what sync kept about them. Returns how many.
+    /// Deletes expired clips for good, including their files and what sync kept about them.
+    /// Returns how many.
     pub fn purge_expired_clips(&mut self) -> Result<usize> {
         let now = self.now();
         self.transaction(|s| {
+            let mut stmt = s
+                .conn
+                .prepare("SELECT id FROM clips WHERE expires_at <= ?1 AND file IS NOT NULL")?;
+            let with_files = stmt
+                .query_map([now], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for id in &with_files {
+                s.remove_attachment_file(id)?;
+            }
             let n = s
                 .conn
                 .execute("DELETE FROM clips WHERE expires_at <= ?1", [now])?;

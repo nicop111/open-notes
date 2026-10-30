@@ -1,6 +1,7 @@
 //! One sync pass (spec/SYNC.md, "Client sync engine") on any [`SyncStorage`] (decision 0009):
 //! pull and merge, push dirty records with compare-and-swap (blobs first), download missing
-//! blobs, and after a key rotation re-encrypt what is still stored with an older key.
+//! images, and after a key rotation re-encrypt what is still stored with an older key. Other
+//! files are downloaded on demand ([`download_blob`], decision 0018).
 
 use std::collections::HashSet;
 
@@ -139,7 +140,7 @@ fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
                     result => result?,
                 }
                 store.set_record_state(
-                    record_type::ATTACHMENT,
+                    &record.record_type,
                     &record.id,
                     &RecordState {
                         blob_uploaded: true,
@@ -384,7 +385,7 @@ fn outgoing(
             break;
         }
         bytes += size;
-        let needs_blob = dirty.record_type == record_type::ATTACHMENT
+        let needs_blob = has_blob(&dirty.record_type, &value)
             && !deleted
             && !state.blob_uploaded
             && store.has_attachment_bytes(&dirty.id)?;
@@ -491,7 +492,7 @@ pub fn apply_remote(
                     server_revision,
                     base: Some(remote_json),
                     // Another device uploaded the record, so its blob is on the server.
-                    blob_uploaded: record_type_name == record_type::ATTACHMENT
+                    blob_uploaded: has_blob(record_type_name, &remote)
                         || state.is_some_and(|s| s.blob_uploaded),
                 },
             )?;
@@ -634,57 +635,144 @@ fn retry_unreadable(
     Ok(())
 }
 
-/// Living attachments known from the server whose bytes are not on this device yet.
-fn missing_blobs(store: &dyn SyncStorage) -> Result<Vec<String>> {
+/// Whether a record has a blob: attachments and clips with a file (decision 0018).
+fn has_blob(record_type_name: &str, value: &Value) -> bool {
+    match record_type_name {
+        record_type::ATTACHMENT => true,
+        record_type::CLIP => value.get("file").is_some_and(Value::is_object),
+        _ => false,
+    }
+}
+
+/// The file description of a record with a blob: the attachment itself, a clip's `file`.
+fn file_of(store: &dyn SyncStorage, record_type_name: &str, id: &str) -> Result<Option<Value>> {
+    let Some(local) = store.record(record_type_name, id)? else {
+        return Ok(None);
+    };
+    let value = parse(&local.json)?;
+    Ok(match record_type_name {
+        record_type::CLIP => value.get("file").filter(|f| f.is_object()).cloned(),
+        _ => Some(value),
+    })
+}
+
+fn is_image(file: &Value) -> bool {
+    file.get("mimeType")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.starts_with("image/"))
+}
+
+/// Living attachments and file clips known from the server whose bytes are not on this device
+/// yet; with `images_only`, only images (a pass downloads those, other files on demand).
+fn missing_blobs(store: &dyn SyncStorage, images_only: bool) -> Result<Vec<(String, String)>> {
     let mut missing = Vec::new();
-    for id in store.living_attachments()? {
+    let candidates = store
+        .living_attachments()?
+        .into_iter()
+        .map(|id| (record_type::ATTACHMENT, id))
+        .chain(
+            store
+                .living_file_clips()?
+                .into_iter()
+                .map(|id| (record_type::CLIP, id)),
+        );
+    for (record_type_name, id) in candidates {
         let on_server = store
-            .record_state(record_type::ATTACHMENT, &id)?
+            .record_state(record_type_name, &id)?
             .is_some_and(|s| s.server_revision > 0);
-        if on_server && !store.has_attachment_bytes(&id)? {
-            missing.push(id);
+        if !on_server || store.has_attachment_bytes(&id)? {
+            continue;
         }
+        if images_only && !file_of(store, record_type_name, &id)?.is_some_and(|f| is_image(&f)) {
+            continue;
+        }
+        missing.push((record_type_name.to_owned(), id));
     }
     Ok(missing)
 }
 
+/// Downloads, decrypts and checks one blob and stores its bytes. `Ok(false)`: not on the server.
+fn fetch_blob(
+    store: &mut dyn SyncStorage,
+    client: &HttpClient,
+    key: &Keyring,
+    record_type_name: &str,
+    id: &str,
+) -> Result<bool> {
+    let Some(blob) = client.get_blob(id)? else {
+        return Ok(false);
+    };
+    let bytes = envelope::open_blob(key, id, &blob).map_err(|e| {
+        SyncError::Core(opennotes_core::Error::InvalidData(format!(
+            "{record_type_name} {id} could not be decrypted: {e}"
+        )))
+    })?;
+    let expected = file_of(store, record_type_name, id)?
+        .and_then(|f| f.get("sha256").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    let actual: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !expected.is_empty() && expected != actual {
+        return Err(SyncError::Core(opennotes_core::Error::InvalidData(
+            format!("{record_type_name} {id} does not match its checksum"),
+        )));
+    }
+    store.put_attachment_bytes(id, &bytes)?;
+    Ok(true)
+}
+
+/// Downloads the missing images of a pass. Problems with one blob don't stop the others.
 fn download_blobs(
     store: &mut dyn SyncStorage,
     client: &HttpClient,
     key: &Keyring,
     report: &mut SyncReport,
 ) -> Result<()> {
-    for id in missing_blobs(store)? {
-        let Some(blob) = client.get_blob(&id)? else {
-            continue;
-        };
-        let bytes = match envelope::open_blob(key, &id, &blob) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                report
-                    .problems
-                    .push(format!("attachment {id} could not be decrypted: {e}"));
-                continue;
+    for (record_type_name, id) in missing_blobs(store, true)? {
+        match fetch_blob(store, client, key, &record_type_name, &id) {
+            Ok(true) => {
+                report.blobs_downloaded += 1;
+                report.changed.push((record_type_name, id));
             }
-        };
-        let expected = store
-            .record(record_type::ATTACHMENT, &id)?
-            .and_then(|r| parse(&r.json).ok())
-            .and_then(|v| v.get("sha256").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        let actual: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if !expected.is_empty() && expected != actual {
-            report
-                .problems
-                .push(format!("attachment {id} does not match its checksum"));
-            continue;
+            Ok(false) => {}
+            Err(SyncError::Core(e)) => report.problems.push(e.to_string()),
+            Err(e) => return Err(e),
         }
-        store.put_attachment_bytes(&id, &bytes)?;
-        report.blobs_downloaded += 1;
-        report.changed.push((record_type::ATTACHMENT.into(), id));
     }
     Ok(())
+}
+
+/// Downloads the bytes of one attachment or file clip on demand (preview → "Download",
+/// decision 0018). Returns `Ok(false)` if the server does not have them (yet).
+pub fn download_blob(
+    store: &mut dyn SyncStorage,
+    record_type_name: &str,
+    id: &str,
+) -> Result<bool> {
+    if store.has_attachment_bytes(id)? {
+        return Ok(true);
+    }
+    let account = store.account()?.ok_or(SyncError::NotConfigured)?;
+    let client = HttpClient::new(&account.server_url, Some(&account.token));
+    let key = account.keyring().map_err(|_| SyncError::Unauthorized)?;
+    fetch_blob(store, &client, &key, record_type_name, id)
+}
+
+/// Downloads every missing file (before a backup export, so it is complete). Returns how many
+/// were downloaded; files that fail are left out.
+pub fn download_all_blobs(store: &mut dyn SyncStorage) -> Result<usize> {
+    let account = store.account()?.ok_or(SyncError::NotConfigured)?;
+    let client = HttpClient::new(&account.server_url, Some(&account.token));
+    let key = account.keyring().map_err(|_| SyncError::Unauthorized)?;
+    let mut downloaded = 0;
+    for (record_type_name, id) in missing_blobs(store, false)? {
+        match fetch_blob(store, &client, &key, &record_type_name, &id) {
+            Ok(true) => downloaded += 1,
+            Ok(false) | Err(SyncError::Core(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(downloaded)
 }

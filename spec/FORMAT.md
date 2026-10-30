@@ -102,7 +102,8 @@ Rows may have different cell counts; renderers pad to the widest row. Cells may 
 ```
 
 References an [attachment record](#attachment) by id. Images (including drawings, stored as PNG)
-are displayed inline; other files are shown as a file card.
+are displayed inline; other files are shown as a file card that opens a preview
+([Files](#files)).
 
 | Field | Values |
 | --- | --- |
@@ -243,6 +244,27 @@ in full resolution; scans as JPEG of at most 2400 px). Smaller synced copies of 
 considered in [SYNC.md](SYNC.md#future-attachment-compression); one of the variants would add a
 second checksum and size for the synced copy here.
 
+### Files
+
+Rules for every file – attachments of notes and file clips (decision 0018):
+
+- **Size limit**: at most **100 MiB** (104 857 600 bytes, `MAX_FILE_BYTES` in the core) – the
+  server's default blob limit. Clients refuse bigger files with a message and add nothing.
+- **Downloaded on demand**: with sync, a device downloads the bytes of images (`mimeType`
+  `image/*`) automatically and of every other file only when the user asks for it (SYNC.md,
+  "Blobs"). Until then the file shows as a card with its name, type and size and a
+  "Download" action.
+- **Preview**: opening a file (a file card in a note, a file clip) shows a preview with its name,
+  type, size and date and a "Download" action that saves a copy (fetching the bytes first if they
+  are not on the device). Images open the image viewer. **Text files** also show their content:
+  a file is text if its MIME type is `text/*`, a known text type (`application/json`, `…+json`,
+  `…+xml`, YAML, TOML, SQL, shell, JavaScript, SubRip, TeX, `image/svg+xml`, …) or – for any
+  other type – its name or extension is a known text one (`.txt`, `.md`, `.csv`, `.log`, source
+  code, `Makefile`, …); `files::is_text_file` in the core is the reference and
+  [test-vectors/files/](test-vectors/files/) pins it down. The content must be UTF-8 without NUL
+  characters (a leading byte order mark is dropped), otherwise the preview shows the details
+  only; at most the first 1 MiB is shown, with a note that the file is longer.
+
 ### Smart folder
 
 ```json
@@ -259,8 +281,9 @@ stands for the default "Notes" folder.
 
 ### Clip
 
-A text snippet on the clipboard pinboard: something to move between devices quickly (links,
-codes, addresses). It lives for a limited time and is then removed everywhere for good.
+A snippet on the clipboard pinboard – a text or a file: something to move between devices
+quickly (links, codes, addresses, a document). It lives for a limited time and is then removed
+everywhere for good.
 
 ```json
 { "id": "…", "text": "https://example.org", "createdAt": 0, "updatedAt": 0,
@@ -269,14 +292,28 @@ codes, addresses). It lives for a limited time and is then removed everywhere fo
 
 - `text` is immutable (plain text, may contain line breaks; clients refuse more than 1 MiB of
   UTF-8). Clients show clips newest `updatedAt` first (ties by `id`).
+- **File clips** (decision 0018) have an empty `text` and a `file` object; its bytes are the
+  blob with the **clip's id** (stored and synced like an attachment's bytes, SYNC.md "Blobs"),
+  limited like every file ([Files](#files)):
+
+  ```json
+  { "id": "…", "text": "", "file": { "fileName": "report.pdf", "mimeType": "application/pdf",
+    "byteSize": 52133, "sha256": "hex", "width": null, "height": null }, "createdAt": 0, … }
+  ```
+
+  `width` / `height` only for images (omitted otherwise). `file` is immutable like `text`.
+  Clients show the file as a card (images as a thumbnail) with a preview ([Files](#files)) and
+  can put it into a note (a new attachment with a copy of the bytes) or the system clipboard.
+  Older clients ignore `file` and show an empty clip.
 - **Lifetime**: a new clip gets `expiresAt = createdAt + lifetime`, with the lifetime from the
   settings (`clipLifetimeMinutes`, 1 to 43200 = 30 days, default 1440 = 24 hours). **Push to top** sets
   `updatedAt = now` and `expiresAt = now + lifetime` (a normal edit, `revision` + 1).
 - **Expiry**: once `expiresAt` has passed, a client deletes the clip completely – the record, its
   tombstone and anything sync kept about it – without writing a tombstone. Expired clips are never
   shown, synced or applied. The sync server deletes them too (SYNC.md, "Expiring records").
-- **Deletion** before expiry: a tombstone (`deletedAt` set, `text` empty) that keeps `expiresAt`,
-  so it disappears at the same time.
+- **Deletion** before expiry: a tombstone (`deletedAt` set, `text` empty, no `file`) that keeps
+  `expiresAt`, so it disappears at the same time. Deleting or expiring a file clip removes its
+  bytes on every device and on the server.
 - Clips are not part of backup archives.
 
 ### Settings

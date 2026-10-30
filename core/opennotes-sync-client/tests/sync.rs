@@ -659,6 +659,79 @@ fn clips_and_settings_sync_and_clips_expire() {
 }
 
 #[test]
+fn files_other_than_images_download_on_demand_and_file_clips_sync() {
+    let (server, _dir) = server();
+    let (mut a, mut b) = joined_pair(&server);
+    let note = a
+        .store
+        .create_note(None, &NoteDocument::from_plain_text("Files"))
+        .unwrap();
+    let pdf = a
+        .store
+        .add_attachment(
+            &note,
+            b"%PDF report",
+            "application/pdf",
+            "r.pdf",
+            None,
+            None,
+        )
+        .unwrap();
+    let png = a
+        .store
+        .add_attachment(&note, b"\x89PNG", "image/png", "p.png", Some(1), Some(1))
+        .unwrap();
+    let text_clip = a
+        .store
+        .add_file_clip(b"hello", "text/plain", "hello.txt", None, None)
+        .unwrap();
+    let image_clip = a
+        .store
+        .add_file_clip(b"GIF89a", "image/gif", "a.gif", Some(1), Some(1))
+        .unwrap();
+    let report = sync_once(&mut a.store).unwrap();
+    assert_eq!(report.blobs_uploaded, 4, "{report:?}");
+
+    // Only images come along with a pass.
+    let report = sync_once(&mut b.store).unwrap();
+    assert_eq!(report.blobs_downloaded, 2, "{report:?}");
+    assert!(b.store.has_attachment_bytes(&png.id).unwrap());
+    assert!(b.store.has_attachment_bytes(&image_clip.id).unwrap());
+    assert!(!b.store.has_attachment_bytes(&pdf.id).unwrap());
+    assert!(!b.store.has_attachment_bytes(&text_clip.id).unwrap());
+    let clips = b.store.clips().unwrap();
+    let on_b = clips.iter().find(|c| c.id == text_clip.id).unwrap();
+    assert_eq!(on_b.file.as_ref().unwrap().file_name, "hello.txt");
+    assert_eq!(on_b.text, "");
+
+    // The others when asked for.
+    assert!(opennotes_sync_client::download_blob(&mut b.store, "attachment", &pdf.id).unwrap());
+    assert_eq!(
+        b.store.attachment_bytes(&pdf.id).unwrap().unwrap(),
+        b"%PDF report"
+    );
+    assert_eq!(
+        opennotes_sync_client::download_all_blobs(&mut b.store).unwrap(),
+        1
+    );
+    assert_eq!(
+        b.store.attachment_bytes(&text_clip.id).unwrap().unwrap(),
+        b"hello"
+    );
+
+    // Deleting a file clip removes its bytes everywhere, the server's blob included.
+    a.store.delete_clip(&text_clip.id).unwrap();
+    assert!(!a.store.has_attachment_bytes(&text_clip.id).unwrap());
+    sync_once(&mut a.store).unwrap();
+    sync_once(&mut b.store).unwrap();
+    assert!(!b.store.has_attachment_bytes(&text_clip.id).unwrap());
+    let account = a.store.account().unwrap().unwrap();
+    let client = opennotes_sync_client::HttpClient::new(&account.server_url, Some(&account.token));
+    assert!(client.get_blob(&text_clip.id).unwrap().is_none());
+    assert!(client.get_blob(&image_clip.id).unwrap().is_some());
+}
+
+#[test]
 fn pairing_adds_a_device_in_both_directions() {
     use opennotes_sync_client::opennotes_sync::pairing::PairingInvite;
     use opennotes_sync_client::pairing::{Cancel, Guest, Host};

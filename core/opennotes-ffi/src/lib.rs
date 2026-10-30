@@ -8,6 +8,7 @@ mod backup;
 mod clips;
 mod crypto;
 mod document;
+mod files;
 mod links;
 mod math;
 mod records;

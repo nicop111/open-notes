@@ -1,5 +1,5 @@
 {
-  "description": "Clip records (FORMAT.md, \"Clip\"): text defaults to empty, deletedAt omitted when null, unknown fields ignored.",
+  "description": "Clip records (FORMAT.md, \"Clip\"): text defaults to empty, deletedAt omitted when null, unknown fields ignored; file clips keep their file (width/height omitted when null).",
   "type": "clip",
   "cases": [
     {
@@ -42,6 +42,76 @@
           "expiresAt": 60001,
           "deletedAt": 5,
           "revision": 2
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "c3",
+        "text": "",
+        "file": {
+          "fileName": "report.pdf",
+          "mimeType": "application/pdf",
+          "byteSize": 52133,
+          "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "width": null,
+          "height": null,
+          "futureField": 1
+        },
+        "createdAt": 1,
+        "updatedAt": 1,
+        "expiresAt": 86400001,
+        "revision": 1
+      },
+      "expected": {
+        "encoded": {
+          "id": "c3",
+          "text": "",
+          "file": {
+            "fileName": "report.pdf",
+            "mimeType": "application/pdf",
+            "byteSize": 52133,
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "createdAt": 1,
+          "updatedAt": 1,
+          "expiresAt": 86400001,
+          "revision": 1
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "c4",
+        "file": {
+          "fileName": "photo.jpg",
+          "mimeType": "image/jpeg",
+          "byteSize": 1000,
+          "sha256": "00",
+          "width": 800,
+          "height": 600
+        },
+        "createdAt": 1,
+        "updatedAt": 1,
+        "expiresAt": 86400001,
+        "revision": 1
+      },
+      "expected": {
+        "encoded": {
+          "id": "c4",
+          "text": "",
+          "file": {
+            "fileName": "photo.jpg",
+            "mimeType": "image/jpeg",
+            "byteSize": 1000,
+            "sha256": "00",
+            "width": 800,
+            "height": 600
+          },
+          "createdAt": 1,
+          "updatedAt": 1,
+          "expiresAt": 86400001,
+          "revision": 1
         }
       }
     }

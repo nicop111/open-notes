@@ -109,17 +109,24 @@ Everything the server stores for a record is an envelope:
 
 ### Blobs
 
-- The bytes of an attachment are one blob per attachment id:
+- The bytes of an attachment are one blob per attachment id, those of a file clip one blob per
+  clip id (FORMAT.md, "Clip"); below, "attachment id" stands for either:
   `keyVersion (4 bytes, big-endian) ‖ nonce (12) ‖ AES-256-GCM(accountKey[keyVersion], bytes, aad) ‖ tag (16)`
   with associated data `"open-notes/blob/v2\n" + attachmentId + "\n" + keyVersion` (UTF-8).
   Devices re-encrypt with their local data key when uploading and downloading. A blob's content
   never changes; only [key rotation](#key-rotation) replaces it with the same bytes under a new
   key.
-- A client uploads the blob **before** pushing the attachment record, so a record never refers to
-  a blob that is missing for long. Blobs are not on the real-time path: the record arrives first,
-  the blob is downloaded in the background, and clients show a placeholder until it is there.
-- After decrypting, clients check the attachment record's `sha256`.
-- When an attachment tombstone is accepted, the server deletes the blob with the same id.
+- A client uploads the blob **before** pushing the attachment (or clip) record, so a record never
+  refers to a blob that is missing for long. Blobs are not on the real-time path: the record
+  arrives first, the blob follows, and clients show a placeholder until it is there.
+- **Images are downloaded automatically, other files on demand** (decision 0018): a pass
+  downloads the blobs of living attachments and file clips whose `mimeType` starts with `image/`;
+  any other file stays on the server until the user opens "Download" in its preview (the engine's
+  `download_blob`). Before exporting a backup, clients download every missing file, so backups
+  stay complete.
+- After decrypting, clients check the record's `sha256` (the clip's `file.sha256`).
+- When an attachment or clip tombstone is accepted, the server deletes the blob with the same
+  id; when it deletes an expired clip ([Expiring records](#expiring-records)), its blob too.
 
 ## HTTP API
 
@@ -221,7 +228,7 @@ and retry), `upgrade_required` (protocol 1 client).
 
 - An envelope with `expiresAt` is removed by the server for good once its own clock passes that
   time: pulls no longer return it, and a periodic sweep (at least once a minute) deletes the
-  stored envelope. A push whose `baseRevision` refers to an expired record is answered like one
+  stored envelope – and the blob with the same id, if there is one (file clips). A push whose `baseRevision` refers to an expired record is answered like one
   for a missing record (`conflict` without `current`).
 - `expiresAt` is not covered by the encryption: the server could change it, so clients use the
   `expiresAt` inside the decrypted record and ignore the envelope's. A client never pushes a
@@ -233,7 +240,7 @@ and retry), `upgrade_required` (protocol 1 client).
 
 | Request | Meaning |
 | --- | --- |
-| `PUT /v1/blobs/{id}` | Body: the encrypted blob (`application/octet-stream`). 201 = stored, 200 = existed already (the body is ignored). With `?replace=true` an existing blob is overwritten (key rotation only). 413 if larger than the server's limit (default 100 MiB). The server reads the blob's `keyVersion` from its first 4 bytes. |
+| `PUT /v1/blobs/{id}` | Body: the encrypted blob (`application/octet-stream`). 201 = stored, 200 = existed already (the body is ignored). With `?replace=true` an existing blob is overwritten (key rotation only). 413 if larger than the server's limit (default 100 MiB of content plus the 32 bytes of key version, nonce and tag; clients refuse bigger files, FORMAT.md "Files"). The server reads the blob's `keyVersion` from its first 4 bytes. |
 | `GET /v1/blobs/{id}` | 200 with the blob, 404 if missing (not uploaded yet, or deleted). |
 | `HEAD /v1/blobs/{id}` | 200 / 404. |
 
@@ -387,7 +394,8 @@ Every client follows the same loop (the Rust implementation is `core/opennotes-s
 3. **Push**: upload missing blobs of dirty attachments, then push all dirty records (snapshots)
    with `baseRevision` = their server revision. `ok` → mark synced up to the revision that was
    sent (edits made meanwhile stay dirty). `conflict` → merge with `current`, push again.
-4. **Download blobs** of attachment records whose bytes are missing.
+4. **Download blobs** of image attachments and image clips whose bytes are missing (other files
+   on demand, see [Blobs](#blobs)).
 5. **When**: after every local save (debounced 300–500 ms after the last keystroke), on every
    `seq` notification, on start and on reconnect. While offline, changes simply stay dirty and
    go out in one batch later.

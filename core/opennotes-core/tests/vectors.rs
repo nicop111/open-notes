@@ -2,7 +2,7 @@
 //! `UPDATE_VECTORS=1 cargo test --test vectors` rewrites the expected values of the document and
 //! record vectors (review the diff – a changed expectation is a format change).
 
-use opennotes_core::{codec, crypto, links, markdown, structure};
+use opennotes_core::{codec, crypto, files, links, markdown, structure};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -146,6 +146,35 @@ fn record_vectors() {
         if update_mode() {
             write_vector("records", &name, &vector);
         }
+    }
+}
+
+#[test]
+fn file_vectors() {
+    let mut vector = vectors("files").remove(0).1;
+    assert_eq!(vector["maxFileBytes"], json!(files::MAX_FILE_BYTES));
+    assert_eq!(vector["textPreviewBytes"], json!(files::TEXT_PREVIEW_BYTES));
+    for case in vector["types"].as_array_mut().unwrap() {
+        let is_text = files::is_text_file(
+            case["mimeType"].as_str().unwrap(),
+            case["fileName"].as_str().unwrap(),
+        );
+        if update_mode() {
+            case["isText"] = json!(is_text);
+        } else {
+            assert_eq!(json!(is_text), case["isText"], "{case}");
+        }
+    }
+    for case in vector["contents"].as_array_mut().unwrap() {
+        let text = files::text_preview(&hex(&case["hex"])).map(|p| p.text);
+        if update_mode() {
+            case["text"] = json!(text);
+        } else {
+            assert_eq!(json!(text), case["text"], "{case}");
+        }
+    }
+    if update_mode() {
+        write_vector("files", "text.json", &vector);
     }
 }
 

@@ -5,10 +5,49 @@ use std::collections::HashMap;
 use crate::{Result, core};
 use core::records as r;
 
+/// The file of a file clip (decision 0018); its bytes are stored under the clip's id.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ClipFile {
+    pub file_name: String,
+    pub mime_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+impl From<r::ClipFile> for ClipFile {
+    fn from(f: r::ClipFile) -> Self {
+        ClipFile {
+            file_name: f.file_name,
+            mime_type: f.mime_type,
+            byte_size: f.byte_size,
+            sha256: f.sha256,
+            width: f.width,
+            height: f.height,
+        }
+    }
+}
+
+impl From<ClipFile> for r::ClipFile {
+    fn from(f: ClipFile) -> Self {
+        r::ClipFile {
+            file_name: f.file_name,
+            mime_type: f.mime_type,
+            byte_size: f.byte_size,
+            sha256: f.sha256,
+            width: f.width,
+            height: f.height,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Clip {
     pub id: String,
     pub text: String,
+    /// Set for a file clip (`text` is empty then).
+    pub file: Option<ClipFile>,
     pub created_at: i64,
     pub updated_at: i64,
     pub expires_at: i64,
@@ -21,6 +60,7 @@ impl From<r::Clip> for Clip {
         Clip {
             id: c.id,
             text: c.text,
+            file: c.file.map(Into::into),
             created_at: c.created_at,
             updated_at: c.updated_at,
             expires_at: c.expires_at,
@@ -35,6 +75,7 @@ impl From<Clip> for r::Clip {
         r::Clip {
             id: c.id,
             text: c.text,
+            file: c.file.map(Into::into),
             created_at: c.created_at,
             updated_at: c.updated_at,
             expires_at: c.expires_at,
@@ -149,6 +190,14 @@ pub fn new_clip(text: String, now: i64, lifetime_minutes: i32) -> Clip {
     r::Clip::new(text, now, lifetime_minutes).into()
 }
 
+/// A new file clip living `lifetime_minutes` from `now`; store `bytes` under its id first.
+#[uniffi::export]
+pub fn new_file_clip(file: ClipFile, now: i64, lifetime_minutes: i32) -> Clip {
+    let mut clip = r::Clip::new(String::new(), now, lifetime_minutes);
+    clip.file = Some(file.into());
+    clip.into()
+}
+
 /// The clip moved to the top with a restarted lifetime (revision + 1).
 #[uniffi::export]
 pub fn clip_pushed_to_top(clip: Clip, now: i64, lifetime_minutes: i32) -> Clip {
@@ -157,7 +206,7 @@ pub fn clip_pushed_to_top(clip: Clip, now: i64, lifetime_minutes: i32) -> Clip {
     c.into()
 }
 
-/// The clip as a tombstone (text removed, expiry kept, revision + 1).
+/// The clip as a tombstone (text and file removed, expiry kept, revision + 1).
 #[uniffi::export]
 pub fn clip_deleted(clip: Clip, now: i64) -> Clip {
     let mut c = r::Clip::from(clip);

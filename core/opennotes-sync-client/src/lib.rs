@@ -6,7 +6,7 @@
 //!   the admin device, regenerating passphrase and key.
 //! - [`pairing`] – adding a device with a one-time code (spec/SYNC.md, "Pairing").
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
-//!   missing blobs.
+//!   missing images; [`engine::download_blob`] fetches any other file on demand (decision 0018).
 //! - [`http::HttpClient`] – the HTTPS API (ureq, rustls).
 //! - [`events::listen`] – the `/v1/events` WebSocket; calls back on every new seq.
 //!
@@ -18,7 +18,7 @@ pub mod events;
 pub mod http;
 pub mod pairing;
 
-pub use engine::{SyncReport, sync_once};
+pub use engine::{SyncReport, download_all_blobs, download_blob, sync_once};
 pub use http::HttpClient;
 pub use opennotes_sync;
 

@@ -87,7 +87,7 @@ pub struct RecordState {
     pub server_revision: i64,
     /// The record as last synced (FORMAT.md JSON), the base of merges.
     pub base: Option<String>,
-    /// For attachments: the blob is on the server.
+    /// For attachments and file clips: the blob is on the server.
     pub blob_uploaded: bool,
 }
 
@@ -118,8 +118,8 @@ pub trait SyncStorage {
     /// Writes `json` as the record if its local revision is still `expected_revision` (`None`:
     /// the record must not exist) and returns `false` otherwise (it changed meanwhile). The new
     /// local revision is `expected_revision + 1` (or 1); `clean` also sets `syncedRevision` to it,
-    /// otherwise `syncedRevision` stays (0 for a new record). Writing an attachment tombstone
-    /// removes its bytes.
+    /// otherwise `syncedRevision` stays (0 for a new record). Writing an attachment or clip
+    /// tombstone removes its bytes.
     fn write_record(
         &mut self,
         record_type: &str,
@@ -132,13 +132,16 @@ pub trait SyncStorage {
     fn record_state(&self, record_type: &str, id: &str) -> Result<Option<RecordState>>;
     fn set_record_state(&mut self, record_type: &str, id: &str, state: &RecordState) -> Result<()>;
 
-    /// Plain bytes of an attachment, `None` if they are not on this device.
+    /// Plain bytes of an attachment or a file clip (by the clip's id), `None` if they are not on
+    /// this device.
     fn attachment_bytes(&self, id: &str) -> Result<Option<Vec<u8>>>;
     fn has_attachment_bytes(&self, id: &str) -> Result<bool>;
     /// Stores downloaded plain bytes (the engine has checked the SHA-256).
     fn put_attachment_bytes(&mut self, id: &str, bytes: &[u8]) -> Result<()>;
     /// Ids of living (not deleted) attachment records.
     fn living_attachments(&self) -> Result<Vec<String>>;
+    /// Ids of living clips with a file (decision 0018).
+    fn living_file_clips(&self) -> Result<Vec<String>>;
 
     /// Keeps an envelope this version cannot read (unknown type, kind or encoding).
     fn keep_unreadable(&mut self, record_type: &str, id: &str, envelope_json: &str) -> Result<()>;

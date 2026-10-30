@@ -35,7 +35,7 @@ mod sync;
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// 1: records, tags, FTS; 2: sync tables (`sync.rs`).
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Notes stay in Recently Deleted for this many days.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
@@ -50,6 +50,8 @@ pub enum StoreError {
     NotFound,
     /// The note is still locked with the per-note lock of old Android versions.
     LegacyLocked,
+    /// A file over 100 MiB (FORMAT.md, "Files").
+    TooLarge,
 }
 
 impl std::fmt::Display for StoreError {
@@ -62,6 +64,7 @@ impl std::fmt::Display for StoreError {
             StoreError::LegacyLocked => {
                 write!(f, "this note was locked with an older version of the app")
             }
+            StoreError::TooLarge => write!(f, "files can have at most 100 MB"),
         }
     }
 }
@@ -322,9 +325,20 @@ impl Store {
             )));
         }
         let upgrade = match version {
-            0 => format!("{SCHEMA} {} {}", sync::SCHEMA_V2, clips::SCHEMA_V3),
-            1 => format!("{} {}", sync::SCHEMA_V2, clips::SCHEMA_V3),
-            2 => clips::SCHEMA_V3.to_owned(),
+            0 => format!(
+                "{SCHEMA} {} {} {}",
+                sync::SCHEMA_V2,
+                clips::SCHEMA_V3,
+                clips::SCHEMA_V4
+            ),
+            1 => format!(
+                "{} {} {}",
+                sync::SCHEMA_V2,
+                clips::SCHEMA_V3,
+                clips::SCHEMA_V4
+            ),
+            2 => format!("{} {}", clips::SCHEMA_V3, clips::SCHEMA_V4),
+            3 => clips::SCHEMA_V4.to_owned(),
             _ => String::new(),
         };
         if !upgrade.is_empty() {
@@ -1197,6 +1211,7 @@ impl Store {
         width: Option<i32>,
         height: Option<i32>,
     ) -> Result<Attachment> {
+        clips::check_file_size(bytes.len() as u64)?;
         let record = Attachment {
             id: new_id(),
             note_id: note_id.to_owned(),
@@ -1247,7 +1262,21 @@ impl Store {
         Ok(())
     }
 
-    /// The plain bytes of an attachment, `None` if its file is missing.
+    /// Removes the local bytes of an attachment or file clip (if there are any).
+    pub(crate) fn remove_attachment_file(&self, id: &str) -> Result<()> {
+        match std::fs::remove_file(self.attachment_path(id)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the bytes of an attachment or file clip are on this device (with sync, files
+    /// other than images are downloaded on demand, decision 0018).
+    pub fn has_attachment_bytes(&self, id: &str) -> Result<bool> {
+        Ok(self.attachment_path(id)?.exists())
+    }
+
+    /// The plain bytes of an attachment or file clip, `None` if they are not on this device.
     pub fn attachment_bytes(&self, id: &str) -> Result<Option<Vec<u8>>> {
         let path = self.attachment_path(id)?;
         match std::fs::read(&path) {

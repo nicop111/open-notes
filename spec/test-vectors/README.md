@@ -11,6 +11,7 @@ They make the specs in this folder executable: if a client drifts from the forma
 | `editing/` | [FORMAT.md](../FORMAT.md#text--a-paragraph) – moving list items up and down |
 | `links/` | [FORMAT.md](../FORMAT.md#links-in-text) – detected links in text, "Cleanup links" |
 | `imaging/` | [FORMAT.md](../FORMAT.md#attachment) – cropping images: result size, perspective mapping, pixels |
+| `files/` | [FORMAT.md](../FORMAT.md#files) – size limit, which files previews show as text |
 | `sync/` | [SYNC.md](../SYNC.md), [CRYPTO.md](../CRYPTO.md#accounts-protocol-2) – passphrase, keyring, key boxes, pairing, envelopes and blobs, three-way merge |
 
 Who runs them:
@@ -64,6 +65,13 @@ begin at index `to` of the resulting list. Regenerated with the document vectors
   form).
 
 Expected values are regenerated with the document vectors.
+
+## `files/*.json`
+
+`text.json`: `maxFileBytes` and `textPreviewBytes` (the core's constants), `types` of
+`{ "mimeType", "fileName", "isText" }` (`files::is_text_file`) and `contents` of
+`{ "hex", "text" }` – the text a preview shows of those bytes, `null` if they are not UTF-8
+text. Regenerated with the document vectors.
 
 ## `imaging/*.json`
 

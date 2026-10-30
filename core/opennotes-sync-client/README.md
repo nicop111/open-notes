@@ -9,7 +9,7 @@ run them on a worker thread.
 | --- | --- |
 | `account.rs` | Register (returns the new passphrase), passphrase login, logout, devices, admin device, regenerating passphrase and key. |
 | `pairing.rs` | Adding a device with a one-time code: `Host` (signed-in side) and `Guest` (new side), cancellable. |
-| `engine.rs` | `sync_once`: pull and merge, push with compare-and-swap (blobs first), download blobs, refresh keys, re-encrypt after a rotation; a removed device forgets its sync data. |
+| `engine.rs` | `sync_once`: pull and merge, push with compare-and-swap (blobs first – attachments and file clips), download the blobs of images (other files: `download_blob` on demand, `download_all_blobs` before a backup; decision 0018), refresh keys, re-encrypt after a rotation; a removed device forgets its sync data. |
 | `http.rs` | The HTTPS API (ureq, rustls). |
 | `events.rs` | The `/v1/events` WebSocket with reconnects. |
 

@@ -144,7 +144,28 @@ pub const CLIP_LIFETIME_CHOICES: [i32; 14] = [
 /// Longest clip text in UTF-8 bytes.
 pub const CLIP_MAX_BYTES: usize = 1024 * 1024;
 
-/// A text snippet on the clipboard pinboard that expires (FORMAT.md, "Clip").
+/// The file of a file clip (FORMAT.md, "Clip"). Its bytes are the blob with the clip's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipFile {
+    pub file_name: String,
+    pub mime_type: String,
+    pub byte_size: i64,
+    /// Hex SHA-256 of the plain content.
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+}
+
+impl ClipFile {
+    pub fn is_image(&self) -> bool {
+        self.mime_type.starts_with("image/")
+    }
+}
+
+/// A snippet on the clipboard pinboard that expires (FORMAT.md, "Clip"): text, or a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
@@ -152,6 +173,9 @@ pub struct Clip {
     pub id: String,
     #[serde(default)]
     pub text: String,
+    /// Set for a file clip (`text` is empty then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ClipFile>,
     pub created_at: i64,
     /// Creation or the last "push to top"; lists show the newest first.
     pub updated_at: i64,
@@ -168,6 +192,7 @@ impl Clip {
         Clip {
             id: new_id(),
             text,
+            file: None,
             created_at: now,
             updated_at: now,
             expires_at: now + clip_lifetime_ms(lifetime_minutes),
@@ -187,9 +212,10 @@ impl Clip {
         self.revision += 1;
     }
 
-    /// Turns the clip into a tombstone (text removed, expiry kept).
+    /// Turns the clip into a tombstone (text and file removed, expiry kept).
     pub fn delete(&mut self, now: i64) {
         self.text.clear();
+        self.file = None;
         self.deleted_at = Some(now);
         self.updated_at = self.updated_at.max(now);
         self.revision += 1;

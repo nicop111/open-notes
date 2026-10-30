@@ -1,0 +1,142 @@
+{
+  "description": "Files (FORMAT.md, \"Files\"): which files previews show as text (isText = files::is_text_file by MIME type and name) and what they show of the content (text = files::text_preview, null = not UTF-8 text). Expected isText values are regenerated with the document vectors.",
+  "maxFileBytes": 104857600,
+  "textPreviewBytes": 1048576,
+  "types": [
+    {
+      "mimeType": "text/plain",
+      "fileName": "notes.txt",
+      "isText": true
+    },
+    {
+      "mimeType": "text/plain; charset=utf-8",
+      "fileName": "a.bin",
+      "isText": true
+    },
+    {
+      "mimeType": "TEXT/CSV",
+      "fileName": "data",
+      "isText": true
+    },
+    {
+      "mimeType": "application/json",
+      "fileName": "x",
+      "isText": true
+    },
+    {
+      "mimeType": "application/vnd.api+json",
+      "fileName": "x",
+      "isText": true
+    },
+    {
+      "mimeType": "application/atom+xml",
+      "fileName": "feed",
+      "isText": true
+    },
+    {
+      "mimeType": "image/svg+xml",
+      "fileName": "logo.svg",
+      "isText": true
+    },
+    {
+      "mimeType": "application/x-yaml",
+      "fileName": "config",
+      "isText": true
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": "README.md",
+      "isText": true
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": "script.PY",
+      "isText": true
+    },
+    {
+      "mimeType": "",
+      "fileName": "Makefile",
+      "isText": true
+    },
+    {
+      "mimeType": "",
+      "fileName": "readme",
+      "isText": true
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": "src/main.rs",
+      "isText": true
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": ".md",
+      "isText": false
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": "archive.tar.gz",
+      "isText": false
+    },
+    {
+      "mimeType": "application/pdf",
+      "fileName": "report.pdf",
+      "isText": false
+    },
+    {
+      "mimeType": "image/png",
+      "fileName": "photo.png",
+      "isText": false
+    },
+    {
+      "mimeType": "application/zip",
+      "fileName": "a.zip",
+      "isText": false
+    },
+    {
+      "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "fileName": "letter.docx",
+      "isText": false
+    },
+    {
+      "mimeType": "audio/mpeg",
+      "fileName": "song.mp3",
+      "isText": false
+    },
+    {
+      "mimeType": "",
+      "fileName": "noextension",
+      "isText": false
+    }
+  ],
+  "contents": [
+    {
+      "hex": "68690a",
+      "text": "hi\n"
+    },
+    {
+      "hex": "efbbbf68690d0a",
+      "text": "hi\r\n"
+    },
+    {
+      "hex": "c3a9",
+      "text": "é"
+    },
+    {
+      "hex": "610062",
+      "text": null
+    },
+    {
+      "hex": "fffe6100",
+      "text": null
+    },
+    {
+      "hex": "c3",
+      "text": null
+    },
+    {
+      "hex": "",
+      "text": ""
+    }
+  ]
+}

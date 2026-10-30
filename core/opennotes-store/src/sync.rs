@@ -405,7 +405,7 @@ impl SyncStorage for Store {
     }
 
     fn has_attachment_bytes(&self, id: &str) -> opennotes_core::Result<bool> {
-        Ok(self.attachment_path(id).map_err(core)?.exists())
+        Store::has_attachment_bytes(self, id).map_err(core)
     }
 
     fn put_attachment_bytes(&mut self, id: &str, bytes: &[u8]) -> opennotes_core::Result<()> {
@@ -416,6 +416,16 @@ impl SyncStorage for Store {
         let mut stmt = self
             .conn
             .prepare("SELECT id FROM attachments WHERE deleted_at IS NULL")
+            .map_err(db)?;
+        stmt.query_map([], |r| r.get(0))
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<String>>>())
+            .map_err(db)
+    }
+
+    fn living_file_clips(&self) -> opennotes_core::Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM clips WHERE deleted_at IS NULL AND file IS NOT NULL")
             .map_err(db)?;
         stmt.query_map([], |r| r.get(0))
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<String>>>())

@@ -171,7 +171,7 @@ sequenceDiagram
         end
     end
     Eng->>DB: which records are dirty?
-    Eng->>Srv: PUT /v1/blobs/{id} (new attachments first)
+    Eng->>Srv: PUT /v1/blobs/{id} (new attachments and file clips first)
     Eng->>Srv: POST /v1/records (envelopes with baseRevision)
     alt base is current
         Srv-->>Eng: ok, new revision + seq
@@ -183,7 +183,7 @@ sequenceDiagram
         Srv-->>Eng: rejected quota_exceeded (blob: 507)
         Eng->>Eng: keep it dirty, retry on later passes
     end
-    Eng->>Srv: GET /v1/blobs/{id} (missing attachments)
+    Eng->>Srv: GET /v1/blobs/{id} (missing images; other files when the user downloads them, decision 0018)
     Eng-->>App: report: which records changed (refresh the UI), storage full?
 ```
 

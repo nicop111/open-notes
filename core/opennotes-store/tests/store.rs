@@ -385,6 +385,51 @@ fn clips_expire_and_are_purged() {
 }
 
 #[test]
+fn file_clips_keep_their_bytes_until_they_go() {
+    let (mut store, clock, dir) = store("file-clips");
+    let clip = store
+        .add_file_clip(b"col1,col2", "text/csv", "t.csv", None, None)
+        .unwrap();
+    let file = clip.file.as_ref().unwrap();
+    assert_eq!((file.byte_size, clip.text.as_str()), (9, ""));
+    assert_eq!(store.clip(&clip.id).unwrap().file, clip.file);
+    assert_eq!(
+        store.attachment_bytes(&clip.id).unwrap().unwrap(),
+        b"col1,col2"
+    );
+    let deleted = store
+        .add_file_clip(b"x", "text/plain", "x.txt", None, None)
+        .unwrap();
+    store.delete_clip(&deleted.id).unwrap();
+    assert!(store.clip(&deleted.id).unwrap().file.is_none());
+    assert!(!store.has_attachment_bytes(&deleted.id).unwrap());
+
+    clock.fetch_add(25 * 60 * 60_000, Ordering::SeqCst);
+    assert_eq!(store.purge_expired_clips().unwrap(), 2);
+    assert!(!store.has_attachment_bytes(&clip.id).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn files_over_100_mib_are_refused() {
+    let (mut store, _clock, dir) = store("too-large");
+    let note = store
+        .create_note(None, &NoteDocument::from_plain_text("x"))
+        .unwrap();
+    let big = vec![0u8; opennotes_core::files::MAX_FILE_BYTES as usize + 1];
+    assert!(matches!(
+        store.add_attachment(&note, &big, "application/zip", "a.zip", None, None),
+        Err(opennotes_store::StoreError::TooLarge)
+    ));
+    assert!(matches!(
+        store.add_file_clip(&big, "application/zip", "a.zip", None, None),
+        Err(opennotes_store::StoreError::TooLarge)
+    ));
+    assert!(store.clips().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn settings_store_only_what_was_changed() {
     use opennotes_core::records::{ListSort, ListView, list_key};
     let (mut store, _clock, dir) = store("settings");
