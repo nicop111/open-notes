@@ -97,6 +97,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
         if (uri == null) return
         busy = true
         scope.launch {
+            // With sync, files other than images may still be on the server only (decision 0018).
+            runCatching { app.container.sync.downloadAllFiles() }
+                .onFailure { toast("Some files could not be downloaded: ${it.message}") }
             runCatching { app.container.backup.export(uri, password?.first, password?.second) }
                 .onSuccess { toast("Exported $it notes" + if (encrypted) " (encrypted)" else "") }
                 .onFailure { toast("Export failed: ${it.message}") }

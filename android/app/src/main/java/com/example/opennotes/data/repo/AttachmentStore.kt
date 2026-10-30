@@ -1,14 +1,13 @@
 package com.example.opennotes.data.repo
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
-import com.example.opennotes.ui.scan.ScanImaging
 import com.example.opennotes.core.model.newId
 import com.example.opennotes.data.crypto.Aead
 import com.example.opennotes.data.db.AttachmentDao
 import com.example.opennotes.data.db.AttachmentEntity
+import com.example.opennotes.ffi.maxFileBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,33 +56,13 @@ class AttachmentStore(
         check(tmp.renameTo(file(id))) { "Could not write attachment $id" }
     }
 
-    /** Copies the content behind [uri] into the store and returns the new attachment. */
+    /**
+     * Copies the content behind [uri] into the store and returns the new attachment; files over
+     * 100 MB throw [FileTooLargeException].
+     */
     suspend fun import(noteId: String, uri: Uri): AttachmentEntity = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        var mimeType = resolver.getType(uri)
-            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
-            ?: "application/octet-stream"
-        val bytes = requireNotNull(resolver.openInputStream(uri)) { "Cannot open $uri" }.use { it.readBytes() }
-        var width: Int? = null
-        var height: Int? = null
-        if (mimeType.startsWith("image/") || mimeType == "application/octet-stream") {
-            // Also sniffs images whose type the source did not report (e.g. file:// URIs).
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            if (options.outWidth > 0) {
-                // The size as shown: camera photos are often stored sideways with an EXIF turn.
-                ScanImaging.uprightSize(bytes)?.let { (w, h) ->
-                    width = w
-                    height = h
-                }
-                options.outMimeType?.let { mimeType = it }
-            }
-        }
-        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-        val fileName = uri.lastPathSegment?.substringAfterLast('/')?.let { name ->
-            if (extension != null && !name.contains('.')) "$name.$extension" else name
-        }
-        store(noteId, bytes, mimeType, width, height, fileName)
+        val file = readUserFile(context, uri)
+        store(noteId, file.bytes, file.mimeType, file.width, file.height, file.fileName)
     }
 
     /** Saves bytes created in the app, e.g. a drawing or a scanned page. */
@@ -98,6 +77,7 @@ class AttachmentStore(
         height: Int?,
         fileName: String?,
     ): AttachmentEntity {
+        if (bytes.size.toULong() > maxFileBytes()) throw FileTooLargeException(fileName ?: "The file")
         val id = newId()
         writeBytes(id, bytes)
         val entity = AttachmentEntity(

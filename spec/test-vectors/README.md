@@ -20,8 +20,8 @@ Who runs them:
 | --- | --- |
 | Rust core, `core/opennotes-core/tests/vectors.rs` (**reference**, `cargo test`) | all |
 | Rust sync crate, `core/opennotes-sync/tests/vectors.rs` (**reference**, `cargo test`) | sync |
-| Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto, links |
-| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links, editing |
+| Web bindings, `core/opennotes-wasm/tests/vectors.mjs` (`core/opennotes-wasm/test.sh`) | document, crypto, links (files: once the web client has files) |
+| Android, `android/core/.../DocumentVectorsTest.kt` (Kotlin model ↔ core, display helpers) | document, links, editing, files (`FileVectorsTest.kt`) |
 | Android, `android/app/.../CryptoVectorsTest.kt` | crypto |
 
 ## `document/*.json`

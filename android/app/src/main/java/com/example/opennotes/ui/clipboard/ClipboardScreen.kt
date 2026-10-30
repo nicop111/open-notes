@@ -3,6 +3,9 @@ package com.example.opennotes.ui.clipboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -37,6 +40,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Timer
@@ -67,6 +72,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -86,6 +92,11 @@ import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.core.text.Links
 import com.example.opennotes.data.settings.SyncedSettings
 import com.example.opennotes.ffi.Clip
+import com.example.opennotes.ui.common.AttachmentImage
+import com.example.opennotes.ui.common.FilePreviewDialog
+import com.example.opennotes.ui.common.PreviewFile
+import com.example.opennotes.ui.common.fileDetails
+import com.example.opennotes.ui.common.fileIcon
 import com.example.opennotes.ffi.clipLifetimeChoices
 import kotlin.math.abs
 import kotlin.math.exp
@@ -128,8 +139,10 @@ fun countdown(msLeft: Long): String {
 }
 
 /**
- * The clipboard pinboard (decision 0010): boxes of text that expire. A tap copies the whole text,
- * a long press offers "Push to top" and "Delete", and swiping right pushes to the top.
+ * The clipboard pinboard (decisions 0010, 0018): boxes of text or files that expire. A tap copies
+ * the whole text or opens a file's preview, a long press offers "Push to top" and "Delete", and
+ * swiping right pushes to the top. Files (up to 100 MB) come from the paperclip button, a copied
+ * file on the system clipboard, or sharing to "Clipboard".
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -156,10 +169,25 @@ fun ClipboardScreen(onBack: () -> Unit) {
         system.setPrimaryClip(ClipData.newPlainText("Open Notes", clip.text))
     }
 
+    fun addFiles(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            repo.addFiles(uris).firstOrNull()?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        }
+    }
+
     fun pasteFromSystem() {
-        val text = system.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        val clip = system.primaryClip?.takeIf { it.itemCount > 0 } ?: return
+        // A copied file (or image) comes as a content URI.
+        val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        if (uris.isNotEmpty() && clip.getItemAt(0).text.isNullOrEmpty()) return addFiles(uris)
+        val text = clip.getItemAt(0)?.coerceToText(context)?.toString()
         if (!text.isNullOrBlank()) scope.launch { repo.add(text) }
     }
+
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { addFiles(it) }
+    var previewing by remember { mutableStateOf<PreviewFile?>(null) }
+    previewing?.let { FilePreviewDialog(it, onDismiss = { previewing = null }) }
 
     Scaffold(
         topBar = {
@@ -200,6 +228,9 @@ fun ClipboardScreen(onBack: () -> Unit) {
                     )
                     if (input.isBlank()) {
                         IconButton(onClick = ::pasteFromSystem) { Icon(Icons.Outlined.ContentPaste, "Paste") }
+                        IconButton(onClick = { pickFiles.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Outlined.AttachFile, "Add files")
+                        }
                     } else {
                         IconButton(onClick = {
                             val text = input
@@ -225,8 +256,8 @@ fun ClipboardScreen(onBack: () -> Unit) {
                 Text("No snippets", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Share text to “Clipboard” (Open Notes) or paste it here to have it on your other devices. " +
-                        "Tap a snippet to copy it.",
+                    "Share text or files to “Clipboard” (Open Notes), paste them here or add files with the paperclip " +
+                        "to have them on your other devices. Tap a snippet to copy it.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -250,7 +281,14 @@ fun ClipboardScreen(onBack: () -> Unit) {
                         ClipCard(
                             clip = clip,
                             now = now,
-                            onCopy = { copy(clip) },
+                            onCopy = {
+                                val file = clip.file
+                                if (file == null) {
+                                    copy(clip)
+                                } else {
+                                    previewing = PreviewFile("clip", clip.id, file.fileName, file.mimeType, file.byteSize, clip.createdAt)
+                                }
+                            },
                             onPush = { scope.launch { repo.pushToTop(clip.id) } },
                             onDelete = { scope.launch { repo.delete(clip.id) } },
                         )
@@ -274,14 +312,19 @@ private fun ClipCard(clip: Clip, now: Long, onCopy: () -> Unit, onPush: () -> Un
                 .combinedClickable(onClick = onCopy, onLongClick = { menu = true }, onLongClickLabel = "Options"),
         ) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
-                val linkColor = MaterialTheme.colorScheme.primary
-                val text = remember(clip.text, linkColor) { withLinks(clip.text.trimEnd(), linkColor) }
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val file = clip.file
+                if (file != null) {
+                    FileClipContent(clip.id, file)
+                } else {
+                    val linkColor = MaterialTheme.colorScheme.primary
+                    val text = remember(clip.text, linkColor) { withLinks(clip.text.trimEnd(), linkColor) }
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     Modifier
                         .align(Alignment.End)
@@ -314,6 +357,43 @@ private fun ClipCard(clip: Clip, now: Long, onCopy: () -> Unit, onPush: () -> Un
                 onClick = { menu = false; onDelete() },
             )
         }
+    }
+}
+
+/** A file clip: a thumbnail for images, else the type's icon, with name, type and size. */
+@Composable
+private fun FileClipContent(id: String, file: com.example.opennotes.ffi.ClipFile) {
+    val context = LocalContext.current
+    val app = context.applicationContext as OpenNotesApp
+    var onDevice by remember(id) { mutableStateOf(true) }
+    LaunchedEffect(id) { onDevice = app.container.attachments.exists(id) }
+    val colors = MaterialTheme.colorScheme
+    val thumbnail = file.mimeType.startsWith("image/") && onDevice
+    if (thumbnail) {
+        AttachmentImage(
+            attachmentId = id,
+            contentDescription = file.fileName,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .clip(RoundedCornerShape(12.dp)),
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!thumbnail) {
+            Icon(fileIcon(file.mimeType), null, Modifier.size(32.dp), tint = colors.primary)
+            Spacer(Modifier.size(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(file.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                fileDetails(context, file.fileName, file.mimeType, file.byteSize),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (!onDevice) Icon(Icons.Outlined.CloudDownload, "Not downloaded yet", tint = colors.onSurfaceVariant)
     }
 }
 

@@ -143,7 +143,11 @@ class RoomSyncStore(
                     deleteBytes = attachment.deletedAt != null
                 }
                 is SyncRecord.Note -> writeNote(record.note.toModel(), revision, synced)
-                is SyncRecord.Clip -> dao.upsertClip(record.clip.copy(revision = revision).toEntity(synced))
+                is SyncRecord.Clip -> {
+                    dao.upsertClip(record.clip.copy(revision = revision).toEntity(synced))
+                    // A deleted file clip's bytes go at once (decision 0018).
+                    deleteBytes = record.clip.deletedAt != null
+                }
                 is SyncRecord.Settings ->
                     dao.upsertSettings(record.settings.copy(revision = revision).toEntity(synced))
             }
@@ -196,6 +200,8 @@ class RoomSyncStore(
     override fun putAttachmentBytes(id: String, bytes: ByteArray) = runBlocking { attachments.writeBytes(id, bytes) }
 
     override fun livingAttachments(): List<String> = dao.livingAttachments()
+
+    override fun livingFileClips(): List<String> = dao.livingFileClips()
 
     override fun keepUnreadable(recordType: String, id: String, envelopeJson: String) =
         dao.keepUnreadable(SyncUnreadableEntity(recordType, id, envelopeJson))

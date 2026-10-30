@@ -26,6 +26,10 @@ interface ClipDao {
     @Query("DELETE FROM clips WHERE expiresAt <= :now")
     suspend fun deleteExpired(now: Long): Int
 
+    /** File clips that have expired (their bytes are deleted with them). */
+    @Query("SELECT id FROM clips WHERE expiresAt <= :now AND file IS NOT NULL")
+    suspend fun expiredFileClips(now: Long): List<String>
+
     @Query("DELETE FROM sync_records WHERE type = 'clip' AND id NOT IN (SELECT id FROM clips)")
     suspend fun deleteOrphanedClipStates()
 

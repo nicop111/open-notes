@@ -101,7 +101,8 @@ import com.example.opennotes.core.model.noteIdFromLink
 import com.example.opennotes.ui.common.FolderPickerSheet
 import com.example.opennotes.ui.common.NotePickerSheet
 import com.example.opennotes.ui.common.formatFullDate
-import com.example.opennotes.ui.common.openAttachment
+import com.example.opennotes.ui.common.FilePreviewDialog
+import com.example.opennotes.ui.common.PreviewFile
 import com.example.opennotes.ui.common.shareAttachment
 import com.example.opennotes.ui.drawing.DrawingDialog
 import com.example.opennotes.ui.scan.DocumentScannerDialog
@@ -134,6 +135,8 @@ fun NoteEditorScreen(
     // The note's images (attachment ids) in the full screen viewer and the one it opened on.
     var viewingImages by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var croppingImage by remember { mutableStateOf<AttachmentEditorBlock?>(null) }
+    /** The file whose preview is open (files other than images, decision 0018). */
+    var previewing by remember { mutableStateOf<PreviewFile?>(null) }
     // The image being drawn on: its block, the upright image and whether it is a JPEG.
     var drawingOn by remember { mutableStateOf<Triple<AttachmentEditorBlock, android.graphics.Bitmap, Boolean>?>(null) }
     val drawOn: (AttachmentEditorBlock) -> Unit = { block ->
@@ -282,6 +285,8 @@ fun NoteEditorScreen(
                                     menuOpen = false
                                     scope.launch {
                                         vm.save()
+                                        // The note's files must be on the phone to go into the file.
+                                        runCatching { app.container.sync.downloadAllFiles() }
                                         runCatching { app.container.sharing.exportNote(noteId) }
                                             .onSuccess { shareAttachment(context, it, BackupManifest.NOTE_MIME_TYPE) }
                                             .onFailure { Toast.makeText(context, "Could not share: ${it.message}", Toast.LENGTH_SHORT).show() }
@@ -383,7 +388,7 @@ fun NoteEditorScreen(
                                     .filter { it == id || vm.attachments.metadata(it)?.mimeType?.startsWith("image/") != false }
                                 viewingImages = images to images.indexOf(id).coerceAtLeast(0)
                             } else {
-                                vm.attachments.shareableFile(id)?.let { openAttachment(context, it, meta.mimeType) }
+                                previewing = PreviewFile("attachment", id, meta.fileName, meta.mimeType, meta.byteSize, meta.createdAt)
                             }
                         }
                     },
@@ -547,6 +552,7 @@ fun NoteEditorScreen(
             onDismiss = { croppingImage = null },
         )
     }
+    previewing?.let { FilePreviewDialog(it, onDismiss = { previewing = null }) }
     viewingImages?.let { (ids, index) ->
         ImageViewerDialog(
             images = ids,

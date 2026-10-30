@@ -12,6 +12,8 @@ import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.data.db.ClipEntity
 import com.example.opennotes.data.db.SettingsEntity
 import com.example.opennotes.ffi.Clip
+import com.example.opennotes.ffi.ClipFile
+import org.json.JSONObject
 import com.example.opennotes.ffi.Settings
 import com.example.opennotes.ffi.decodeSettings
 import com.example.opennotes.ffi.encodeSettings
@@ -54,10 +56,32 @@ fun SmartFolder.toEntity() = SmartFolderEntity(
     id, name, filter.toJson(), createdAt, updatedAt, deletedAt, revision,
 )
 
-fun ClipEntity.toFfi() = Clip(id, text, createdAt, updatedAt, expiresAt, deletedAt, revision)
+fun ClipEntity.toFfi() = Clip(id, text, file?.let(::decodeClipFile), createdAt, updatedAt, expiresAt, deletedAt, revision)
 
 fun Clip.toEntity(syncedRevision: Long = 0) =
-    ClipEntity(id, text, createdAt, updatedAt, expiresAt, deletedAt, revision, syncedRevision)
+    ClipEntity(id, text, createdAt, updatedAt, expiresAt, deletedAt, revision, syncedRevision, file?.let(::encodeClipFile))
+
+/** A clip's `file` as stored in the `clips.file` column (FORMAT.md JSON). */
+fun encodeClipFile(file: ClipFile): String = JSONObject().apply {
+    put("fileName", file.fileName)
+    put("mimeType", file.mimeType)
+    put("byteSize", file.byteSize)
+    put("sha256", file.sha256)
+    file.width?.let { put("width", it) }
+    file.height?.let { put("height", it) }
+}.toString()
+
+fun decodeClipFile(json: String): ClipFile? = runCatching {
+    val o = JSONObject(json)
+    ClipFile(
+        fileName = o.getString("fileName"),
+        mimeType = o.getString("mimeType"),
+        byteSize = o.getLong("byteSize"),
+        sha256 = o.getString("sha256"),
+        width = if (o.has("width") && !o.isNull("width")) o.getInt("width") else null,
+        height = if (o.has("height") && !o.isNull("height")) o.getInt("height") else null,
+    )
+}.getOrNull()
 
 /** The stored JSON with the row's revision (the row is authoritative). */
 fun SettingsEntity.toFfi(): Settings = decodeSettings(content).copy(revision = revision)

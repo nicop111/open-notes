@@ -147,6 +147,8 @@ data class ClipEntity(
     val deletedAt: Long?,
     val revision: Long,
     val syncedRevision: Long = 0,
+    /** The `file` of a file clip as JSON (decision 0018); its bytes are stored under the clip id. */
+    val file: String? = null,
 )
 
 /** The one synced settings record (id `settings`) as its FORMAT.md JSON. */

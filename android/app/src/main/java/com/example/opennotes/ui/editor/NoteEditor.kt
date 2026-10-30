@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Share
@@ -92,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -113,6 +115,9 @@ interface AttachmentResolver {
 
     /** A file other apps can read (decrypted copy for attachments of locked notes). */
     suspend fun shareableFile(id: String): File?
+
+    /** Whether the bytes are on the phone (with sync, files other than images are downloaded on demand). */
+    fun isOnDevice(id: String): Boolean = true
 }
 
 @Composable
@@ -669,14 +674,18 @@ private fun AttachmentView(
                     .then(clickModifier),
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Description, null, tint = colors.primary)
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text(m.fileName, style = MaterialTheme.typography.bodyLarge)
+                    Icon(com.example.opennotes.ui.common.fileIcon(m.mimeType), null, tint = colors.primary)
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text(m.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
-                            android.text.format.Formatter.formatShortFileSize(LocalContext.current, m.byteSize),
+                            com.example.opennotes.ui.common.fileDetails(LocalContext.current, m.fileName, m.mimeType, m.byteSize),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
+                    }
+                    // Only on the server until downloaded from the preview (decision 0018).
+                    if (!resolver.isOnDevice(block.attachmentId)) {
+                        Icon(Icons.Outlined.CloudDownload, "Not downloaded yet", tint = colors.onSurfaceVariant)
                     }
                 }
             }

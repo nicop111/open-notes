@@ -30,5 +30,5 @@ class AppContainer(
     val sync = SyncManager(context, database, RoomSyncStore(database, attachments), scope)
     /** Settings synced between devices; [settings] keeps the device's own ones. */
     val syncedSettings = SyncedSettingsRepository(database)
-    val clipboard = ClipboardRepository(context, database, syncedSettings, scope)
+    val clipboard = ClipboardRepository(context, database, attachments, syncedSettings, scope)
 }

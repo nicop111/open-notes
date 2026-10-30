@@ -24,6 +24,8 @@ import com.example.opennotes.ffi.syncDevices
 import com.example.opennotes.ffi.syncStorageUsage
 import com.example.opennotes.ffi.syncLogin
 import com.example.opennotes.ffi.syncLogout
+import com.example.opennotes.ffi.syncDownloadAllFiles
+import com.example.opennotes.ffi.syncDownloadFile
 import com.example.opennotes.ffi.syncOnce
 import com.example.opennotes.ffi.syncRegenerate
 import com.example.opennotes.ffi.syncRegister
@@ -280,6 +282,20 @@ class SyncManager(
     /** What the account stores on the server and its limit (spec/SYNC.md, "Storage and quotas"). */
     /** Whether this device syncs (an account is stored), read from the database. */
     suspend fun hasAccount(): Boolean = withContext(Dispatchers.IO) { dao.account() != null }
+
+    /**
+     * Downloads one file that is not on this phone yet (decision 0018: a pass only brings
+     * images); [recordType] is `attachment` or `clip`. True once it is here, false if the server
+     * does not have it (yet); throws without network.
+     */
+    suspend fun downloadFile(recordType: String, id: String): Boolean = withContext(Dispatchers.IO) {
+        syncDownloadFile(store, recordType, id)
+    }
+
+    /** Downloads every missing file (before a backup, so it is complete); without sync nothing. */
+    suspend fun downloadAllFiles(): Int = withContext(Dispatchers.IO) {
+        if (dao.account() == null) 0 else syncDownloadAllFiles(store).toInt()
+    }
 
     suspend fun storageUsage(): SyncStorageUsage = withContext(Dispatchers.IO) { syncStorageUsage(store) }
 

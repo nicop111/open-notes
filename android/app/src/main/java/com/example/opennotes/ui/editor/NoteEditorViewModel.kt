@@ -1,6 +1,7 @@
 package com.example.opennotes.ui.editor
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ class NoteEditorViewModel(
     val attachments = object : AttachmentResolver {
         override suspend fun metadata(id: String): AttachmentEntity? = attachmentStore.get(id)
         override suspend fun imageModel(id: String): Any? = attachmentStore.imageModel(id)
+        override fun isOnDevice(id: String): Boolean = attachmentStore.exists(id)
         override suspend fun shareableFile(id: String): File? {
             val meta = attachmentStore.get(id) ?: return null
             return attachmentStore.exportCopy(id, meta.fileName)
@@ -233,13 +235,18 @@ class NoteEditorViewModel(
     fun plainText(): String = editor?.toDocument()?.plainText().orEmpty()
 
     fun addAttachment(uri: Uri) = viewModelScope.launch {
-        val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
+        val attachment = import(uri) ?: return@launch
         editor?.insertAttachment(attachment.id)
     }
 
+    /** Stores the file behind [uri]; a toast says why if it can't (e.g. over 100 MB). */
+    private suspend fun import(uri: Uri) = runCatching { attachmentStore.import(noteId, uri) }
+        .onFailure { Toast.makeText(app, it.message ?: "Could not add the file", Toast.LENGTH_LONG).show() }
+        .getOrNull()
+
     /** A photo taken with the camera from the editor. */
     fun addCapturedPhoto(uri: Uri) = viewModelScope.launch {
-        val attachment = runCatching { attachmentStore.import(noteId, uri) }.getOrNull() ?: return@launch
+        val attachment = import(uri) ?: return@launch
         editor?.insertAttachment(attachment.id)
         attachmentStore.readBytes(attachment.id)?.let { copyToGalleryIfEnabled(it, attachment.mimeType) }
     }

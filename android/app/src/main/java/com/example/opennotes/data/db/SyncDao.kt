@@ -146,6 +146,9 @@ interface SyncDao {
     @Query("SELECT id FROM attachments WHERE deletedAt IS NULL")
     fun livingAttachments(): List<String>
 
+    @Query("SELECT id FROM clips WHERE deletedAt IS NULL AND file IS NOT NULL")
+    fun livingFileClips(): List<String>
+
     @Query("SELECT * FROM sync_records WHERE type = :type AND id = :id")
     fun recordState(type: String, id: String): SyncRecordStateEntity?
 
