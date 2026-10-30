@@ -140,8 +140,14 @@ server-package platform="linux/amd64":
 secrets:
     gitleaks git .
 
-# Remove build outputs (Rust target/, Android build dirs)
+# Free disk space: remove Rust debug builds and caches, keep release builds and the .deb packages
 clean:
+    @echo "target/ before: $(du -sh target 2>/dev/null | cut -f1)"
+    rm -rf target/debug target/*/debug target/tmp
+    @echo "target/ after:  $(du -sh target 2>/dev/null | cut -f1)"
+
+# Remove build outputs (Rust target/, Android build dirs)
+clean-all:
     cargo clean
     {{gradle}} clean
     cd android && ./gradlew --stop >/dev/null
