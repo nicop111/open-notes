@@ -1,5 +1,6 @@
 package com.example.opennotes.core
 
+import com.example.opennotes.ffi.downloadsForPreview
 import com.example.opennotes.ffi.isTextFile
 import com.example.opennotes.ffi.maxFileBytes
 import com.example.opennotes.ffi.textPreview
@@ -31,6 +32,16 @@ class FileVectorsTest {
             val mime = case.getValue("mimeType").jsonPrimitive.content
             val name = case.getValue("fileName").jsonPrimitive.content
             assertEquals(case.getValue("isText").jsonPrimitive.boolean, isTextFile(mime, name), "$mime $name")
+        }
+    }
+
+    @Test
+    fun previewDownloads() {
+        for (case in vector.getValue("previewDownloads").jsonArray.map { it.jsonObject }) {
+            val mime = case.getValue("mimeType").jsonPrimitive.content
+            val name = case.getValue("fileName").jsonPrimitive.content
+            val size = case.getValue("byteSize").jsonPrimitive.long
+            assertEquals(case.getValue("downloads").jsonPrimitive.boolean, downloadsForPreview(mime, name, size), "$name $size")
         }
     }
 

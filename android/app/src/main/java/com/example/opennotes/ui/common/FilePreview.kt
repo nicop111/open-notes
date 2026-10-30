@@ -66,6 +66,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.opennotes.OpenNotesApp
 import com.example.opennotes.ffi.TextPreview
+import com.example.opennotes.ffi.downloadsForPreview
 import com.example.opennotes.ffi.isTextFile
 import com.example.opennotes.ffi.textPreview
 import kotlinx.coroutines.Dispatchers
@@ -106,7 +107,7 @@ fun fileDetails(context: android.content.Context, name: String, mimeType: String
  * The preview of a file (spec/FORMAT.md, "Files"): name, type, size and date, the content of
  * text files (first megabyte), "Download" (save a copy with the system's file picker) and
  * "Open" (another app). With sync, files other than images are on the phone only once
- * downloaded; both buttons fetch them first.
+ * downloaded; both buttons fetch them first, and text files up to 1 MB as the preview opens.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,6 +128,16 @@ fun FilePreviewDialog(file: PreviewFile, onDismiss: () -> Unit) {
         val bytes = container.attachments.readBytes(file.id)
         onDevice = bytes != null
         text = if (bytes != null && isText) withContext(Dispatchers.Default) { textPreview(bytes) } else null
+    }
+    // Small text files come along by themselves, so the preview can show them (decision 0019).
+    LaunchedEffect(file) {
+        if (container.sync.account.value == null || container.attachments.exists(file.id)) return@LaunchedEffect
+        if (!downloadsForPreview(file.mimeType, file.name, file.byteSize)) return@LaunchedEffect
+        downloading = true
+        val result = runCatching { container.sync.downloadFile(file.recordType, file.id) }
+        downloading = false
+        result.onFailure { problem = "Download failed: ${it.message}" }
+        version++
     }
 
     /** Runs [action] with the bytes, downloading them first if needed. */

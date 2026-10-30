@@ -185,18 +185,26 @@ fn main() -> glib::ExitCode {
                             None,
                         )
                         .unwrap();
+                        p.add_file_clip(b"%PDF-1.7 fake", "application/pdf", "Ticket.pdf", None, None)
+                            .unwrap();
                         sync_once(p).unwrap();
                     });
                 }),
             ),
-            // Files other than images stay on the server until downloaded (decision 0018).
+            // Small text files download as their preview opens (decision 0019) …
             (
-                "s08c2-file-not-downloaded",
+                "s08c2-text-file-downloads-for-preview",
                 Box::new(|w| w.test_preview_file("flight.txt")),
             ),
+            // … other files stay on the server until "Download" (decision 0018).
             (
-                "s08c3-file-downloaded",
-                Box::new(|w| w.test_preview_download()),
+                "s08c3-pdf-not-downloaded",
+                Box::new(|w| {
+                    if let Some(dialog) = w.window.visible_dialog() {
+                        dialog.close();
+                    }
+                    w.test_preview_file("Ticket.pdf");
+                }),
             ),
             (
                 "s08d-storage-full",

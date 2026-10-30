@@ -1,5 +1,5 @@
 {
-  "description": "Files (FORMAT.md, \"Files\"): which files previews show as text (isText = files::is_text_file by MIME type and name) and what they show of the content (text = files::text_preview, null = not UTF-8 text). Expected isText values are regenerated with the document vectors.",
+  "description": "Files (FORMAT.md, \"Files\"): which files previews show as text (isText = files::is_text_file by MIME type and name) and what they show of the content (text = files::text_preview, null = not UTF-8 text). Expected isText values are regenerated with the document vectors. previewDownloads: files::downloads_for_preview (decision 0019).",
   "maxFileBytes": 104857600,
   "textPreviewBytes": 1048576,
   "types": [
@@ -137,6 +137,32 @@
     {
       "hex": "",
       "text": ""
+    }
+  ],
+  "previewDownloads": [
+    {
+      "mimeType": "text/plain",
+      "fileName": "notes.txt",
+      "byteSize": 1048576,
+      "downloads": true
+    },
+    {
+      "mimeType": "text/plain",
+      "fileName": "notes.txt",
+      "byteSize": 1048577,
+      "downloads": false
+    },
+    {
+      "mimeType": "application/octet-stream",
+      "fileName": "main.rs",
+      "byteSize": 200,
+      "downloads": true
+    },
+    {
+      "mimeType": "application/pdf",
+      "fileName": "report.pdf",
+      "byteSize": 200,
+      "downloads": false
     }
   ]
 }

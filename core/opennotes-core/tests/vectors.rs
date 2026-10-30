@@ -173,6 +173,18 @@ fn file_vectors() {
             assert_eq!(json!(text), case["text"], "{case}");
         }
     }
+    for case in vector["previewDownloads"].as_array_mut().unwrap() {
+        let downloads = files::downloads_for_preview(
+            case["mimeType"].as_str().unwrap(),
+            case["fileName"].as_str().unwrap(),
+            case["byteSize"].as_u64().unwrap(),
+        );
+        if update_mode() {
+            case["downloads"] = json!(downloads);
+        } else {
+            assert_eq!(json!(downloads), case["downloads"], "{case}");
+        }
+    }
     if update_mode() {
         write_vector("files", "text.json", &vector);
     }

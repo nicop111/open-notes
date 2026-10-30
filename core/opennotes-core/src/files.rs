@@ -141,6 +141,13 @@ pub fn is_text_file(mime_type: &str, file_name: &str) -> bool {
     }
 }
 
+/// Whether opening the preview downloads the file by itself (decision 0019): text files up to
+/// [`TEXT_PREVIEW_BYTES`] – small, and the preview shows all of them. Other files wait for
+/// "Download".
+pub fn downloads_for_preview(mime_type: &str, file_name: &str, byte_size: u64) -> bool {
+    byte_size <= TEXT_PREVIEW_BYTES as u64 && is_text_file(mime_type, file_name)
+}
+
 /// What a preview shows of a text file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPreview {
@@ -192,6 +199,13 @@ mod tests {
         assert!(!is_text_file("application/pdf", "a.pdf"));
         assert!(!is_text_file("application/octet-stream", ".md"));
         assert!(!is_text_file("image/png", "a.png"));
+    }
+
+    #[test]
+    fn small_text_files_download_for_the_preview() {
+        assert!(downloads_for_preview("text/plain", "a.txt", 1024 * 1024));
+        assert!(!downloads_for_preview("text/plain", "a.txt", 1024 * 1024 + 1));
+        assert!(!downloads_for_preview("application/pdf", "a.pdf", 10));
     }
 
     #[test]

@@ -264,6 +264,9 @@ Rules for every file – attachments of notes and file clips (decision 0018):
   [test-vectors/files/](test-vectors/files/) pins it down. The content must be UTF-8 without NUL
   characters (a leading byte order mark is dropped), otherwise the preview shows the details
   only; at most the first 1 MiB is shown, with a note that the file is longer.
+- **Small text files download for the preview** (decision 0019): opening the preview of a text
+  file of at most 1 MiB (`byteSize`) that is not on the device downloads it at once and shows its
+  content (`files::downloads_for_preview`); every other file still waits for "Download".
 
 ### Smart folder
 

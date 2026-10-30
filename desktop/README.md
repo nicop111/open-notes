@@ -67,7 +67,8 @@ Android; files (up to 100 MB; also dropped onto the note) show as cards with typ
 a click opens a **preview**: name, type, size and date, the content of text files (`.txt`, `.md`,
 `.csv`, source code …, first megabyte), **Download** (save a copy) and **Open** (default app).
 With sync, files other than images are downloaded only when you open or download them (a
-cloud icon on the card until then); backups download them first. Clicking an image shows it full screen (Crop,
+cloud icon on the card until then) – text files up to 1 MB as soon as their preview opens;
+backups download them first. Clicking an image shows it full screen (Crop,
 Draw on Image, Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
 the note); right-clicking an image sets its size (Small / Medium / Large / Full Width
 / Original Size), crops it or draws on it ("Draw on Image…": the drawing tools over the image;

@@ -4556,31 +4556,6 @@ impl Window {
         }
     }
 
-    /// Downloads the file of the open preview as its buttons do, and shows it again.
-    #[doc(hidden)]
-    pub fn test_preview_download(self: &Rc<Self>) {
-        let Some(dialog) = self.window.visible_dialog() else {
-            return;
-        };
-        let name = dialog.title().to_string();
-        dialog.close();
-        let clip = self.session.borrow().store.clips().unwrap_or_default().into_iter().find(|c| {
-            c.file.as_ref().is_some_and(|f| f.file_name == name)
-        });
-        let Some(clip) = clip else { return };
-        let this = Rc::downgrade(self);
-        self.fetch_file(
-            "clip",
-            &clip.id,
-            Box::new(move |result| {
-                println!("download of {name}: {result:?}");
-                if let Some(this) = this.upgrade() {
-                    this.test_preview_file(&name);
-                }
-            }),
-        );
-    }
-
     /// Shows the clipboard (as its sidebar row does).
     #[doc(hidden)]
     pub fn test_show_clipboard(self: &Rc<Self>) {

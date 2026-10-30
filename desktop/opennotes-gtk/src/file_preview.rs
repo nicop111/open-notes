@@ -1,7 +1,7 @@
 //! The preview of a file in a note or on the clipboard (spec/FORMAT.md, "Files"; decision 0018):
 //! its name, type, size and date, the content of text files, and "Download" (save a copy) and
 //! "Open". With sync, files other than images are only on this device once downloaded; both
-//! buttons fetch them first.
+//! buttons fetch them first, and text files up to 1 MiB are fetched as the preview opens.
 //!
 //! The dialog only shows and asks: loading, fetching, saving and opening are the window's
 //! callbacks ([`Actions`]).
@@ -157,6 +157,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
     loading.append(&gtk::Label::new(Some("Downloading…")));
     let stack = gtk::Stack::builder()
         .vexpand(is_text)
+        // Room for the status message in the small dialog of other files.
+        .height_request(if is_text { -1 } else { 260 })
         .transition_type(gtk::StackTransitionType::Crossfade)
         .build();
     stack.add_named(&text_page, Some("text"));
@@ -197,6 +199,17 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
         buttons,
     });
     preview.refresh();
+    // Small text files come along by themselves, so the preview can show them (decision 0019).
+    if preview.actions.fetch.is_some()
+        && files::downloads_for_preview(
+            &preview.info.mime_type,
+            &preview.info.name,
+            preview.info.byte_size.max(0) as u64,
+        )
+        && (preview.actions.load)().is_none()
+    {
+        preview.with_bytes(|_, _| {});
+    }
     let p = preview.clone();
     download.connect_clicked(move |_| p.with_bytes(|p, bytes| (p.actions.save)(bytes)));
     let p = preview.clone();
