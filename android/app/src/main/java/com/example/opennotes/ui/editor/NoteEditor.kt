@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -93,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -100,7 +102,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.opennotes.core.model.BlockStyle
+import com.example.opennotes.core.model.TextBlock
+import com.example.opennotes.core.text.LineDisplay
 import com.example.opennotes.core.text.hiddenByCollapse
+import com.example.opennotes.core.text.lineDisplay
 import com.example.opennotes.core.text.listNumbers
 import com.example.opennotes.core.text.numberLabel
 import com.example.opennotes.data.db.AttachmentEntity
@@ -135,6 +140,17 @@ fun NoteEditor(
     val documentBlocks = blocks.map { it.toBlock() }
     val numbers = listNumbers(documentBlocks)
     val hidden = hiddenByCollapse(documentBlocks)
+    // Code and formula lines (spec/FORMAT.md, "Code lines and formula lines"); consecutive shown
+    // code lines share one box.
+    val displays = documentBlocks.map { (it as? TextBlock)?.let { t -> lineDisplay(t.style, t.content) } ?: LineDisplay.Normal }
+    val codeAbove = BooleanArray(blocks.size)
+    val codeBelow = BooleanArray(blocks.size)
+    blocks.indices.filterNot { hidden.getOrElse(it) { false } }.zipWithNext { a, b ->
+        if (displays[a] == LineDisplay.Code && displays[b] == LineDisplay.Code) {
+            codeBelow[a] = true
+            codeAbove[b] = true
+        }
+    }
     val focusManager = LocalFocusManager.current
     val textToolbar = LocalTextToolbar.current
     // The paragraph's own copy/paste popup does not apply to a selection across paragraphs
@@ -202,6 +218,9 @@ fun NoteEditor(
                         block = block,
                         number = numbers.getOrNull(index),
                         isOnlyBlock = blocks.size <= 2 && index == 0,
+                        display = displays[index],
+                        codeAbove = codeAbove[index],
+                        codeBelow = codeBelow[index],
                     )
                     is TableEditorBlock -> TableView(state, block)
                     is AttachmentEditorBlock -> AttachmentView(
@@ -274,11 +293,21 @@ private fun FocusEffect(state: EditorState, field: RichFieldState) {
 }
 
 @Composable
-private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: Int?, isOnlyBlock: Boolean) {
+private fun ParagraphField(
+    state: EditorState,
+    block: TextEditorBlock,
+    number: Int?,
+    isOnlyBlock: Boolean,
+    display: LineDisplay,
+    /** A code line joined to the code line shown above / below it (one box). */
+    codeAbove: Boolean,
+    codeBelow: Boolean,
+) {
     val field = block.field
     val typography = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
-    val markColors = markColors()
+    // The code block's box replaces the background of the code marks inside it.
+    val markColors = markColors().let { if (display == LineDisplay.Code) it.copy(codeBackground = Color.Transparent) else it }
     val checkedDim = block.style == BlockStyle.Checklist && block.checked
     val baseStyle = typography.forBlock(block.style).copy(
         color = if (checkedDim) colors.onSurfaceVariant else colors.onSurface,
@@ -318,13 +347,21 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
             .padding(top = topPadding)
             .padding(start = (block.indent * 24).dp)
             .then(
-                if (block.style == BlockStyle.Monospaced) {
-                    Modifier
+                when {
+                    block.style == BlockStyle.Monospaced -> Modifier
                         .padding(vertical = 1.dp)
                         .background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
-                } else {
-                    Modifier
+                    display == LineDisplay.Code -> {
+                        val top = if (codeAbove) 0.dp else 6.dp
+                        val bottom = if (codeBelow) 0.dp else 6.dp
+                        Modifier
+                            .padding(top = top / 3, bottom = bottom / 3)
+                            .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
+                            .padding(start = 10.dp, end = 10.dp, top = top * 2 / 3, bottom = bottom * 2 / 3)
+                    }
+                    display == LineDisplay.Formula -> Modifier.padding(vertical = 12.dp)
+                    else -> Modifier
                 },
             ),
         verticalAlignment = Alignment.Top,
@@ -371,7 +408,7 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                 value = state.displayValue(block),
                 onValueChange = { state.onParagraphValueChange(block, it) },
                 readOnly = selecting,
-                textStyle = baseStyle,
+                textStyle = if (display == LineDisplay.Formula) baseStyle.copy(textAlign = TextAlign.Center) else baseStyle,
                 cursorBrush = SolidColor(colors.primary),
                 visualTransformation = RichTextTransformation(
                     field.rich, markColors, sentinel = true,
@@ -405,7 +442,8 @@ private fun ParagraphField(state: EditorState, block: TextEditorBlock, number: I
                         }
                     },
                 decorationBox = { inner ->
-                    Box {
+                    // The inner field takes the full width, so a centered formula line centers.
+                    Box(propagateMinConstraints = true) {
                         if (isOnlyBlock && field.rich.text.isEmpty() && block.style == BlockStyle.Title) {
                             Text("Title", style = baseStyle.copy(color = colors.onSurfaceVariant.copy(alpha = 0.5f)))
                         }
