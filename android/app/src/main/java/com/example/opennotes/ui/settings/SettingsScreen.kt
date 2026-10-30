@@ -261,7 +261,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 ListItem(
                     headlineContent = { Text("Open Notes") },
                     supportingContent = {
-                        Text("Version ${BuildConfig.VERSION_NAME} · note format v${NoteDocument.CURRENT_VERSION}")
+                        Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.COMMIT}) · note format v${NoteDocument.CURRENT_VERSION}")
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )

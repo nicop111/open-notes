@@ -15,7 +15,25 @@ fn kebab(name: &str) -> String {
     })
 }
 
+/// The commit the app is built from ("a1b2c3d", "-dirty" with uncommitted changes), shown in
+/// Settings → About; "unknown" outside a git checkout.
+fn commit() -> String {
+    for path in ["../../.git/HEAD", "../../.git/index", "../../.git/refs"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    std::process::Command::new("git")
+        .args(["describe", "--always", "--dirty", "--abbrev=7", "--exclude=*"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 fn main() {
+    println!("cargo:rustc-env=OPENNOTES_COMMIT={}", commit());
     glib_build_tools::compile_resources(
         &["data"],
         "data/resources.gresource.xml",

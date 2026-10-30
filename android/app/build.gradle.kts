@@ -21,6 +21,12 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // The commit the app is built from, shown in Settings → About ("-dirty": uncommitted changes).
+        val commit = providers.exec {
+            commandLine("git", "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }.getOrElse("unknown")
+        buildConfigField("String", "COMMIT", "\"$commit\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

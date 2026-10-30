@@ -208,8 +208,9 @@ impl SettingsDialog {
         let about_row = nav_row(
             "Open Notes",
             &format!(
-                "Version {} · note format v{}",
+                "Version {} ({}) · note format v{}",
                 env!("CARGO_PKG_VERSION"),
+                env!("OPENNOTES_COMMIT"),
                 CURRENT_VERSION
             ),
         );
