@@ -73,6 +73,13 @@ fn photo_jpeg() -> Vec<u8> {
     .unwrap()
 }
 
+/// Closes the dialogs shown over the window (file previews).
+fn close_dialogs(w: &Window) {
+    if let Some(dialog) = w.window.visible_dialog() {
+        dialog.close();
+    }
+}
+
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "tour".into()));
@@ -424,6 +431,49 @@ fn main() -> glib::ExitCode {
                             },
                         );
                     }
+                }),
+            ),
+            (
+                "04h-file-card",
+                Box::new(|w| {
+                    let text = "# Packing list\n\n- Passport\n- Charger\n- Sunscreen\n".repeat(8);
+                    w.test_attach_image(text.as_bytes(), "text/markdown", "packing-list.md");
+                    w.test_attach_image(b"%PDF-1.7 fake", "application/pdf", "Ticket.pdf");
+                    w.editor().scroll_to_end();
+                }),
+            ),
+            (
+                "04i-text-file-preview",
+                Box::new(|w| w.test_preview_file("packing-list.md")),
+            ),
+            (
+                "04j-pdf-preview",
+                Box::new(|w| {
+                    close_dialogs(w);
+                    w.test_preview_file("Ticket.pdf");
+                }),
+            ),
+            (
+                "04k-clipboard-files",
+                Box::new(|w| {
+                    close_dialogs(w);
+                    w.test_show_clipboard();
+                    w.test_add_clip("https://example.org/boarding-pass");
+                    w.test_add_file_clip(b"%PDF-1.7 fake", "application/pdf", "Boarding pass.pdf");
+                    w.test_add_file_clip(b"name,seat\nAnn,12A\n", "text/csv", "seats.csv");
+                    w.test_add_file_clip(&photo_jpeg(), "image/jpeg", "Gate.jpg");
+                }),
+            ),
+            (
+                "04l-clip-preview",
+                Box::new(|w| w.test_preview_file("seats.csv")),
+            ),
+            (
+                "04m-back-to-notes",
+                Box::new(|w| {
+                    close_dialogs(w);
+                    w.test_select_sidebar("All Notes");
+                    w.test_open_note("Groceries");
                 }),
             ),
             ("04f-expanded", Box::new(|w| w.test_action("toggle-expand"))),

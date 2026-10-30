@@ -1,16 +1,20 @@
-//! The clipboard pinboard (spec/FORMAT.md, "Clip"): boxes of text that expire, newest first.
-//! A click copies a box, a long press or right click offers "Push to Top" and "Delete". Text is
-//! added with the entry, the Paste button, or Ctrl+V anywhere on the page outside the entry.
+//! The clipboard pinboard (spec/FORMAT.md, "Clip"): boxes of text or files that expire, newest
+//! first. A click copies a text box or opens a file's preview; a long press or right click
+//! offers "Push to Top" and "Delete" (and "Download…" for files). Text is added with the entry;
+//! the Paste button and Ctrl+V anywhere outside the entry (the window forwards it, see
+//! [`ClipboardPage::paste_shortcut`]) pin the system clipboard – text, files or an image – right
+//! away; files are also added with "Add File" or dropped onto the page (decision 0018).
 //!
 //! The page only shows clips and reports what the user did (callbacks); the window does the
 //! store work and calls [`ClipboardPage::set_clips`] / [`ClipboardPage::tick`].
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use opennotes_app::opennotes_core::records::Clip;
+use opennotes_app::opennotes_core::records::{Clip, ClipFile};
 
 /// Lifetimes offered in Settings (minutes), from the core: 1 minute to 1 month.
 pub use opennotes_app::opennotes_core::records::CLIP_LIFETIME_CHOICES as LIFETIMES;
@@ -147,8 +151,10 @@ fn with_links(shown: &str, full: &str) -> String {
     out
 }
 
-/// Called with a clip's text (copy) or id (push, delete).
+/// Called with a clip's text (copy) or id (push, delete, open, save).
 type ClipCallback = Option<Box<dyn Fn(&str)>>;
+/// Fills a picture with the thumbnail of the image clip with this id.
+type ThumbnailCallback = Option<Box<dyn Fn(&str, &gtk::Picture)>>;
 
 #[derive(Default)]
 pub struct Callbacks {
@@ -156,6 +162,16 @@ pub struct Callbacks {
     pub push: ClipCallback,
     pub delete: ClipCallback,
     pub add: Option<Box<dyn Fn(String)>>,
+    /// Files to pin (dropped, pasted or picked with "Add File").
+    pub add_files: Option<Box<dyn Fn(Vec<PathBuf>)>>,
+    /// A pasted image, as PNG.
+    pub add_image: Option<Box<dyn Fn(Vec<u8>)>>,
+    /// A file clip was clicked: show its preview.
+    pub open: ClipCallback,
+    /// "Download…" of a file clip.
+    pub save: ClipCallback,
+    /// Fills the picture with the thumbnail of an image clip.
+    pub thumbnail: ThumbnailCallback,
 }
 
 pub struct ClipboardPage {
@@ -169,12 +185,21 @@ pub struct ClipboardPage {
     pub callbacks: RefCell<Callbacks>,
     /// Bottom bar with the "Show Folders" button (revealed while the folders column is away).
     pub show_folders: gtk::Button,
+    /// The sync state, as next to undo/redo in a note (uploads of new files show here).
+    pub sync_icon: gtk::Image,
 }
 
 impl ClipboardPage {
     pub fn new() -> Rc<ClipboardPage> {
         let title = adw::WindowTitle::new("Clipboard", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
+        let sync_icon = gtk::Image::builder()
+            .icon_name("sync-done-symbolic")
+            .margin_start(6)
+            .margin_end(6)
+            .visible(false)
+            .build();
+        header.pack_end(&sync_icon);
 
         let entry = gtk::Entry::builder()
             .placeholder_text("Add text and press Enter")
@@ -183,6 +208,10 @@ impl ClipboardPage {
         let paste = gtk::Button::builder()
             .icon_name("edit-paste-symbolic")
             .tooltip_text("Paste from the System Clipboard (Ctrl+V)")
+            .build();
+        let add_file = gtk::Button::builder()
+            .icon_name("mail-attachment-symbolic")
+            .tooltip_text("Add a File (up to 100 MB)")
             .build();
         let add_row = gtk::Box::builder()
             .spacing(6)
@@ -193,6 +222,7 @@ impl ClipboardPage {
             .build();
         add_row.append(&entry);
         add_row.append(&paste);
+        add_row.append(&add_file);
 
         let flow = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -213,7 +243,7 @@ impl ClipboardPage {
             .icon_name("edit-paste-symbolic")
             .title("No Snippets")
             .description(
-                "Paste a link or some text to have it on your other devices. Click a snippet to copy it.",
+                "Paste a link, some text or a file – or drop files here – to have it on your other devices. Click a snippet to copy it.",
             )
             .build();
         empty.add_css_class("compact");
@@ -254,12 +284,13 @@ impl ClipboardPage {
             shown: RefCell::new(Vec::new()),
             callbacks: RefCell::new(Callbacks::default()),
             show_folders,
+            sync_icon,
         });
-        page.connect(&paste);
+        page.connect(&paste, &add_file);
         page
     }
 
-    fn connect(self: &Rc<Self>, paste: &gtk::Button) {
+    fn connect(self: &Rc<Self>, paste: &gtk::Button, add_file: &gtk::Button) {
         let this = Rc::downgrade(self);
         self.entry.connect_activate(move |entry| {
             let Some(this) = this.upgrade() else { return };
@@ -275,48 +306,64 @@ impl ClipboardPage {
                 this.paste();
             }
         });
-        // Ctrl+V outside the entry pins the system clipboard right away (the entry handles its
-        // own Ctrl+V first).
-        let keys = gtk::EventControllerKey::new();
         let this = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(this) = this.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            if state.contains(gdk::ModifierType::CONTROL_MASK)
-                && matches!(key, gdk::Key::v | gdk::Key::V)
-            {
-                this.paste();
-                return glib::Propagation::Stop;
+        add_file.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.pick_files();
             }
-            glib::Propagation::Proceed
         });
-        self.widget.add_controller(keys);
+        // Files (or text) dropped anywhere on the page are pinned.
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
+        drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
+        let this = Rc::downgrade(self);
+        drop.connect_drop(move |_, value, _, _| {
+            let Some(this) = this.upgrade() else {
+                return false;
+            };
+            if let Ok(list) = value.get::<gdk::FileList>() {
+                this.add_files(list.files());
+                true
+            } else if let Ok(text) = value.get::<String>() {
+                if !text.trim().is_empty() {
+                    this.add(text);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        self.widget.add_controller(drop);
         let this = Rc::downgrade(self);
         self.flow.connect_child_activated(move |_, child| {
             let Some(this) = this.upgrade() else { return };
-            let text = this
+            let Some(clip) = this
                 .shown
                 .borrow()
                 .get(child.index() as usize)
-                .map(|(c, _)| c.text.clone());
-            if let (Some(text), Some(copy)) = (text, this.callbacks.borrow().copy.as_ref()) {
-                copy(&text);
+                .map(|(c, _)| c.clone())
+            else {
+                return;
+            };
+            let callbacks = this.callbacks.borrow();
+            match (&clip.file, &callbacks.open, &callbacks.copy) {
+                (Some(_), Some(open), _) => open(&clip.id),
+                (None, _, Some(copy)) => copy(&clip.text),
+                _ => {}
             }
         });
         let actions = gio::SimpleActionGroup::new();
-        for (name, push) in [("push", true), ("delete", false)] {
+        for name in ["push", "delete", "save"] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let this = Rc::downgrade(self);
-            action.connect_activate(move |_, id| {
+            action.connect_activate(move |action, id| {
                 let (Some(this), Some(id)) = (this.upgrade(), id.and_then(|v| v.str())) else {
                     return;
                 };
                 let callbacks = this.callbacks.borrow();
-                let callback = if push {
-                    callbacks.push.as_ref()
-                } else {
-                    callbacks.delete.as_ref()
+                let callback = match action.name().as_str() {
+                    "push" => callbacks.push.as_ref(),
+                    "delete" => callbacks.delete.as_ref(),
+                    _ => callbacks.save.as_ref(),
                 };
                 if let Some(callback) = callback {
                     callback(id);
@@ -327,17 +374,84 @@ impl ClipboardPage {
         self.flow.insert_action_group("clip", Some(&actions));
     }
 
+    /// Ctrl+V while the clipboard is shown (the window asks first, from anywhere): pins the
+    /// system clipboard right away, unless the text field has the focus – then it is an
+    /// ordinary paste into the field. Returns whether it pasted.
+    pub fn paste_shortcut(self: &Rc<Self>) -> bool {
+        let in_entry = self
+            .widget
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| {
+                focus == *self.entry.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&self.entry)
+            });
+        if in_entry {
+            return false;
+        }
+        self.paste();
+        true
+    }
+
+    fn add_files(&self, files: Vec<gio::File>) {
+        let paths: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(add) = self.callbacks.borrow().add_files.as_ref() {
+            add(paths);
+        }
+    }
+
+    fn pick_files(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder()
+            .title("Add Files to the Clipboard")
+            .modal(true)
+            .build();
+        let parent = self.widget.root().and_downcast::<gtk::Window>();
+        let this = Rc::downgrade(self);
+        dialog.open_multiple(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+            let (Some(this), Ok(list)) = (this.upgrade(), result) else {
+                return;
+            };
+            let files = (0..list.n_items())
+                .filter_map(|i| list.item(i).and_downcast::<gio::File>())
+                .collect();
+            this.add_files(files);
+        });
+    }
+
     fn add(&self, text: String) {
         if let Some(add) = self.callbacks.borrow().add.as_ref() {
             add(text);
         }
     }
 
-    /// Pins the text of the system clipboard.
+    /// Pins what the system clipboard holds: copied files, an image, or text.
     fn paste(self: &Rc<Self>) {
         let clipboard = self.widget.clipboard();
+        let formats = clipboard.formats();
         let this = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            if formats.contains_type(gdk::FileList::static_type()) {
+                let files = clipboard
+                    .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get::<gdk::FileList>().ok());
+                if let (Some(this), Some(files)) = (this.upgrade(), files) {
+                    this.add_files(files.files());
+                }
+                return;
+            }
+            if formats.contains_type(gdk::Texture::static_type()) && !formats.contains_type(glib::Type::STRING) {
+                let texture = clipboard.read_texture_future().await;
+                if let (Some(this), Ok(Some(texture))) = (this.upgrade(), texture)
+                    && let Some(add) = this.callbacks.borrow().add_image.as_ref()
+                {
+                    add(texture.save_to_png_bytes().to_vec());
+                }
+                return;
+            }
             let text = clipboard.read_text_future().await;
             if let (Some(this), Ok(Some(text))) = (this.upgrade(), text)
                 && !text.trim().is_empty()
@@ -351,8 +465,63 @@ impl ClipboardPage {
         self.title.set_subtitle(&lifetime_text(minutes));
     }
 
-    pub fn focus_entry(&self) {
-        self.entry.grab_focus();
+    /// Takes the focus out of the text field (opening the page must not put it there, or
+    /// Ctrl+V would paste into the field instead of pinning).
+    pub fn leave_entry(&self) {
+        if let Some(root) = self.widget.root()
+            && root
+                .focus()
+                .is_some_and(|f| f.is_ancestor(&self.entry) || f == *self.entry.upcast_ref::<gtk::Widget>())
+        {
+            root.set_focus(gtk::Widget::NONE);
+        }
+    }
+
+    /// The card content of a file clip: a thumbnail (images) or the file type's icon, the
+    /// name and the type and size.
+    fn file_card(&self, clip: &Clip, file: &ClipFile) -> gtk::Box {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .vexpand(true)
+            .build();
+        if file.is_image() {
+            let picture = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Cover)
+                .height_request(120)
+                .css_classes(["clip-thumbnail"])
+                .build();
+            if let Some(thumbnail) = self.callbacks.borrow().thumbnail.as_ref() {
+                thumbnail(&clip.id, &picture);
+            }
+            content.append(&picture);
+        } else {
+            let icon = gtk::Image::from_gicon(&crate::file_preview::icon(&file.mime_type));
+            icon.set_pixel_size(40);
+            icon.add_css_class("dim-label");
+            icon.set_halign(gtk::Align::Start);
+            content.append(&icon);
+        }
+        content.append(
+            &gtk::Label::builder()
+                .label(&file.file_name)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .lines(2)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .width_chars(24)
+                .max_width_chars(PREVIEW_CHARS)
+                .build(),
+        );
+        content.append(
+            &gtk::Label::builder()
+                .label(glib::format_size(file.byte_size.max(0) as u64))
+                .xalign(0.0)
+                .css_classes(["caption", "dim-label"])
+                .build(),
+        );
+        content
     }
 
     /// Shows `clips` (newest first) with their time left at `now`.
@@ -360,6 +529,12 @@ impl ClipboardPage {
         self.flow.remove_all();
         let mut shown = Vec::with_capacity(clips.len());
         for clip in clips {
+            if let Some(file) = &clip.file {
+                let content = self.file_card(&clip, file);
+                let time = self.append_card(&clip, content, "Click to preview");
+                shown.push((clip, time));
+                continue;
+            }
             let text = gtk::Label::builder()
                 .xalign(0.0)
                 .yalign(0.0)
@@ -372,36 +547,43 @@ impl ClipboardPage {
                 .vexpand(true)
                 .build();
             text.set_markup(&with_links(&preview(&text, &clip.text), &clip.text));
-            let time = gtk::Label::builder()
-                .label(countdown(clip.expires_at - now))
-                .css_classes(["caption", "dim-label", "numeric"])
-                .build();
-            let footer = gtk::Box::builder()
-                .spacing(4)
-                .halign(gtk::Align::End)
-                .build();
-            let icon = gtk::Image::from_icon_name("alarm-symbolic");
-            icon.add_css_class("dim-label");
-            icon.set_pixel_size(12);
-            footer.append(&icon);
-            footer.append(&time);
-            let card = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(8)
-                .css_classes(["clip-card"])
-                .tooltip_text("Click to copy")
-                .build();
-            card.append(&text);
-            card.append(&footer);
-            let child = gtk::FlowBoxChild::builder().child(&card).build();
-            child.set_cursor_from_name(Some("pointer"));
-            self.attach_menu(&child, &clip.id);
-            self.flow.append(&child);
+            let time = self.append_card(&clip, text, "Click to copy");
             shown.push((clip, time));
         }
         self.stack
             .set_visible_child_name(if shown.is_empty() { "empty" } else { "clips" });
         *self.shown.borrow_mut() = shown;
+        // Countdowns start right; `tick` keeps them current.
+        self.tick(now);
+    }
+
+    /// Adds a card with `content` and the countdown footer; returns the countdown label.
+    fn append_card(&self, clip: &Clip, content: impl IsA<gtk::Widget>, tooltip: &str) -> gtk::Label {
+        let time = gtk::Label::builder()
+            .css_classes(["caption", "dim-label", "numeric"])
+            .build();
+        let footer = gtk::Box::builder()
+            .spacing(4)
+            .halign(gtk::Align::End)
+            .build();
+        let icon = gtk::Image::from_icon_name("alarm-symbolic");
+        icon.add_css_class("dim-label");
+        icon.set_pixel_size(12);
+        footer.append(&icon);
+        footer.append(&time);
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["clip-card"])
+            .tooltip_text(tooltip)
+            .build();
+        card.append(&content);
+        card.append(&footer);
+        let child = gtk::FlowBoxChild::builder().child(&card).build();
+        child.set_cursor_from_name(Some("pointer"));
+        self.attach_menu(&child, &clip.id, clip.file.is_some());
+        self.flow.append(&child);
+        time
     }
 
     /// Updates the countdowns.
@@ -415,11 +597,15 @@ impl ClipboardPage {
         self.shown.borrow().len()
     }
 
-    /// Long press or right click: "Push to Top" and "Delete".
-    fn attach_menu(&self, child: &gtk::FlowBoxChild, id: &str) {
+    /// Long press or right click: "Download…" (files), "Push to Top" and "Delete".
+    fn attach_menu(&self, child: &gtk::FlowBoxChild, id: &str, file: bool) {
         let menu = gio::Menu::new();
         let target = glib::Variant::from(id);
-        for (label, action) in [("Push to Top", "clip.push"), ("Delete", "clip.delete")] {
+        let mut items = vec![("Push to Top", "clip.push"), ("Delete", "clip.delete")];
+        if file {
+            items.insert(0, ("Download…", "clip.save"));
+        }
+        for (label, action) in items {
             let item = gio::MenuItem::new(Some(label), None);
             item.set_action_and_target_value(Some(action), Some(&target));
             menu.append_item(&item);

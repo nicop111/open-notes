@@ -68,6 +68,11 @@ pub trait EditorHost {
     fn open_link(&self, url: &str);
     /// A (non-image) attachment card was clicked.
     fn open_attachment(&self, id: &str);
+    /// Whether the attachment's bytes are on this device (with sync, files other than images
+    /// are downloaded on demand).
+    fn attachment_on_device(&self, _id: &str) -> bool {
+        true
+    }
     /// An image was clicked (or "Crop…" chosen): show `images[index]` full screen, optionally
     /// in crop mode; the viewer moves between all `images` of the note. A crop comes back
     /// through the image's callback as the new block.
@@ -1383,31 +1388,64 @@ impl Editor {
         }
     }
 
+    /// A file card: the type's icon, name, type and size; a cloud icon while the file is only on
+    /// the server. A click opens the preview (decision 0018).
     fn attachment_widget(&self, a: &AttachmentBlock) -> gtk::Widget {
-        let name = self
-            .host
-            .attachment_record(&a.attachment_id)
-            .map(|r| r.file_name)
-            .unwrap_or_else(|| "Missing attachment".into());
-        let card = gtk::Box::builder().spacing(8).css_classes(["card"]).build();
-        let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
-        icon.set_margin_start(10);
+        let record = self.host.attachment_record(&a.attachment_id);
+        let card = gtk::Box::builder().spacing(10).css_classes(["card"]).build();
+        let icon = gtk::Image::from_gicon(&crate::file_preview::icon(
+            record.as_ref().map_or("", |r| r.mime_type.as_str()),
+        ));
+        icon.set_pixel_size(24);
+        icon.set_margin_start(12);
         card.append(&icon);
-        card.append(
+        let labels = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_end(12)
+            .build();
+        labels.append(
             &gtk::Label::builder()
-                .label(&name)
-                .margin_end(12)
-                .margin_top(8)
-                .margin_bottom(8)
+                .label(
+                    record
+                        .as_ref()
+                        .map_or("Missing attachment", |r| r.file_name.as_str()),
+                )
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(48)
                 .build(),
         );
+        if let Some(r) = &record {
+            labels.append(
+                &gtk::Label::builder()
+                    .label(crate::file_preview::details(&crate::file_preview::FileInfo {
+                        name: r.file_name.clone(),
+                        mime_type: r.mime_type.clone(),
+                        byte_size: r.byte_size,
+                        added_at: r.created_at,
+                    }).split(" · ").take(2).collect::<Vec<_>>().join(" · "))
+                    .xalign(0.0)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+        }
+        card.append(&labels);
+        if record.is_some() && !self.host.attachment_on_device(&a.attachment_id) {
+            let cloud = gtk::Image::from_icon_name("folder-download-symbolic");
+            cloud.add_css_class("dim-label");
+            cloud.set_margin_end(12);
+            cloud.set_tooltip_text(Some("Not downloaded yet"));
+            card.append(&cloud);
+        }
         let click = gtk::GestureClick::new();
         let host = self.host.clone();
         let id = a.attachment_id.clone();
         click.connect_released(move |_, _, _, _| host.open_attachment(&id));
         card.add_controller(click);
         card.set_cursor_from_name(Some("pointer"));
-        card.set_tooltip_text(Some("Open"));
+        card.set_tooltip_text(Some("Show Preview"));
         card.upcast()
     }
 

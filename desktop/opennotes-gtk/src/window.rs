@@ -3,11 +3,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
+use opennotes_app::opennotes_core::files;
 use opennotes_app::opennotes_core::imaging::{self, Corners};
 use opennotes_app::opennotes_core::records::{Attachment, ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
@@ -20,11 +21,14 @@ use opennotes_app::{DesktopSettings, Session};
 
 use crate::clipboard::ClipboardPage;
 use crate::editor::{Editor, EditorHost, ImageEntry};
+use crate::file_preview::{self, Fetched, FileInfo};
 use crate::images::{ImageLoader, ImageSize, decode_pixbuf};
 
 const SAVE_DELAY_MS: u64 = 400;
 
 type WindowAction = Box<dyn Fn(&Rc<Window>)>;
+/// Work that runs once, later (e.g. after every file was downloaded).
+type WindowTask = Box<dyn FnOnce(&Rc<Window>)>;
 
 /// What a toggle in the formatting panel shows (and switches).
 #[derive(Clone, Copy, PartialEq)]
@@ -101,6 +105,10 @@ pub struct Window {
     revived: RefCell<HashMap<String, String>>,
     /// Whether leftovers were swept this run (once, after the first complete sync pass).
     swept: Cell<bool>,
+    /// Files being downloaded on demand (decision 0018), with who waits for them.
+    pending_files: RefCell<HashMap<String, Vec<Fetched>>>,
+    /// Work waiting for every file to be on this device (backups).
+    after_all_files: RefCell<Vec<WindowTask>>,
     updating: Cell<bool>,
     /// Decoded images of notes and thumbnails, shared with the editor.
     images: Rc<ImageLoader>,
@@ -157,43 +165,22 @@ impl EditorHost for Host {
         }
     }
 
-    /// Decrypts the attachment into the cache (removed at the next start) and opens it.
+    /// Shows the file's preview (decision 0018).
     fn open_attachment(&self, id: &str) {
-        let Some(window) = self.0.upgrade() else {
-            return;
-        };
-        let path = {
-            let session = window.session.borrow();
-            let (Ok(record), Ok(Some(bytes))) = (
-                session.store.attachment(id),
-                session.store.attachment_bytes(id),
-            ) else {
-                return window.toast("The attachment is missing");
-            };
-            let dir = session.paths().cache_dir.join("open");
-            let name: String = record
-                .file_name
-                .chars()
-                .filter(|c| !matches!(c, '/' | '\\' | '\0'))
-                .collect();
-            let path = dir.join(if name.trim().is_empty() {
-                id.to_owned()
-            } else {
-                name
-            });
-            if std::fs::create_dir_all(&dir)
-                .and_then(|_| std::fs::write(&path, bytes))
-                .is_err()
-            {
-                return window.toast("Could not open the attachment");
-            }
-            path
-        };
-        gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
-            Some(&window.window),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        if let Some(window) = self.0.upgrade() {
+            window.preview_attachment(id);
+        }
+    }
+
+    fn attachment_on_device(&self, id: &str) -> bool {
+        self.0.upgrade().is_none_or(|window| {
+            window
+                .session
+                .borrow()
+                .store
+                .has_attachment_bytes(id)
+                .unwrap_or(false)
+        })
     }
 
     fn attachment(&self, id: &str) -> Option<(Vec<u8>, String, String)> {
@@ -253,6 +240,27 @@ fn format_date(ms: i64) -> String {
 
 fn now_ms() -> i64 {
     glib::real_time() / 1000
+}
+
+/// Reads a file the user picked, dropped or pasted: its bytes, MIME type and name. Files over
+/// 100 MB are refused before they are read (decision 0018).
+fn read_user_file(path: &Path) -> Result<(Vec<u8>, String, String), String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let size = std::fs::metadata(path)
+        .map_err(|_| format!("Could not read {name}"))?
+        .len();
+    if !files::is_allowed_size(size) {
+        return Err(format!("{name} is too large – files can have at most 100 MB"));
+    }
+    let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
+    let guessed = gio::content_type_guess(Some(path), Some(bytes.as_slice())).0;
+    let mime = gio::content_type_get_mime_type(&guessed)
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| "application/octet-stream".into());
+    Ok((bytes, mime, name))
 }
 
 /// Pinned notes first, then by `sort` (newest first; titles A–Z, untitled last).
@@ -713,6 +721,8 @@ impl Window {
             dirty: Cell::new(false),
             revived: RefCell::new(HashMap::new()),
             swept: Cell::new(false),
+            pending_files: RefCell::new(HashMap::new()),
+            after_all_files: RefCell::new(Vec::new()),
             updating: Cell::new(false),
             images: ImageLoader::new(),
             loaded: RefCell::new(None),
@@ -3184,6 +3194,7 @@ impl Window {
         self.window.add_action(&note_sort_checked);
         self.window.add_action(&self.theme_action);
         self.connect_clipboard();
+        self.connect_file_drop();
     }
 
     // endregion
@@ -3212,6 +3223,79 @@ impl Window {
                 this.after_clip_change(result.map(|_| ()));
             }
         }));
+        let this = Rc::downgrade(self);
+        callbacks.add_files = Some(Box::new(move |paths| {
+            if let Some(this) = this.upgrade() {
+                for path in paths {
+                    match read_user_file(&path) {
+                        Ok((bytes, mime, name)) => this.add_file_clip(&bytes, &mime, &name),
+                        Err(e) => this.toast(&e),
+                    }
+                }
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.add_image = Some(Box::new(move |png| {
+            if let Some(this) = this.upgrade() {
+                this.add_file_clip(&png, "image/png", "Pasted Image.png");
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.open = Some(Box::new(move |id| {
+            if let Some(this) = this.upgrade() {
+                this.preview_clip(id);
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.save = Some(Box::new(move |id| {
+            if let Some(this) = this.upgrade() {
+                this.save_clip_file(id);
+            }
+        }));
+        let this = Rc::downgrade(self);
+        callbacks.thumbnail = Some(Box::new(move |id, picture| {
+            let Some(this) = this.upgrade() else { return };
+            let fetch = {
+                let this = Rc::downgrade(&this);
+                let id = id.to_owned();
+                move || {
+                    this.upgrade()?
+                        .session
+                        .borrow()
+                        .store
+                        .attachment_bytes(&id)
+                        .ok()
+                        .flatten()
+                }
+            };
+            let picture = picture.downgrade();
+            this.images
+                .load(id, ImageSize::Thumbnail, fetch, move |image| {
+                    if let (Some(picture), Some(image)) = (picture.upgrade(), image) {
+                        picture.set_paintable(Some(&image.texture));
+                    }
+                });
+        }));
+        // Ctrl+V pins the system clipboard at once while the clipboard is shown, wherever the
+        // focus is – except in its text field (decision 0018).
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if this.clipboard_shown.get()
+                && state.contains(gdk::ModifierType::CONTROL_MASK)
+                && !state.contains(gdk::ModifierType::SHIFT_MASK)
+                && matches!(key, gdk::Key::v | gdk::Key::V)
+                && this.clipboard.paste_shortcut()
+            {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(keys);
         let this = Rc::downgrade(self);
         callbacks.push = Some(Box::new(move |id| {
             if let Some(this) = this.upgrade() {
@@ -3245,7 +3329,9 @@ impl Window {
         self.sync_view_actions();
         self.refresh_clipboard();
         self.refresh_sidebar();
-        self.clipboard.focus_entry();
+        // After GTK moved the focus into the page.
+        let page = self.clipboard.clone();
+        glib::idle_add_local_once(move || page.leave_entry());
     }
 
     /// Purges expired clips, shows the living ones and remembers when the next one expires.
@@ -3699,20 +3785,7 @@ impl Window {
         if !self.can_edit_current() {
             return;
         }
-        self.open_file("Attach File", |w, path| {
-            let Ok(bytes) = std::fs::read(&path) else {
-                return w.toast("Could not read the file");
-            };
-            let guessed = gio::content_type_guess(Some(&path), Some(bytes.as_slice())).0;
-            let mime = gio::content_type_get_mime_type(&guessed)
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| "application/octet-stream".into());
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            w.attach_bytes(&bytes, &mime, &name);
-        });
+        self.open_file("Attach File", |w, path| w.attach_paths(&[path]));
     }
 
     fn open_drawing(self: &Rc<Self>) {
@@ -3747,19 +3820,247 @@ impl Window {
                 return;
             };
             let Some(path) = file.path() else { return };
-            let Ok(bytes) = std::fs::read(&path) else {
-                return this.toast("Could not read the image");
-            };
-            let mime = gio::content_type_guess(Some(&path), Some(bytes.as_slice())).0;
-            let mime = gio::content_type_get_mime_type(&mime)
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| "image/png".into());
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            this.attach_bytes(&bytes, &mime, &name);
+            this.attach_paths(&[path]);
         });
+    }
+
+    // endregion
+
+    // region Files (decision 0018)
+
+    /// Attaches files (picked or dropped) to the open note at the cursor.
+    fn attach_paths(self: &Rc<Self>, paths: &[PathBuf]) {
+        if !self.can_edit_current() {
+            return;
+        }
+        for path in paths {
+            match read_user_file(path) {
+                Ok((bytes, mime, name)) => self.attach_bytes(&bytes, &mime, &name),
+                Err(e) => self.toast(&e),
+            }
+        }
+    }
+
+    /// Accepts files dropped onto the note: they are attached where they were dropped.
+    fn connect_file_drop(self: &Rc<Self>) {
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        // Before the text view's own drop handling, which would insert the file names.
+        drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::downgrade(self);
+        drop.connect_drop(move |target, value, x, y| {
+            let (Some(this), Ok(list)) = (this.upgrade(), value.get::<gdk::FileList>()) else {
+                return false;
+            };
+            if !this.can_edit_current() {
+                return false;
+            }
+            let view = &this.editor.view;
+            if let Some(widget) = target.widget()
+                && let Some(point) =
+                    widget.compute_point(view, &gtk::graphene::Point::new(x as f32, y as f32))
+            {
+                let (bx, by) = view.window_to_buffer_coords(
+                    gtk::TextWindowType::Widget,
+                    point.x() as i32,
+                    point.y() as i32,
+                );
+                if let Some(iter) = view.iter_at_location(bx, by) {
+                    view.buffer().place_cursor(&iter);
+                }
+            }
+            view.grab_focus();
+            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            this.attach_paths(&paths);
+            true
+        });
+        self.editor.widget.add_controller(drop);
+    }
+
+    /// Pins a file to the clipboard (refused over 100 MB) and sends it at once.
+    fn add_file_clip(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
+        let size = mime
+            .starts_with("image/")
+            .then(|| decode_pixbuf(bytes, Some(64)).map(|(_, natural)| natural))
+            .flatten();
+        let result = self.session.borrow_mut().store.add_file_clip(
+            bytes,
+            mime,
+            name,
+            size.map(|s| s.0),
+            size.map(|s| s.1),
+        );
+        self.after_clip_change(result.map(|_| ()));
+    }
+
+    fn preview_attachment(self: &Rc<Self>, id: &str) {
+        let Ok(record) = self.session.borrow().store.attachment(id) else {
+            return self.toast("The attachment is missing");
+        };
+        let info = FileInfo {
+            name: record.file_name,
+            mime_type: record.mime_type,
+            byte_size: record.byte_size,
+            added_at: record.created_at,
+        };
+        self.show_file_preview("attachment", id, info);
+    }
+
+    fn preview_clip(self: &Rc<Self>, id: &str) {
+        let Ok(clip) = self.session.borrow().store.clip(id) else {
+            return;
+        };
+        let Some(file) = clip.file else { return };
+        let info = FileInfo {
+            name: file.file_name,
+            mime_type: file.mime_type,
+            byte_size: file.byte_size,
+            added_at: clip.created_at,
+        };
+        self.show_file_preview("clip", id, info);
+    }
+
+    fn show_file_preview(self: &Rc<Self>, record_type: &'static str, id: &str, info: FileInfo) {
+        let name = info.name.clone();
+        let load = {
+            let this = Rc::downgrade(self);
+            let id = id.to_owned();
+            move || {
+                this.upgrade()?
+                    .session
+                    .borrow()
+                    .store
+                    .attachment_bytes(&id)
+                    .ok()
+                    .flatten()
+            }
+        };
+        let fetch = self.sync_account.borrow().is_some().then(|| {
+            let this = Rc::downgrade(self);
+            let id = id.to_owned();
+            Box::new(move |done: Fetched| {
+                if let Some(this) = this.upgrade() {
+                    this.fetch_file(record_type, &id, done);
+                }
+            }) as Box<dyn Fn(Fetched)>
+        });
+        let save = {
+            let this = Rc::downgrade(self);
+            let name = name.clone();
+            move |bytes: Vec<u8>| {
+                if let Some(this) = this.upgrade() {
+                    this.save_bytes(&name, bytes);
+                }
+            }
+        };
+        let open = {
+            let this = Rc::downgrade(self);
+            move |bytes: Vec<u8>| {
+                if let Some(this) = this.upgrade() {
+                    this.open_bytes(&name, &bytes);
+                }
+            }
+        };
+        file_preview::show(
+            &self.window,
+            info,
+            file_preview::Actions {
+                load: Box::new(load),
+                fetch,
+                save: Box::new(save),
+                open: Box::new(open),
+            },
+        );
+    }
+
+    /// "Download…" of a file clip: saves a copy, downloading it first if needed.
+    fn save_clip_file(self: &Rc<Self>, id: &str) {
+        let Some(file) = self.session.borrow().store.clip(id).ok().and_then(|c| c.file) else {
+            return;
+        };
+        let bytes = self.session.borrow().store.attachment_bytes(id).ok().flatten();
+        if let Some(bytes) = bytes {
+            return self.save_bytes(&file.file_name, bytes);
+        }
+        let this = Rc::downgrade(self);
+        let id = id.to_owned();
+        self.fetch_file(
+            "clip",
+            &id.clone(),
+            Box::new(move |result| {
+                let Some(this) = this.upgrade() else { return };
+                let bytes = this.session.borrow().store.attachment_bytes(&id).ok().flatten();
+                match (result, bytes) {
+                    (Ok(true), Some(bytes)) => this.save_bytes(&file.file_name, bytes),
+                    (Err(e), _) => this.toast(&format!("Download failed: {e}")),
+                    _ => this.toast("The file is not on the server yet"),
+                }
+            }),
+        );
+    }
+
+    /// Downloads a file from the sync server; `done` runs on the main loop.
+    fn fetch_file(self: &Rc<Self>, record_type: &str, id: &str, done: Fetched) {
+        let worker = self.sync.borrow();
+        let Some(worker) = worker.as_ref().filter(|_| self.sync_account.borrow().is_some()) else {
+            return done(Err("Sync is off on this device".into()));
+        };
+        let mut pending = self.pending_files.borrow_mut();
+        let waiting = pending.entry(id.to_owned()).or_default();
+        waiting.push(done);
+        if waiting.len() == 1 {
+            worker.download_file(record_type, id);
+        }
+    }
+
+    /// Runs `f` once every file is on this device (backups must be complete); without sync at
+    /// once.
+    fn with_all_files(self: &Rc<Self>, f: impl FnOnce(&Rc<Window>) + 'static) {
+        let worker = self.sync.borrow();
+        let Some(worker) = worker.as_ref().filter(|_| self.sync_account.borrow().is_some()) else {
+            drop(worker);
+            return f(self);
+        };
+        let mut waiting = self.after_all_files.borrow_mut();
+        waiting.push(Box::new(f));
+        if waiting.len() == 1 {
+            self.toast("Downloading files from the sync server…");
+            worker.download_all_files();
+        }
+    }
+
+    fn save_bytes(self: &Rc<Self>, name: &str, bytes: Vec<u8>) {
+        self.save_file("Download", name, move |w, path| {
+            match std::fs::write(&path, bytes) {
+                Ok(()) => w.toast("Saved"),
+                Err(e) => w.toast(&format!("Could not save the file: {e}")),
+            }
+        });
+    }
+
+    /// Writes the bytes into the cache (removed at the next start) and opens them with the
+    /// system's default app.
+    fn open_bytes(&self, name: &str, bytes: &[u8]) {
+        let dir = self.session.borrow().paths().cache_dir.join("open");
+        let name: String = name
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | '\0'))
+            .collect();
+        let path = dir.join(if name.trim().is_empty() {
+            "file".to_owned()
+        } else {
+            name
+        });
+        if std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&path, bytes))
+            .is_err()
+        {
+            return self.toast("Could not open the file");
+        }
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
     }
 
     // endregion
@@ -3921,11 +4222,14 @@ impl Window {
         };
         let name = self.file_name_for_current("opennote");
         self.save_file("Share Note", &name, move |w, path| {
-            let result = w.session.borrow().export_shared_note(&id, &path);
-            match result {
-                Ok(()) => w.toast("Note exported"),
-                Err(e) => w.toast(&e.to_string()),
-            }
+            // The note's files must be on this device to go into the file.
+            w.with_all_files(move |w| {
+                let result = w.session.borrow().export_shared_note(&id, &path);
+                match result {
+                    Ok(()) => w.toast("Note exported"),
+                    Err(e) => w.toast(&e.to_string()),
+                }
+            });
         });
     }
 
@@ -4017,15 +4321,19 @@ impl Window {
             );
             let save = move |w: &Rc<Window>, password: Option<(String, Option<String>)>| {
                 w.save_file("Export Backup", &name.clone(), move |w, path| {
-                    let password = password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
-                    let result = w.session.borrow().export_backup(&path, password);
-                    match result {
-                        Ok(n) => w.toast(&format!(
-                            "Exported {n} notes{}",
-                            if password.is_some() { " (encrypted)" } else { "" }
-                        )),
-                        Err(e) => w.toast(&e.to_string()),
-                    }
+                    // Files other than images may still be on the server only (decision 0018).
+                    w.with_all_files(move |w| {
+                        let password =
+                            password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
+                        let result = w.session.borrow().export_backup(&path, password);
+                        match result {
+                            Ok(n) => w.toast(&format!(
+                                "Exported {n} notes{}",
+                                if password.is_some() { " (encrypted)" } else { "" }
+                            )),
+                            Err(e) => w.toast(&e.to_string()),
+                        }
+                    });
                 });
             };
             if encrypted {
@@ -4215,6 +4523,68 @@ impl Window {
         if let Some(add) = self.clipboard.callbacks.borrow().add.as_ref() {
             add(text.to_owned());
         }
+    }
+
+    /// Pins a file to the clipboard (as a drop or "Add File" does).
+    #[doc(hidden)]
+    pub fn test_add_file_clip(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
+        self.add_file_clip(bytes, mime, name);
+    }
+
+    /// Opens the preview of the clip or open note's attachment named `name`.
+    #[doc(hidden)]
+    pub fn test_preview_file(self: &Rc<Self>, name: &str) {
+        let (clip, attachment) = {
+            let session = self.session.borrow();
+            let clip = session.store.clips().unwrap_or_default().into_iter().find(|c| {
+                c.file.as_ref().is_some_and(|f| f.file_name == name)
+            });
+            let attachment = self.current.borrow().as_ref().and_then(|note| {
+                session
+                    .store
+                    .attachments_of(note)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|a| a.file_name == name)
+            });
+            (clip, attachment)
+        };
+        if let Some(clip) = clip {
+            self.preview_clip(&clip.id);
+        } else if let Some(a) = attachment {
+            self.preview_attachment(&a.id);
+        }
+    }
+
+    /// Downloads the file of the open preview as its buttons do, and shows it again.
+    #[doc(hidden)]
+    pub fn test_preview_download(self: &Rc<Self>) {
+        let Some(dialog) = self.window.visible_dialog() else {
+            return;
+        };
+        let name = dialog.title().to_string();
+        dialog.close();
+        let clip = self.session.borrow().store.clips().unwrap_or_default().into_iter().find(|c| {
+            c.file.as_ref().is_some_and(|f| f.file_name == name)
+        });
+        let Some(clip) = clip else { return };
+        let this = Rc::downgrade(self);
+        self.fetch_file(
+            "clip",
+            &clip.id,
+            Box::new(move |result| {
+                println!("download of {name}: {result:?}");
+                if let Some(this) = this.upgrade() {
+                    this.test_preview_file(&name);
+                }
+            }),
+        );
+    }
+
+    /// Shows the clipboard (as its sidebar row does).
+    #[doc(hidden)]
+    pub fn test_show_clipboard(self: &Rc<Self>) {
+        self.show_clipboard();
     }
 
     /// The current list's sort as the menu shows it.
@@ -4589,6 +4959,21 @@ impl Window {
                     dialog.on_pairing(event);
                 }
             }
+            SyncEvent::FileDownloaded { id, result } => {
+                let waiting = self.pending_files.borrow_mut().remove(&id).unwrap_or_default();
+                for done in waiting {
+                    done(result.clone());
+                }
+            }
+            SyncEvent::AllFilesDownloaded(result) => {
+                if let Err(e) = &result {
+                    self.toast(&format!("Some files could not be downloaded: {e}"));
+                }
+                let waiting = std::mem::take(&mut *self.after_all_files.borrow_mut());
+                for f in waiting {
+                    f(self);
+                }
+            }
             SyncEvent::Finished(report) => {
                 self.sweep_attachments();
                 if report.changed.is_empty() {
@@ -4658,8 +5043,7 @@ impl Window {
     fn update_sync_icon(&self) {
         let status = self.sync_status.borrow();
         let configured = self.sync_account.borrow().is_some();
-        let icon = &self.sync_icon;
-        icon.set_visible(configured || *status == SyncStatus::LoggedOut);
+        let visible = configured || *status == SyncStatus::LoggedOut;
         let (name, text) = match &*status {
             SyncStatus::Syncing => ("sync-busy-symbolic", "Synchronizing…".to_owned()),
             SyncStatus::Off | SyncStatus::UpToDate(_) => {
@@ -4686,15 +5070,19 @@ impl Window {
             ),
             SyncStatus::Error(e) => ("sync-offline-symbolic", format!("Not syncing: {e}")),
         };
-        icon.set_icon_name(Some(name));
-        icon.set_tooltip_text(Some(&text));
+        // The clipboard has its own copy, so uploads of new clips show there too.
+        for icon in [&self.sync_icon, &self.clipboard.sync_icon] {
+            icon.set_visible(visible);
+            icon.set_icon_name(Some(name));
+            icon.set_tooltip_text(Some(&text));
+            if matches!(&*status, SyncStatus::Syncing) {
+                icon.add_css_class("sync-turning");
+            } else {
+                icon.remove_css_class("sync-turning");
+            }
+        }
         self.storage_banner
             .set_revealed(matches!(&*status, SyncStatus::StorageFull(_)));
-        if matches!(&*status, SyncStatus::Syncing) {
-            icon.add_css_class("sync-turning");
-        } else {
-            icon.remove_css_class("sync-turning");
-        }
         drop(status);
         self.refresh_settings_dialog();
     }

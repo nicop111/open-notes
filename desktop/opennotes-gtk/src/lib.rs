@@ -5,6 +5,7 @@ pub mod crop;
 pub mod dialogs;
 pub mod drawing;
 pub mod editor;
+pub mod file_preview;
 pub mod formula;
 pub mod images;
 pub mod settings;

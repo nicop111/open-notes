@@ -63,7 +63,11 @@ The note header has undo, redo, expand (the note fills the window, Ctrl+Shift+E)
 text options (paragraph styles, marks, lists, indentation, table, divider), attachments (image,
 file) and drawing. Tables are editable (cells, rows, columns, header row – the tools appear
 while the cursor or the pointer is in the table); drawings are stored as PNG images like on
-Android; file attachments open in the default app; clicking an image shows it full screen (Crop,
+Android; files (up to 100 MB; also dropped onto the note) show as cards with type and size, and
+a click opens a **preview**: name, type, size and date, the content of text files (`.txt`, `.md`,
+`.csv`, source code …, first megabyte), **Download** (save a copy) and **Open** (default app).
+With sync, files other than images are downloaded only when you open or download them (a
+cloud icon on the card until then); backups download them first. Clicking an image shows it full screen (Crop,
 Draw on Image, Save As…, Esc closes; the side arrows, arrow keys or the scroll wheel move through all images of
 the note); right-clicking an image sets its size (Small / Medium / Large / Full Width
 / Original Size), crops it or draws on it ("Draw on Image…": the drawing tools over the image;
@@ -75,6 +79,12 @@ plain text, in notes and clipboard snippets. **Cleanup Links** (Settings, on by 
 tracking parameters from pasted links. **Alt+Up / Alt+Down** (or the right-click menu) move a
 list item with its indented children among its siblings. The note menu has "Sort Checked
 Items" per note (Standard / Off / On).
+
+The **clipboard** holds text and files (up to 100 MB): add files with the paperclip button, by
+dropping them onto the page or with **Ctrl+V** – which pins whatever the system clipboard holds
+(text, copied files or an image) right away, unless the text field has the focus. A file card
+(thumbnail for images) opens the preview; right click offers Download…, Push to Top and Delete.
+The page shows the sync icon too, so uploads are visible.
 
 Select several notes with Ctrl/Shift-click to pin, move (also by dragging them onto a folder)
 or delete them together (right click or the Delete key). Find in note with Ctrl+F or the search

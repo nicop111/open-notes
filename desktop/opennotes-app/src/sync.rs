@@ -101,6 +101,13 @@ pub enum SyncEvent {
     ActionFailed(String),
     /// What the account stores on the server (answer to [`SyncWorker::load_storage`]).
     Storage(Result<StorageResponse, String>),
+    /// Answer to [`SyncWorker::download_file`]: `Ok(false)` = the server does not have it (yet).
+    FileDownloaded {
+        id: String,
+        result: Result<bool, String>,
+    },
+    /// Answer to [`SyncWorker::download_all_files`]: how many files were downloaded.
+    AllFilesDownloaded(Result<usize, String>),
 }
 
 fn words(passphrase: &opennotes_sync_client::opennotes_sync::keys::Passphrase) -> Vec<String> {
@@ -129,6 +136,11 @@ enum Command {
     SetAdmin(String),
     TakeOverAdmin(Zeroizing<String>),
     Regenerate,
+    DownloadFile {
+        record_type: String,
+        id: String,
+    },
+    DownloadAllFiles,
     Stop,
 }
 
@@ -372,6 +384,22 @@ impl SyncWorker {
     pub fn logout(&self) {
         let _ = self.commands.send(Command::Logout);
     }
+
+    /// Downloads a file that is not on this device (decision 0018: only images come with a
+    /// pass); `record_type` is `attachment` or `clip`. Answered with
+    /// [`SyncEvent::FileDownloaded`].
+    pub fn download_file(&self, record_type: &str, id: &str) {
+        let _ = self.commands.send(Command::DownloadFile {
+            record_type: record_type.to_owned(),
+            id: id.to_owned(),
+        });
+    }
+
+    /// Downloads every missing file (before a backup, so it is complete). Answered with
+    /// [`SyncEvent::AllFilesDownloaded`].
+    pub fn download_all_files(&self) {
+        let _ = self.commands.send(Command::DownloadAllFiles);
+    }
 }
 
 impl Drop for SyncWorker {
@@ -516,6 +544,20 @@ impl Worker {
                         self.sync();
                         self.send_devices();
                     }
+                }
+                Command::DownloadFile { record_type, id } => {
+                    let result =
+                        opennotes_sync_client::download_blob(&mut self.store, &record_type, &id)
+                            .map_err(|e| e.to_string());
+                    (self.on_event)(SyncEvent::FileDownloaded { id, result });
+                }
+                Command::DownloadAllFiles => {
+                    let result = match self.store.sync_account() {
+                        Ok(Some(_)) => opennotes_sync_client::download_all_blobs(&mut self.store)
+                            .map_err(|e| e.to_string()),
+                        _ => Ok(0),
+                    };
+                    (self.on_event)(SyncEvent::AllFilesDownloaded(result));
                 }
                 Command::Stop => break,
             }

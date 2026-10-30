@@ -177,13 +177,33 @@ fn main() -> glib::ExitCode {
                     on_phone(&phone3, |p| {
                         p.add_clip("https://example.org/sent-from-the-phone")
                             .unwrap();
+                        p.add_file_clip(
+                            b"Flight LX 318\nGate B12\nBoarding 07:35\n",
+                            "text/plain",
+                            "flight.txt",
+                            None,
+                            None,
+                        )
+                        .unwrap();
                         sync_once(p).unwrap();
                     });
                 }),
             ),
+            // Files other than images stay on the server until downloaded (decision 0018).
+            (
+                "s08c2-file-not-downloaded",
+                Box::new(|w| w.test_preview_file("flight.txt")),
+            ),
+            (
+                "s08c3-file-downloaded",
+                Box::new(|w| w.test_preview_download()),
+            ),
             (
                 "s08d-storage-full",
                 Box::new(|w| {
+                    if let Some(dialog) = w.window.visible_dialog() {
+                        dialog.close();
+                    }
                     w.test_select_sidebar("Notes");
                     w.test_sync_status(opennotes_app::sync::SyncStatus::StorageFull(0));
                 }),
