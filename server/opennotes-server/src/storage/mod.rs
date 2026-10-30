@@ -144,6 +144,14 @@ pub enum PairingField {
     Request,
 }
 
+/// What [`Storage::sweep_expired`] deleted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub records: usize,
+    /// `(account id, blob id)` of blobs whose files must be deleted.
+    pub blobs: Vec<(String, String)>,
+}
+
 /// Bytes and counts of an account's records and blobs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StorageResponseParts {
@@ -240,9 +248,10 @@ pub trait Storage: Send + Sync + 'static {
     /// Envelopes and blob ids still encrypted with a key older than `key_version`.
     fn stale(&self, account_id: &str, key_version: u32, limit: u32)
     -> StorageResult<StaleResponse>;
-    /// Deletes every record whose `expires_at` has passed and expired pairings (all accounts);
-    /// returns how many records.
-    fn sweep_expired(&self, now: i64) -> StorageResult<usize>;
+    /// Deletes every record whose `expires_at` has passed and expired pairings (all accounts),
+    /// and forgets the blobs with the ids of those records (file clips); the caller deletes their
+    /// files.
+    fn sweep_expired(&self, now: i64) -> StorageResult<Swept>;
     fn account_seq(&self, account_id: &str) -> StorageResult<i64>;
 
     /// Records a stored blob (replacing an earlier one with the same id).

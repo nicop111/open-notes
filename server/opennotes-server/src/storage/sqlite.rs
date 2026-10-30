@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use super::{
     StorageResponseParts,
     Account, Device, IncomingEnvelope, NewAccount, NewDevice, Pairing, PairingField, PairingSide,
-    Stats, Storage, StorageError, StorageResult, StoredKeyBox, envelope_from_row,
+    Stats, Storage, StorageError, StorageResult, StoredKeyBox, Swept, envelope_from_row,
 };
 
 /// Version 3 = protocol 2 (decision 0011). Older databases hold protocol 1 accounts, which
@@ -628,11 +628,6 @@ impl Storage for SqliteStorage {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let mut results = Vec::with_capacity(envelopes.len());
-            // Expired records count as missing (spec/SYNC.md, "Expiring records").
-            tx.execute(
-                "DELETE FROM records WHERE account_id = ?1 AND expires_at <= ?2",
-                params![account_id, now],
-            )?;
             for envelope in envelopes {
                 let e = match envelope {
                     Ok(e) => e,
@@ -650,9 +645,11 @@ impl Storage for SqliteStorage {
                 }
                 let current = tx
                     .query_row(
+                        // Expired records count as missing (spec/SYNC.md, "Expiring records");
+                        // the sweep deletes them and their blobs.
                         "SELECT kind, revision, key_version, server_seq, deleted, expires_at, ciphertext FROM records \
-                         WHERE account_id = ?1 AND type = ?2 AND id = ?3",
-                        params![account_id, e.record_type, e.id],
+                         WHERE account_id = ?1 AND type = ?2 AND id = ?3 AND (expires_at IS NULL OR expires_at > ?4)",
+                        params![account_id, e.record_type, e.id, now],
                         |r| {
                             Ok(envelope_from_row(
                                 e.record_type.clone(),
@@ -789,13 +786,32 @@ impl Storage for SqliteStorage {
         })
     }
 
-    fn sweep_expired(&self, now: i64) -> StorageResult<usize> {
+    fn sweep_expired(&self, now: i64) -> StorageResult<Swept> {
         self.with(|c| {
-            c.execute("DELETE FROM pairings WHERE expires_at <= ?1", [now])?;
-            c.execute(
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM pairings WHERE expires_at <= ?1", [now])?;
+            // Blobs of expired records (file clips, decision 0018) go with them.
+            let blobs = {
+                let mut stmt = tx.prepare(
+                    "SELECT b.account_id, b.id FROM blobs b JOIN records r \
+                     ON r.account_id = b.account_id AND r.id = b.id \
+                     WHERE r.expires_at IS NOT NULL AND r.expires_at <= ?1",
+                )?;
+                stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String)>>>()?
+            };
+            for (account_id, id) in &blobs {
+                tx.execute(
+                    "DELETE FROM blobs WHERE account_id = ?1 AND id = ?2",
+                    params![account_id, id],
+                )?;
+            }
+            let records = tx.execute(
                 "DELETE FROM records WHERE expires_at IS NOT NULL AND expires_at <= ?1",
                 [now],
-            )
+            )?;
+            tx.commit()?;
+            Ok(Swept { records, blobs })
         })
     }
 
@@ -1170,7 +1186,12 @@ mod tests {
         // A push based on an expired record finds nothing there.
         let (results, _) = s.push(&a.id, vec![clip("c1", 1, 300)], 150, None).unwrap();
         assert_eq!(results[0], PushResult::Conflict { current: None });
-        assert_eq!(s.sweep_expired(250).unwrap(), 1);
+        s.add_blob(&a.id, "c2", 10, 1, 1).unwrap();
+        s.add_blob(&a.id, "n", 10, 1, 1).unwrap();
+        let swept = s.sweep_expired(250).unwrap();
+        assert_eq!(swept.records, 2);
+        assert_eq!(swept.blobs, [(a.id.clone(), "c2".to_string())]);
+        assert_eq!(s.usage(&a.id).unwrap().count.blobs, 1);
         assert_eq!(ids(0), ["n"]);
     }
 

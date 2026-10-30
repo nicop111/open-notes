@@ -98,7 +98,7 @@ pub fn bootstrap_invite(state: &AppState) -> Option<String> {
 /// How often expired records (clips) are deleted for good.
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Deletes expired records periodically (pulls already hide them in between).
+/// Deletes expired records and their blobs periodically (pulls already hide them in between).
 async fn sweep_expired(state: Arc<AppState>) {
     let mut tick = tokio::time::interval(SWEEP_INTERVAL);
     let mut shutdown = state.shutdown.clone();
@@ -110,8 +110,20 @@ async fn sweep_expired(state: Arc<AppState>) {
         let st = state.clone();
         let now = auth::now_ms();
         match tokio::task::spawn_blocking(move || st.storage.sweep_expired(now)).await {
-            Ok(Ok(0)) => {}
-            Ok(Ok(n)) => tracing::debug!("deleted {n} expired records"),
+            Ok(Ok(swept)) => {
+                for (account_id, id) in &swept.blobs {
+                    if let Err(e) = state.blobs.delete(account_id, id).await {
+                        tracing::warn!("deleting the blob of an expired record: {e}");
+                    }
+                }
+                if swept.records > 0 {
+                    tracing::debug!(
+                        "deleted {} expired records, {} blobs",
+                        swept.records,
+                        swept.blobs.len()
+                    );
+                }
+            }
             Ok(Err(e)) => tracing::warn!("sweeping expired records: {e}"),
             Err(e) => tracing::warn!("sweeping expired records: {e}"),
         }

@@ -817,11 +817,18 @@ async fn push(
         )));
     }
     let incoming: Vec<_> = request.envelopes.into_iter().map(validate).collect();
-    // Attachment tombstones, to delete their blobs once accepted.
+    // Attachment and clip tombstones, to delete their blobs once accepted (a clip's blob is its
+    // file, decision 0018).
     let tombstones: Vec<Option<String>> = incoming
         .iter()
         .map(|e| match e {
-            Ok(e) if e.deleted && e.record_type == record_type::ATTACHMENT => Some(e.id.clone()),
+            Ok(e)
+                if e.deleted
+                    && (e.record_type == record_type::ATTACHMENT
+                        || e.record_type == record_type::CLIP) =>
+            {
+                Some(e.id.clone())
+            }
             _ => None,
         })
         .collect();
