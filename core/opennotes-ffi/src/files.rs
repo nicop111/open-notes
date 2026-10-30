@@ -15,7 +15,7 @@ pub fn is_text_file(mime_type: String, file_name: String) -> bool {
     files::is_text_file(&mime_type, &file_name)
 }
 
-/// Whether opening the preview downloads the file by itself (text files up to 1 MiB).
+/// Whether opening the preview downloads the file by itself (text files up to 100 KiB).
 #[uniffi::export]
 pub fn downloads_for_preview(mime_type: String, file_name: String, byte_size: i64) -> bool {
     files::downloads_for_preview(&mime_type, &file_name, byte_size.max(0) as u64)

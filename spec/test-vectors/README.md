@@ -71,7 +71,7 @@ Expected values are regenerated with the document vectors.
 `text.json`: `maxFileBytes` and `textPreviewBytes` (the core's constants), `types` of
 `{ "mimeType", "fileName", "isText" }` (`files::is_text_file`) and `contents` of
 `{ "hex", "text" }` – the text a preview shows of those bytes, `null` if they are not UTF-8
-text. `previewDownloads` of `{ "mimeType", "fileName", "byteSize", "downloads" }`: whether
+text. `previewDownloadBytes` (the core's constant) and `previewDownloads` of `{ "mimeType", "fileName", "byteSize", "downloads" }`: whether
 opening the preview downloads the file by itself (`files::downloads_for_preview`, decision 0019).
 Regenerated with the document vectors.
 

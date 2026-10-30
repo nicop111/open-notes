@@ -1,7 +1,7 @@
 //! The preview of a file in a note or on the clipboard (spec/FORMAT.md, "Files"; decision 0018):
 //! its name, type, size and date, the content of text files, and "Download" (save a copy) and
 //! "Open". With sync, files other than images are only on this device once downloaded; both
-//! buttons fetch them first, and text files up to 1 MiB are fetched as the preview opens.
+//! buttons fetch them first, and text files up to 100 KB are fetched as the preview opens.
 //!
 //! The dialog only shows and asks: loading, fetching, saving and opening are the window's
 //! callbacks ([`Actions`]).

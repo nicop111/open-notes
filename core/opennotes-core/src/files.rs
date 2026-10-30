@@ -4,6 +4,9 @@
 /// Largest file (attachment or clip file) in bytes: 100 MiB, the server's default blob limit.
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Largest text file that downloads by itself when its preview opens (decision 0019): 100 KiB.
+pub const PREVIEW_DOWNLOAD_BYTES: u64 = 100 * 1024;
+
 /// Most bytes of a text file a preview shows.
 pub const TEXT_PREVIEW_BYTES: usize = 1024 * 1024;
 
@@ -142,10 +145,9 @@ pub fn is_text_file(mime_type: &str, file_name: &str) -> bool {
 }
 
 /// Whether opening the preview downloads the file by itself (decision 0019): text files up to
-/// [`TEXT_PREVIEW_BYTES`] – small, and the preview shows all of them. Other files wait for
-/// "Download".
+/// [`PREVIEW_DOWNLOAD_BYTES`]. Other files wait for "Download".
 pub fn downloads_for_preview(mime_type: &str, file_name: &str, byte_size: u64) -> bool {
-    byte_size <= TEXT_PREVIEW_BYTES as u64 && is_text_file(mime_type, file_name)
+    byte_size <= PREVIEW_DOWNLOAD_BYTES && is_text_file(mime_type, file_name)
 }
 
 /// What a preview shows of a text file.
@@ -203,8 +205,8 @@ mod tests {
 
     #[test]
     fn small_text_files_download_for_the_preview() {
-        assert!(downloads_for_preview("text/plain", "a.txt", 1024 * 1024));
-        assert!(!downloads_for_preview("text/plain", "a.txt", 1024 * 1024 + 1));
+        assert!(downloads_for_preview("text/plain", "a.txt", PREVIEW_DOWNLOAD_BYTES));
+        assert!(!downloads_for_preview("text/plain", "a.txt", PREVIEW_DOWNLOAD_BYTES + 1));
         assert!(!downloads_for_preview("application/pdf", "a.pdf", 10));
     }
 

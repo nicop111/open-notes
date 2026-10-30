@@ -1,6 +1,6 @@
 # 0019 – Small text files download for the preview
 
-- Status: decided (requested by the owner, size chosen by Claude)
+- Status: decided (requested by the owner, who also set the size)
 - Date: 2026-10-30
 
 ## Context
@@ -11,11 +11,11 @@ read a few lines. The owner asked for text files to download automatically for t
 
 ## Decision
 
-- Opening the preview of a **text file** (FORMAT.md, "Files") of at most **1 MiB** that is not
-  on the device downloads it right away and shows its content. 1 MiB is what the preview shows
-  anyway, so a bigger download would be wasted on it.
+- Opening the preview of a **text file** (FORMAT.md, "Files") of at most **100 KiB**
+  (`PREVIEW_DOWNLOAD_BYTES`) that is not on the device downloads it right away and shows its
+  content. Bigger text files wait for "Download" like every other file.
 - The rule is `files::downloads_for_preview(mimeType, fileName, byteSize)` in the core, checked
-  by the `files` vectors (`previewDownloads`).
+  by the `files` vectors (`previewDownloadBytes`, `previewDownloads`).
 - Sync passes still download images only; this happens only when a preview opens.
 
 ## Consequences

@@ -107,7 +107,7 @@ fun fileDetails(context: android.content.Context, name: String, mimeType: String
  * The preview of a file (spec/FORMAT.md, "Files"): name, type, size and date, the content of
  * text files (first megabyte), "Download" (save a copy with the system's file picker) and
  * "Open" (another app). With sync, files other than images are on the phone only once
- * downloaded; both buttons fetch them first, and text files up to 1 MB as the preview opens.
+ * downloaded; both buttons fetch them first, and text files up to 100 KB as the preview opens.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

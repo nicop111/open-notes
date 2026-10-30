@@ -75,7 +75,7 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **File previews**: tapping a file (in a note or on the clipboard) shows its name, type, size and
   date, the content of text files, and *Open* / *Download* (save a copy). Files are limited to
   100 MB. With sync, files other than images are downloaded only when you open or download them
-  (a cloud icon shows they are not on the phone yet) – text files up to 1 MB as soon as their
+  (a cloud icon shows they are not on the phone yet) – text files up to 100 KB as soon as their
   preview opens; backups download them first
 - Export/import of all data, either as an `.onbackup` file encrypted with a password chosen for
   that export, or a plain `.zip` (documented formats)
