@@ -47,7 +47,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val settings by app.settings.settings.collectAsStateWithLifecycle(Settings())
             val start by app.startState.collectAsStateWithLifecycle()
-            OpenNotesTheme(themeMode = settings.themeMode, dynamicColor = settings.dynamicColor) {
+            OpenNotesTheme(themeMode = settings.themeMode, colorTheme = settings.colorTheme, dynamicColor = settings.dynamicColor) {
                 when (val state = start) {
                     StartState.Ready -> AppNavigation(openNoteRequests = openRequests.receiveAsFlow())
                     else -> StartScreen(state, onStartOver = app::startOver)

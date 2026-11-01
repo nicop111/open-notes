@@ -66,6 +66,22 @@ import com.example.opennotes.ui.common.SetPasswordDialog
 import com.example.opennotes.ui.folders.GroupedCard
 import com.example.opennotes.ui.folders.SectionHeader
 import com.example.opennotes.ui.sync.describe
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.example.opennotes.ui.theme.ColorThemes
+import com.example.opennotes.ui.theme.colorTheme
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -160,6 +176,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                             ) { Text(mode.name) }
                         }
                     }
+                }
+                ColorThemeRow(settings.colorTheme, enabled = !settings.dynamicColor) { id ->
+                    scope.launch { repo.setColorTheme(id) }
                 }
                 SwitchRow("Dynamic color", "Use colors from your wallpaper", settings.dynamicColor) {
                     scope.launch { repo.setDynamicColor(it) }
@@ -451,6 +470,40 @@ fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boo
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { onChange(!checked) },
     )
+}
+
+/** The color themes of design/palette.json as round swatches; off while dynamic color is on. */
+@Composable
+private fun ColorThemeRow(selected: String, enabled: Boolean, onSelect: (String) -> Unit) {
+    val current = colorTheme(selected)
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).alpha(if (enabled) 1f else 0.38f)) {
+        Text("Color", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            if (enabled) current.name else "Off while dynamic color is on",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ColorThemes.forEach { theme ->
+                val chosen = theme.id == current.id
+                val scheme = if (dark) theme.dark else theme.light
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .border(2.dp, if (chosen) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(scheme.primary)
+                        .selectable(selected = chosen, enabled = enabled, role = Role.RadioButton) { onSelect(theme.id) }
+                        .semantics { contentDescription = theme.name },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (chosen) Icon(Icons.Filled.Check, contentDescription = null, tint = scheme.onPrimary, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

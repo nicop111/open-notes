@@ -24,7 +24,9 @@ enum class NotesLayout { List, Gallery }
  */
 data class Settings(
     val themeMode: ThemeMode = ThemeMode.System,
-    /** Wallpaper colors instead of the shared palette (design/palette.json); opt-in. */
+    /** Color theme: an id from design/palette.json ("amber", "ocean", …); "" or unknown ids get the default. */
+    val colorTheme: String = "",
+    /** Wallpaper colors instead of the color theme; opt-in. */
     val dynamicColor: Boolean = false,
     val layout: NotesLayout = NotesLayout.List,
     /** Folders whose subfolders are shown on the folders screen. */
@@ -40,6 +42,7 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val theme = stringPreferencesKey("theme")
+        val colorTheme = stringPreferencesKey("color_theme")
         val dynamicColor = booleanPreferencesKey("dynamic_color")
         val layout = stringPreferencesKey("layout")
         val expandedFolders = stringSetPreferencesKey("expanded_folders")
@@ -53,6 +56,7 @@ class SettingsRepository(private val context: Context) {
         val defaults = Settings()
         return Settings(
             themeMode = enumOr(this[Keys.theme], defaults.themeMode),
+            colorTheme = this[Keys.colorTheme] ?: defaults.colorTheme,
             dynamicColor = this[Keys.dynamicColor] ?: defaults.dynamicColor,
             layout = enumOr(this[Keys.layout], defaults.layout),
             expandedFolderIds = this[Keys.expandedFolders] ?: defaults.expandedFolderIds,
@@ -62,6 +66,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setThemeMode(value: ThemeMode) = context.dataStore.edit { it[Keys.theme] = value.name }
+    suspend fun setColorTheme(id: String) = context.dataStore.edit { it[Keys.colorTheme] = id }
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
     suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }

@@ -9,12 +9,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import com.example.opennotes.data.settings.ThemeMode
 
-// The colors come from the shared palette of all Open Notes apps (design/palette.json), generated
+// The colors come from the color themes of all Open Notes apps (design/palette.json), generated
 // into `Palette.kt` at build time. Dynamic color (from the wallpaper) is an opt-in setting.
+
+/** The theme with this id; unknown ids (and "") get the default theme. */
+fun colorTheme(id: String): ColorTheme =
+    ColorThemes.firstOrNull { it.id == id } ?: ColorThemes.first { it.id == DEFAULT_COLOR_THEME }
 
 @Composable
 fun OpenNotesTheme(
     themeMode: ThemeMode = ThemeMode.System,
+    colorTheme: String = DEFAULT_COLOR_THEME,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -28,8 +33,8 @@ fun OpenNotesTheme(
     val colors: ColorScheme = when {
         dynamicColor && dark -> dynamicDarkColorScheme(context)
         dynamicColor -> dynamicLightColorScheme(context)
-        dark -> PaletteDark
-        else -> PaletteLight
+        dark -> colorTheme(colorTheme).dark
+        else -> colorTheme(colorTheme).light
     }
     MaterialTheme(colorScheme = colors, typography = AppTypography, content = content)
 }

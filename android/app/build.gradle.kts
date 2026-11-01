@@ -143,7 +143,7 @@ abstract class CargoNdkTask : DefaultTask() {
     }
 }
 
-// The shared color palette of all Open Notes apps (design/palette.json) as Compose color schemes.
+// The color themes of all Open Notes apps (design/palette.json) as Compose color schemes.
 abstract class GeneratePaletteTask : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -156,22 +156,35 @@ abstract class GeneratePaletteTask : DefaultTask() {
     fun generate() {
         @Suppress("UNCHECKED_CAST")
         val json = groovy.json.JsonSlurper().parse(palette.get().asFile) as Map<String, Any>
+        val default = json.getValue("default") as String
 
-        fun scheme(name: String, builder: String): String {
+        @Suppress("UNCHECKED_CAST")
+        val themes = json.getValue("themes") as List<Map<String, Any>>
+        require(themes.any { it["id"] == default }) { "default theme $default is missing" }
+
+        fun scheme(theme: Map<String, Any>, name: String, builder: String): String {
             @Suppress("UNCHECKED_CAST")
-            val roles = json.getValue(name) as Map<String, String>
-            val args = roles.entries.joinToString("\n") { (role, hex) -> "    $role = Color(0xFF${hex.removePrefix("#")})," }
-            return "internal val Palette${name.replaceFirstChar(Char::uppercase)} = $builder(\n$args\n)\n"
+            val roles = theme.getValue(name) as Map<String, String>
+            val args = roles.entries.joinToString("\n") { (role, hex) -> "            $role = Color(0xFF${hex.removePrefix("#")})," }
+            return "        $name = $builder(\n$args\n        ),\n"
+        }
+        val entries = themes.joinToString("") { theme ->
+            "    ColorTheme(\n        id = \"${theme["id"]}\",\n        name = \"${theme["name"]}\",\n" +
+                scheme(theme, "light", "lightColorScheme") + scheme(theme, "dark", "darkColorScheme") + "    ),\n"
         }
         val file = outputDir.get().file("com/example/opennotes/ui/theme/Palette.kt").asFile
         file.parentFile.mkdirs()
         file.writeText(
             "// Generated from design/palette.json by the generatePalette task. Do not edit.\n" +
                 "package com.example.opennotes.ui.theme\n\n" +
+                "import androidx.compose.material3.ColorScheme\n" +
                 "import androidx.compose.material3.darkColorScheme\n" +
                 "import androidx.compose.material3.lightColorScheme\n" +
                 "import androidx.compose.ui.graphics.Color\n\n" +
-                scheme("light", "lightColorScheme") + "\n" + scheme("dark", "darkColorScheme"),
+                "/** A color theme with its light and dark scheme; [id] is stored in the settings, never renamed. */\n" +
+                "class ColorTheme(val id: String, val name: String, val light: ColorScheme, val dark: ColorScheme)\n\n" +
+                "const val DEFAULT_COLOR_THEME = \"$default\"\n\n" +
+                "val ColorThemes: List<ColorTheme> = listOf(\n$entries)\n",
         )
     }
 }

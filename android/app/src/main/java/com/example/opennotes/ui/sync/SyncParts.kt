@@ -44,15 +44,17 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.opennotes.ffi.qrMatrix
-import com.example.opennotes.ui.theme.PaletteLight
+import com.example.opennotes.ui.theme.DEFAULT_COLOR_THEME
+import com.example.opennotes.ui.theme.colorTheme
 import kotlinx.coroutines.delay
 
 /** A QR code, always dark on light (palette colors), with a quiet zone. */
 @Composable
 fun QrCode(payload: String, size: Dp = 240.dp) {
     val matrix = remember(payload) { runCatching { qrMatrix(payload) }.getOrNull() } ?: return
-    val dark = PaletteLight.onSurface
-    val light = PaletteLight.surfaceContainerLowest
+    val palette = colorTheme(DEFAULT_COLOR_THEME).light
+    val dark = palette.onSurface
+    val light = palette.surfaceContainerLowest
     Canvas(
         Modifier
             .size(size)
