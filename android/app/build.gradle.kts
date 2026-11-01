@@ -19,14 +19,14 @@ android {
         applicationId = "com.example.opennotes"
         minSdk = 35
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
-        // The commit the app is built from, shown in Settings → About ("-dirty": uncommitted changes).
-        val commit = providers.exec {
-            commandLine("git", "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*")
+        // Versions of all Open Notes builds come from scripts/version.sh (decision 0020): the name
+        // is v<commit date>-<hash>[-dirty], the code the commit time in minutes.
+        fun version(vararg args: String) = providers.exec {
+            commandLine("sh", rootDir.resolve("../scripts/version.sh").path, *args)
             isIgnoreExitValue = true
-        }.standardOutput.asText.map { it.trim().ifEmpty { "unknown" } }.getOrElse("unknown")
-        buildConfigField("String", "COMMIT", "\"$commit\"")
+        }.standardOutput.asText.map { it.trim() }.getOrElse("")
+        versionCode = version("code").toIntOrNull()?.takeIf { it > 0 } ?: 1
+        versionName = version().ifEmpty { "unknown" }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -202,6 +202,7 @@ val cargoNdk = tasks.register<CargoNdkTask>("cargoNdk") {
     rustSources.from(
         monorepoRoot.dir("core/opennotes-core"), monorepoRoot.dir("core/opennotes-ffi"), monorepoRoot.dir("core/opennotes-math"),
         monorepoRoot.dir("core/opennotes-sync"), monorepoRoot.dir("core/opennotes-sync-client"),
+        monorepoRoot.dir("core/opennotes-version"),
         monorepoRoot.file("Cargo.toml"), monorepoRoot.file("Cargo.lock"),
     )
     ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
