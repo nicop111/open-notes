@@ -1,8 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store", "core/opennotes-math", "core/opennotes-sync", "core/opennotes-sync-client", "desktop/opennotes-app", "desktop/opennotes-gtk", "server/opennotes-server"]
+members = ["core/opennotes-core", "core/opennotes-ffi", "core/opennotes-wasm", "core/opennotes-store", "core/opennotes-math", "core/opennotes-sync", "core/opennotes-sync-client", "core/opennotes-version", "desktop/opennotes-app", "desktop/opennotes-gtk", "server/opennotes-server"]
 
 [workspace.package]
+# Not the app version: builds and releases are versioned by scripts/version.sh (decision 0020,
+# `opennotes_version::VERSION`).
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
@@ -15,6 +17,7 @@ opennotes-store = { path = "core/opennotes-store" }
 opennotes-math = { path = "core/opennotes-math" }
 opennotes-sync = { path = "core/opennotes-sync" }
 opennotes-sync-client = { path = "core/opennotes-sync-client" }
+opennotes-version = { path = "core/opennotes-version" }
 opennotes-app = { path = "desktop/opennotes-app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

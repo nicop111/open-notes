@@ -9,13 +9,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-version=$(git describe --tags --always --dirty)
+version=$(scripts/version.sh)
 platform=${1:-linux/amd64}
 name=open-notes-server-$version
 out=server/dist/$name
 
 echo "Building open-notes-server:$version for $platform …"
-docker build --platform "$platform" -f server/Dockerfile \
+docker build --platform "$platform" -f server/Dockerfile --build-arg OPENNOTES_VERSION="$version" \
     -t "open-notes-server:$version" -t open-notes-server:latest .
 
 rm -rf "$out" "$out.tar.gz"

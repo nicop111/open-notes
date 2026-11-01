@@ -11,7 +11,7 @@ use opennotes_server::storage::{SqliteStorage, Storage};
 use opennotes_server::{api, blobs};
 
 #[derive(Parser)]
-#[command(name = "opennotes-server", version, about = "Open Notes sync server")]
+#[command(name = "opennotes-server", version = opennotes_version::VERSION, about = "Open Notes sync server")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

@@ -1,0 +1,10 @@
+[package]
+name = "opennotes-version"
+description = "The version of Open Notes builds (scripts/version.sh, decision 0020)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

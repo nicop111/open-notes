@@ -442,7 +442,7 @@ fn show_about(app: &adw::Application) {
     let about = adw::AboutDialog::builder()
         .application_name("Open Notes")
         .application_icon("accessories-text-editor")
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(opennotes_version::VERSION)
         .comments("Notes that stay encrypted on your devices.")
         .developer_name("Open Notes contributors")
         .build();

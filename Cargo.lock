@@ -2299,6 +2299,7 @@ dependencies = [
  "opennotes-app",
  "opennotes-math",
  "opennotes-server",
+ "opennotes-version",
  "serde_json",
  "zeroize",
 ]
@@ -2326,6 +2327,7 @@ dependencies = [
  "hmac 0.13.0",
  "opennotes-core",
  "opennotes-sync",
+ "opennotes-version",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2385,6 +2387,7 @@ dependencies = [
  "opennotes-server",
  "opennotes-store",
  "opennotes-sync",
+ "opennotes-version",
  "rustls",
  "serde",
  "serde_json",
@@ -2395,6 +2398,10 @@ dependencies = [
  "webpki-roots 1.0.9",
  "zeroize",
 ]
+
+[[package]]
+name = "opennotes-version"
+version = "0.1.0"
 
 [[package]]
 name = "opennotes-wasm"

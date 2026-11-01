@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the desktop client as a Debian package: target/debian/open-notes_<version>_<arch>.deb
+# Builds the desktop client as a Debian package: target/debian/open-notes-<version>-<arch>.deb
+# (version from scripts/version.sh, e.g. v20261101-adecb1a)
 # Usage: desktop/packaging/build-deb.sh   (from anywhere; needs cargo, dpkg-deb, dpkg-shlibdeps)
 set -eu
 
@@ -10,8 +11,9 @@ PATH="$HOME/.cargo/bin:$PATH"
 
 cd "$ROOT"
 cargo build --release --locked -p opennotes-gtk
-VERSION=$(cargo metadata --no-deps --format-version 1 \
-  | sed -n 's/.*"name":"opennotes-gtk","version":"\([^"]*\)".*/\1/p')
+VERSION=$("$ROOT/scripts/version.sh")
+# Debian versions start with a digit: 20261101-adecb1a.
+DEB_VERSION=${VERSION#v}
 ARCH=$(dpkg --print-architecture)
 
 OUT="$ROOT/target/debian"
@@ -32,7 +34,7 @@ DEPENDS=$(cd "$WORK" && dpkg-shlibdeps --warnings=0 -O "$PKG/usr/bin/open-notes"
 mkdir -p "$PKG/DEBIAN"
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: open-notes
-Version: $VERSION
+Version: $DEB_VERSION
 Architecture: $ARCH
 Maintainer: nicop111 <82090042+nicop111@users.noreply.github.com>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
@@ -46,4 +48,4 @@ Description: Encrypted, offline-first notes (GTK 4 / libadwaita)
  them end to end encrypted with a self-hosted Open Notes server.
 CONTROL
 
-dpkg-deb --root-owner-group --build "$PKG" "$OUT/open-notes_${VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build "$PKG" "$OUT/open-notes-${VERSION}-${ARCH}.deb"

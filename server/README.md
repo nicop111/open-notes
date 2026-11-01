@@ -41,7 +41,8 @@ The VPS compiles nothing. On your computer (Docker needed), from the repository 
 
 ```bash
 server/package.sh                    # builds for linux/amd64; for an ARM VPS: server/package.sh linux/arm64
-# → server/dist/open-notes-server-<version>.tar.gz (image + compose file + Caddyfile + INSTALL.md)
+# → server/dist/open-notes-server-<version>.tar.gz (image + compose file + Caddyfile + INSTALL.md),
+#   <version> = scripts/version.sh, e.g. v20261101-adecb1a (decision 0020)
 scp server/dist/open-notes-server-<version>.tar.gz you@your-vps:
 ```
 
@@ -113,7 +114,7 @@ Environment variables, set in `.env` for Docker Compose:
 | Logs | `docker compose logs -f opennotes` |
 | Health | `curl https://notes.example.org/healthz` → `ok` |
 | Metrics (Prometheus) | `docker compose exec caddy wget -qO- http://opennotes:8080/metrics` |
-| Update | Option A: load the new image, set `OPENNOTES_VERSION` in `.env`, `docker compose up -d`; Option B: `git pull && docker compose up -d --build` |
+| Update | Option A: load the new image, set `OPENNOTES_VERSION` in `.env`, `docker compose up -d`; Option B: `git pull && OPENNOTES_VERSION=$(../scripts/version.sh) docker compose up -d --build` |
 
 - **Backups:** a backup is a consistent copy of the database plus the blobs, and it is end-to-end
   encrypted. Nobody can read it without the users' devices or recovery passphrases, so it can be

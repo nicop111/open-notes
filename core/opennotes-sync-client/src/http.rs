@@ -27,7 +27,7 @@ impl HttpClient {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(120)))
-            .user_agent(concat!("open-notes/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("open-notes/{}", opennotes_version::VERSION))
             .build()
             .into();
         HttpClient {

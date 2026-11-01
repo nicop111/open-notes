@@ -13,6 +13,10 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
+      # Shown by the server (`/v1/info`, --version):
+      # OPENNOTES_VERSION=$(../scripts/version.sh) docker compose up -d --build
+      args:
+        OPENNOTES_VERSION: ${OPENNOTES_VERSION:-unknown}
     environment:
       OPENNOTES_PUBLIC_URL: https://${OPENNOTES_DOMAIN:?set OPENNOTES_DOMAIN in .env}
       OPENNOTES_REGISTRATION: ${OPENNOTES_REGISTRATION:-invite}

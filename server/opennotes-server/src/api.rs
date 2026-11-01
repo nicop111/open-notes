@@ -253,7 +253,7 @@ async fn metrics(State(state): AppStateRef) -> ApiResult<Response> {
 async fn info(State(state): AppStateRef) -> Json<InfoResponse> {
     Json(InfoResponse {
         protocol: opennotes_sync::PROTOCOL_VERSION,
-        server: format!("opennotes-server {}", env!("CARGO_PKG_VERSION")),
+        server: format!("opennotes-server {}", opennotes_version::VERSION),
         registration: state.config.registration.as_str().into(),
     })
 }

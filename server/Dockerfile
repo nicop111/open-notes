@@ -6,6 +6,9 @@
 FROM rust:1-alpine AS build
 RUN apk add --no-cache build-base
 WORKDIR /src
+# The build context has no .git: the version (scripts/version.sh) comes in as a build argument,
+# e.g. --build-arg OPENNOTES_VERSION=v20261101-adecb1a (server/package.sh sets it).
+ARG OPENNOTES_VERSION=unknown
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \

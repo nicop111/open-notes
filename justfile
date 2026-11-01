@@ -78,13 +78,18 @@ desktop-tour out_dir="target/tour":
     dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
         target/debug/examples/tour {{out_dir}}
 
-# Build the Debian package (target/debian/open-notes_<version>_<arch>.deb)
+# Print the version of builds from the current tree: v<commit date>-<hash>[-dirty] (decision 0020)
+version:
+    @scripts/version.sh
+
+# Build the Debian package (target/debian/open-notes-<version>-<arch>.deb)
 deb:
     desktop/packaging/build-deb.sh
 
-# Build the Debian package and install it (reinstalls: every build has the same version number)
+# Build the Debian package and install it (reinstalls and allows going back: builds of one day
+# are ordered by their hash, not by time)
 install-deb: deb
-    sudo apt install --reinstall ./target/debian/open-notes_*.deb
+    sudo apt install --reinstall --allow-downgrades "./target/debian/open-notes-$(scripts/version.sh)-$(dpkg --print-architecture).deb"
 
 # ── Android ──────────────────────────────────────────────────────────────────
 
@@ -93,7 +98,7 @@ apk:
     {{gradle}} :app:assembleRelease
     cd android && ./gradlew --stop >/dev/null
     cd android && mkdir -p dist && \
-        out="dist/open-notes-$(git describe --tags --always)-release.apk" && \
+        out="dist/open-notes-$(../scripts/version.sh)-release.apk" && \
         "$(ls -d {{sdk}}/build-tools/*/ | sort -V | tail -1)apksigner" sign \
             --ks ~/.android/debug.keystore --ks-pass pass:android \
             --out "$out" app/build/outputs/apk/release/app-release-unsigned.apk && \
@@ -133,6 +138,29 @@ server data_dir="/tmp/opennotes-server" port="18080":
 # Package the server for a VPS (Docker image + compose files → server/dist/); platform e.g. linux/arm64
 server-package platform="linux/amd64":
     server/package.sh {{platform}}
+
+# ── Release ──────────────────────────────────────────────────────────────────
+
+# Publish the current commit on GitHub: tag v<date>-<hash>, push, and a release with the APK, the
+# .deb and the server package (needs a clean tree on master, docker and gh after `gh auth login`)
+release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(scripts/version.sh)
+    case "$v" in *-dirty|unknown) echo "Commit your changes first ($v)" >&2; exit 1;; esac
+    [ "$(git branch --show-current)" = master ] || { echo "Releases come from master" >&2; exit 1; }
+    for tool in gh docker; do
+        command -v "$tool" >/dev/null || { echo "$tool is missing" >&2; exit 1; }
+    done
+    gh auth status >/dev/null
+    just deb apk server-package
+    deb="target/debian/open-notes-$v-$(dpkg --print-architecture).deb"
+    apk="android/dist/open-notes-$v-release.apk"
+    server="server/dist/open-notes-server-$v.tar.gz"
+    ls "$deb" "$apk" "$server" >/dev/null
+    git rev-parse -q --verify "refs/tags/$v" >/dev/null || git tag -a "$v" -m "Open Notes $v"
+    git push origin master "$v"
+    gh release create "$v" --title "Open Notes $v" --generate-notes "$deb" "$apk" "$server"
 
 # ── Housekeeping ─────────────────────────────────────────────────────────────
 
