@@ -496,9 +496,44 @@ fn main() -> glib::ExitCode {
                 Box::new(|w| w.test_action_with("theme", "light")),
             ),
             (
+                "05d-color-ocean",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.dialog.close();
+                    }
+                    w.test_action("settings");
+                    w.test_action_with("color-theme", "ocean");
+                }),
+            ),
+            (
+                "05e-color-rose-dark",
+                Box::new(|w| {
+                    w.test_action_with("theme", "dark");
+                    w.test_action_with("color-theme", "rose");
+                }),
+            ),
+            (
+                "05f-color-forest-light",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.dialog.close();
+                    }
+                    w.test_action_with("theme", "light");
+                    w.test_action_with("color-theme", "forest");
+                }),
+            ),
+            (
+                "05g-color-lavender-dark",
+                Box::new(|w| {
+                    w.test_action_with("theme", "dark");
+                    w.test_action_with("color-theme", "lavender");
+                }),
+            ),
+            (
                 "06-medium-width",
                 Box::new(|w| {
                     w.test_action_with("theme", "system");
+                    w.test_action_with("color-theme", "amber");
                     if let Some(dialog) = w.test_settings_dialog() {
                         dialog.dialog.close();
                     }

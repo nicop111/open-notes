@@ -46,10 +46,19 @@ fn main() {
         serde_json::from_str(&std::fs::read_to_string(palette_path).expect("design/palette.json"))
             .expect("valid palette JSON");
 
-    // One block of custom properties per scheme: every role plus the desktop roles, resolved.
-    let block = |scheme: &str| -> String {
-        let roles = palette[scheme].as_object().expect("roles");
-        let mut css = String::new();
+    let themes = palette["themes"].as_array().expect("themes");
+    let default = palette["default"].as_str().expect("default theme");
+    assert!(
+        themes.iter().any(|t| t["id"] == default),
+        "default theme {default} is missing"
+    );
+
+    // One block of custom properties per theme and scheme: every role plus the desktop roles,
+    // resolved, and the swatches of all themes for the settings dialog.
+    let block = |theme: &serde_json::Value, scheme: &str| -> String {
+        let roles = theme[scheme].as_object().expect("roles");
+        let mut css =
+            String::from("/* Generated from design/palette.json. Do not edit. */\n:root {\n");
         for (role, value) in roles {
             writeln!(
                 css,
@@ -74,38 +83,71 @@ fn main() {
             )
             .unwrap();
         }
+        css += "}\n";
+        for other in themes {
+            writeln!(
+                css,
+                ".theme-swatch.theme-{} {{ background-color: {}; }}",
+                other["id"].as_str().unwrap(),
+                other[scheme]["primary"].as_str().unwrap()
+            )
+            .unwrap();
+        }
         css
     };
-    let css = |scheme: &str| {
-        format!(
-            "/* Generated from design/palette.json. Do not edit. */\n:root {{\n{}}}\n",
-            block(scheme)
-        )
-    };
 
-    // Colors needed outside CSS (text view tags, the pairing QR code).
-    let hex = |scheme: &str, role: &str| palette[scheme][role].as_str().unwrap().to_owned();
-    let mut rust = String::from("// Generated from design/palette.json. Do not edit.\n");
-    for (name, role) in [
-        ("PRIMARY", "primary"),
-        ("ON_PRIMARY", "onPrimary"),
-        ("PRIMARY_CONTAINER", "primaryContainer"),
-        ("ON_SURFACE", "onSurface"),
-        ("SURFACE_CONTAINER_LOWEST", "surfaceContainerLowest"),
-        ("SURFACE_CONTAINER_HIGHEST", "surfaceContainerHighest"),
-        ("TERTIARY", "tertiary"),
-    ] {
-        for scheme in ["light", "dark"] {
-            rust += &format!(
-                "pub const {}_{name}: &str = {:?};\n",
-                scheme.to_uppercase(),
-                hex(scheme, role)
-            );
-        }
+    // Per theme: the CSS blocks and the colors needed outside CSS (text view tags, the pairing
+    // QR code).
+    let roles = [
+        ("primary", "primary"),
+        ("on_primary", "onPrimary"),
+        ("primary_container", "primaryContainer"),
+        ("on_surface", "onSurface"),
+        ("surface_container_lowest", "surfaceContainerLowest"),
+        ("surface_container_highest", "surfaceContainerHighest"),
+        ("tertiary", "tertiary"),
+    ];
+    let mut rust = String::from(
+        "// Generated from design/palette.json. Do not edit.\n\n\
+         /// The colors of one theme's light or dark scheme.\n\
+         pub struct Scheme {\n",
+    );
+    for (field, _) in roles {
+        writeln!(rust, "    pub {field}: &'static str,").unwrap();
     }
+    rust += "    /// The `--palette-*` custom properties and the swatches.\n    pub css: &'static str,\n}\n\n";
+    rust += "/// A color theme with its light and dark scheme.\npub struct Theme {\n    /// Stored in `settings.json`; never renamed.\n    pub id: &'static str,\n    pub name: &'static str,\n    pub light: Scheme,\n    pub dark: Scheme,\n}\n\n";
+    writeln!(rust, "pub const DEFAULT_THEME: &str = {default:?};\n").unwrap();
+    rust += "pub static THEMES: &[Theme] = &[\n";
+    for theme in themes {
+        writeln!(
+            rust,
+            "    Theme {{\n        id: {:?},\n        name: {:?},",
+            theme["id"].as_str().unwrap(),
+            theme["name"].as_str().unwrap()
+        )
+        .unwrap();
+        for scheme in ["light", "dark"] {
+            writeln!(rust, "        {scheme}: Scheme {{").unwrap();
+            for (field, role) in roles {
+                writeln!(
+                    rust,
+                    "            {field}: {:?},",
+                    theme[scheme][role].as_str().expect(role)
+                )
+                .unwrap();
+            }
+            writeln!(
+                rust,
+                "            css: {:?},\n        }},",
+                block(theme, scheme)
+            )
+            .unwrap();
+        }
+        rust += "    },\n";
+    }
+    rust += "];\n";
 
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    std::fs::write(out.join("palette-light.css"), css("light")).unwrap();
-    std::fs::write(out.join("palette-dark.css"), css("dark")).unwrap();
     std::fs::write(out.join("palette.rs"), rust).unwrap();
 }

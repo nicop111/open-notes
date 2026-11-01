@@ -1,8 +1,9 @@
 //! The settings dialog, laid out like the Android app's settings screen: appearance, notes,
 //! clipboard, sync, backup and about (with what is encrypted where).
 //!
-//! Every preference is a stateful window action (`win.theme`, `win.zoom`, `win.start-with-title`,
-//! `win.sort-checked`, `win.clean-links`, `win.subfolder-notes`, `win.clip-lifetime`); the rows
+//! Every preference is a stateful window action (`win.theme`, `win.color-theme`, `win.zoom`,
+//! `win.start-with-title`, `win.sort-checked`, `win.clean-links`, `win.subfolder-notes`,
+//! `win.clip-lifetime`); the rows
 //! read and change those, so menus, shortcuts and this dialog always agree. [`SettingsDialog::refresh`] puts
 //! changes made elsewhere (another device, Ctrl+plus, sync status) back into the rows.
 
@@ -56,6 +57,9 @@ const SYNC_OFF: &str = "Keep your notes in sync with your other devices – end-
 pub struct SettingsDialog {
     pub dialog: adw::PreferencesDialog,
     theme: adw::ComboRow,
+    /// One round button per color theme of design/palette.json, in its order.
+    colors: Vec<gtk::ToggleButton>,
+    color_row: adw::ActionRow,
     text_size: adw::ComboRow,
     start_with_title: adw::SwitchRow,
     sort_checked: adw::SwitchRow,
@@ -119,6 +123,32 @@ fn info_row(icon: &str, title: &str, summary: &str, text: &str) -> adw::Expander
     row
 }
 
+/// The color themes as round swatches (like GNOME's accent colors); the generated palette CSS
+/// paints them (`theme-swatch theme-<id>`).
+fn color_row() -> (adw::ActionRow, Vec<gtk::ToggleButton>) {
+    let row = adw::ActionRow::builder().title("Color").build();
+    let swatches = gtk::Box::builder()
+        .spacing(10)
+        .valign(gtk::Align::Center)
+        .build();
+    let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
+    for theme in crate::palette::THEMES {
+        let button = gtk::ToggleButton::builder()
+            .tooltip_text(theme.name)
+            .valign(gtk::Align::Center)
+            .css_classes(["theme-swatch", &format!("theme-{}", theme.id)])
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(theme.name)]);
+        if let Some(first) = buttons.first() {
+            button.set_group(Some(first));
+        }
+        swatches.append(&button);
+        buttons.push(button);
+    }
+    row.add_suffix(&swatches);
+    (row, buttons)
+}
+
 fn action_state(window: &Window, name: &str) -> Option<glib::Variant> {
     window.window.action_state(name)
 }
@@ -141,9 +171,11 @@ impl SettingsDialog {
 
         let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
         let theme = combo("Style", THEMES.map(|(_, label)| label));
+        let (color_row, colors) = color_row();
         let text_size = combo("Text Size", TEXT_SIZES.map(|(_, label)| label));
         text_size.set_subtitle("Ctrl+plus, Ctrl+minus or Ctrl+scroll in a note");
         appearance.add(&theme);
+        appearance.add(&color_row);
         appearance.add(&text_size);
         page.add(&appearance);
 
@@ -241,6 +273,8 @@ impl SettingsDialog {
         let this = Rc::new(SettingsDialog {
             dialog,
             theme,
+            colors,
+            color_row,
             text_size,
             start_with_title,
             sort_checked,
@@ -285,6 +319,14 @@ impl SettingsDialog {
             "theme",
             THEMES.map(|(v, _)| v.to_owned()).to_vec(),
         );
+        for (button, theme) in self.colors.iter().zip(crate::palette::THEMES) {
+            let change = change.clone();
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    change("color-theme", theme.id.to_variant());
+                }
+            });
+        }
         choose(
             &self.text_size,
             "zoom",
@@ -355,6 +397,11 @@ impl SettingsDialog {
             &string_state(window, "theme"),
             &THEMES.map(|(v, _)| v.to_owned()),
         );
+        let color = crate::palette::theme(&string_state(window, "color-theme"));
+        for (button, theme) in self.colors.iter().zip(crate::palette::THEMES) {
+            button.set_active(theme.id == color.id);
+        }
+        self.color_row.set_subtitle(color.name);
         select(
             &self.text_size,
             &string_state(window, "zoom"),

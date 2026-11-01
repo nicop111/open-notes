@@ -72,6 +72,7 @@ pub struct Window {
     clean_links_action: gio::SimpleAction,
     /// Color scheme of this installation ("system", "light", "dark").
     theme_action: gio::SimpleAction,
+    color_theme_action: gio::SimpleAction,
     /// Note lists | clipboard, right of the folders column.
     content_stack: gtk::Stack,
     clipboard: Rc<ClipboardPage>,
@@ -343,6 +344,7 @@ impl Window {
         apply_theme(&this.prefs.borrow().theme);
         this.editor
             .set_sort_checked_items(this.settings.borrow().sort_checked_items());
+        crate::palette::set_current(&this.prefs.borrow().color_theme);
         this.editor
             .set_clean_links(this.settings.borrow().clean_links());
         this.refresh_sidebar();
@@ -365,6 +367,7 @@ impl Window {
     fn build(window: adw::ApplicationWindow, session: Session, editor: Rc<Editor>) -> Window {
         let prefs = session.settings();
         let theme = prefs.theme.clone();
+        let color_theme = crate::palette::theme(&prefs.color_theme).id;
         let settings = session
             .store
             .settings()
@@ -695,6 +698,11 @@ impl Window {
             ),
             content_stack,
             clipboard,
+            color_theme_action: gio::SimpleAction::new_stateful(
+                "color-theme",
+                Some(glib::VariantTy::STRING),
+                &color_theme.to_variant(),
+            ),
             clipboard_shown: Cell::new(false),
             next_clip_expiry: Cell::new(None),
             settings: RefCell::new(settings),
@@ -3156,6 +3164,18 @@ impl Window {
             });
         self.window.add_action(&self.sort_action);
         self.window.add_action(&self.group_action);
+        let this = Rc::downgrade(self);
+        self.color_theme_action
+            .connect_change_state(move |action, value| {
+                let (Some(this), Some(id)) = (this.upgrade(), value.and_then(|v| v.str())) else {
+                    return;
+                };
+                let id = crate::palette::theme(id).id;
+                action.set_state(&id.to_variant());
+                crate::palette::set_current(id);
+                this.update_prefs(|p| p.color_theme = id.to_owned());
+                this.refresh_settings_dialog();
+            });
         self.window.add_action(&self.subfolder_notes_action);
         self.window.add_action(&self.clip_lifetime_action);
         self.window.add_action(&self.start_with_title_action);
@@ -3195,6 +3215,7 @@ impl Window {
         self.window.add_action(&self.theme_action);
         self.connect_clipboard();
         self.connect_file_drop();
+        self.window.add_action(&self.color_theme_action);
     }
 
     // endregion

@@ -75,7 +75,7 @@ mod imp {
         pub source: RefCell<String>,
         pub font_px: Cell<f32>,
         pub on_activate: RefCell<Option<ActivateHandler>>,
-        pub dark_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub palette_listener: Cell<Option<u64>>,
     }
 
     #[glib::object_subclass]
@@ -106,19 +106,19 @@ mod imp {
             });
             obj.add_controller(click);
             obj.connect_scale_factor_notify(|w| w.queue_resize());
-            // The text color changes with the color scheme.
+            // The text color changes with the color scheme and the color theme.
             let this = obj.downgrade();
-            let handler = adw::StyleManager::default().connect_dark_notify(move |_| {
+            let listener = crate::palette::connect_changed(move || {
                 if let Some(view) = this.upgrade() {
                     view.queue_draw();
                 }
             });
-            *self.dark_handler.borrow_mut() = Some(handler);
+            self.palette_listener.set(Some(listener));
         }
 
         fn dispose(&self) {
-            if let Some(handler) = self.dark_handler.take() {
-                adw::StyleManager::default().disconnect(handler);
+            if let Some(listener) = self.palette_listener.take() {
+                crate::palette::disconnect(listener);
             }
         }
     }

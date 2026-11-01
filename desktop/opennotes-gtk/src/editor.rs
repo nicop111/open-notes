@@ -359,9 +359,9 @@ impl Editor {
                     });
                 }
             });
-        // Recolor links when switching between light and dark.
+        // Recolor links when switching between light and dark or to another color theme.
         let buffer = editor.buffer.clone();
-        adw::StyleManager::default().connect_dark_notify(move |_| {
+        crate::palette::connect_changed(move || {
             let (hit, current, on_current) = find_colors();
             if let Some(tag) = buffer.tag_table().lookup("find") {
                 tag.set_background_rgba(Some(&hit));
