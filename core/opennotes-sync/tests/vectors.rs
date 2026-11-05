@@ -285,3 +285,35 @@ fn merges() {
         .unwrap();
     }
 }
+
+#[test]
+fn lan() {
+    use opennotes_sync::lan;
+    let vector = load("lan.json");
+    for case in vector["psk"].as_array().unwrap() {
+        let psk = lan::psk_from_key(&hex(&case["accountKey"]));
+        assert_eq!(psk.to_vec(), hex(&case["psk"]), "psk");
+    }
+    for case in vector["discoveryTags"].as_array().unwrap() {
+        let date = lan::utc_date(case["days"].as_i64().unwrap());
+        assert_eq!(date, case["date"].as_str().unwrap(), "date");
+        assert_eq!(
+            lan::discovery_tag(&hex(&case["accountKey"]), &date),
+            case["tag"].as_str().unwrap(),
+            "tag {date}"
+        );
+    }
+    for case in vector["preambles"].as_array().unwrap() {
+        let version = case["keyVersion"].as_u64().unwrap() as u32;
+        let preamble = lan::preamble(version);
+        assert_eq!(preamble.to_vec(), hex(&case["preamble"]), "preamble");
+        assert_eq!(lan::read_preamble(&preamble), Some(version));
+    }
+    for case in vector["roles"].as_array().unwrap() {
+        assert_eq!(
+            lan::is_host(&array32(&case["own"]), &array32(&case["other"])),
+            case["host"].as_bool().unwrap(),
+            "role"
+        );
+    }
+}

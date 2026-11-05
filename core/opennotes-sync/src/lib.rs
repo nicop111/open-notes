@@ -5,6 +5,7 @@
 //! - [`keys`] – recovery passphrase, keyring, device keys and key boxes (protocol 2).
 //! - [`pairing`] – one-time codes, SPAKE2 and the sealed pairing messages.
 //! - [`envelope`] – sealing/opening record envelopes and attachment blobs with the account key.
+//! - [`lan`] – LAN sync: PSK, discovery tag, preamble, host/client roles, peer messages.
 //! - [`merge`] – three-way merge of note documents (by block id) and of records (by field).
 //! - [`names`] – validation of record types/ids and usernames.
 //! - [`records`] – normalizing record JSON from other devices.
@@ -14,6 +15,7 @@
 
 pub mod envelope;
 pub mod keys;
+pub mod lan;
 pub mod merge;
 pub mod names;
 pub mod pairing;

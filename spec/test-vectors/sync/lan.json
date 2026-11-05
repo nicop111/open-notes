@@ -1,0 +1,61 @@
+{
+  "description": "LAN sync (spec/CRYPTO.md, \"LAN transport and local groups\"). psk = HKDF-SHA256(ikm = accountKey, salt = empty, info = \"open-notes/lan/psk/v1\"); tag = first 8 bytes of HMAC-SHA256(accountKey, \"open-notes/lan/discovery/v1\\n\" + date) as hex, date = UTC YYYY-MM-DD of days since 1970-01-01; preamble = ASCII \"opennotes-lan/1\" + keyVersion (4 bytes big-endian); the device with the higher public key (unsigned bytes) is the host. Binary values hex.",
+  "psk": [
+    {
+      "accountKey": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "psk": "7a1ee9e29636743e0472beb71c23d51d9ea7098468e560aefd97fe2896fbb438"
+    },
+    {
+      "accountKey": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "psk": "4f4ffcd526f30c528b5d46ee5091f91b7c9366f2ceb88485eab7a2cca7fc2fe2"
+    }
+  ],
+  "discoveryTags": [
+    {
+      "accountKey": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "days": 20761,
+      "date": "2026-11-04",
+      "tag": "31c23ef6d077df61"
+    },
+    {
+      "accountKey": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "days": 20762,
+      "date": "2026-11-05",
+      "tag": "dbdf044a702d55ca"
+    },
+    {
+      "accountKey": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "days": 20761,
+      "date": "2026-11-04",
+      "tag": "d06d9429da7d2ba8"
+    },
+    {
+      "accountKey": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "days": 20762,
+      "date": "2026-11-05",
+      "tag": "0cb519e11cafd07d"
+    }
+  ],
+  "preambles": [
+    {
+      "keyVersion": 1,
+      "preamble": "6f70656e6e6f7465732d6c616e2f3100000001"
+    },
+    {
+      "keyVersion": 258,
+      "preamble": "6f70656e6e6f7465732d6c616e2f3100000102"
+    }
+  ],
+  "roles": [
+    {
+      "own": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "other": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e11",
+      "host": true
+    },
+    {
+      "own": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e11",
+      "other": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "host": false
+    }
+  ]
+}

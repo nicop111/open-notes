@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerates the crypto parts of spec/test-vectors/sync/ (accounts.json, envelopes.json).
+"""Regenerates the crypto parts of spec/test-vectors/sync/ (accounts.json, envelopes.json, lan.json).
 
 An independent implementation (Python `cryptography`) of spec/CRYPTO.md "Accounts (protocol 2)"
 and spec/SYNC.md "Encrypted envelope". Output is deterministic. SPAKE2 itself is not covered (no
@@ -170,6 +170,30 @@ def envelope_vectors():
     }
 
 
-for name, data in [("accounts.json", account_vectors()), ("envelopes.json", envelope_vectors())]:
+def lan_vectors():
+    import datetime, hmac
+    keys = [seq(0x40, 32), seq(0x90, 32)]
+    epoch = datetime.date(1970, 1, 1)
+    tags = []
+    for key in keys:
+        for days in (20761, 20762):
+            date = (epoch + datetime.timedelta(days=days)).isoformat()
+            tag = hmac.new(key, b"open-notes/lan/discovery/v1\n" + date.encode(), hashlib.sha256).digest()[:8]
+            tags.append({"accountKey": key.hex(), "days": days, "date": date, "tag": tag.hex()})
+    a, b = seq(0x10, 32), seq(0x10, 31) + b"\x11"
+    return {
+        "description": "LAN sync (spec/CRYPTO.md, \"LAN transport and local groups\"). psk = HKDF-SHA256(ikm = accountKey, "
+                       "salt = empty, info = \"open-notes/lan/psk/v1\"); tag = first 8 bytes of HMAC-SHA256(accountKey, "
+                       "\"open-notes/lan/discovery/v1\\n\" + date) as hex, date = UTC YYYY-MM-DD of days since 1970-01-01; "
+                       "preamble = ASCII \"opennotes-lan/1\" + keyVersion (4 bytes big-endian); the device with the higher "
+                       "public key (unsigned bytes) is the host. Binary values hex.",
+        "psk": [{"accountKey": k.hex(), "psk": hkdf(k, "open-notes/lan/psk/v1").hex()} for k in keys],
+        "discoveryTags": tags,
+        "preambles": [{"keyVersion": v, "preamble": (b"opennotes-lan/1" + v.to_bytes(4, "big")).hex()} for v in (1, 258)],
+        "roles": [{"own": a.hex(), "other": b.hex(), "host": a > b}, {"own": b.hex(), "other": a.hex(), "host": b > a}],
+    }
+
+
+for name, data in [("accounts.json", account_vectors()), ("envelopes.json", envelope_vectors()), ("lan.json", lan_vectors())]:
     (OUT / name).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     print("wrote", OUT / name)

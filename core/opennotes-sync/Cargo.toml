@@ -12,6 +12,7 @@ opennotes-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hkdf = "0.13"
+hmac = "0.13"
 sha2 = "0.11"
 base64 = "0.22"
 zeroize = "1"
