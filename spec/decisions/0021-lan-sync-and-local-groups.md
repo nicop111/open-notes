@@ -191,11 +191,12 @@ transport and local groups").
   - `POST /v1/account/leave`;
   - `adminKey` on the account.
 
+- **Removing devices in a local group: administrator only** (answers question 1). Other
+  devices can't remove each other, and the administrator device can't be removed.
+
 ## Open questions for the owner
 
-1. **Removing devices in local groups** needs the administrator (the signing key). With a server,
-   any device can remove any non-administrator device. Is "administrator only" acceptable
-   without a server? The alternative is a removal request that the administrator confirms later.
+1. ~~Removing devices in local groups~~ – answered: administrator only.
 2. **Discovery tag:** a daily tag (proposed) or a stable one? Stable is simpler but lets the
    network follow a group.
 3. ~~On by default~~ – answered: yes, local is the default.

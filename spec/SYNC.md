@@ -822,8 +822,8 @@ the device's token.
   2. The device derives the signing key with the epoch's `kdf` and checks that it matches
      `adminKey`.
   3. It signs a new epoch (same key) with itself as `adminDevice`.
-- **The administrator device can't be removed**, and other devices can't remove each other (see
-  the open questions of decision 0021).
+- **Only the administrator device removes devices** (owner's decision). It can't be removed
+  itself, and other devices can't remove each other.
 
 ### Connecting a server
 
