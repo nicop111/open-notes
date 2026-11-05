@@ -228,9 +228,30 @@ class SyncManager(
         requests.trySend(Unit)
     }
 
-    /** Runs a pass now and waits for it (used by [SyncWorker]). */
+    /**
+     * Runs a pass now and waits for it (used by [SyncWorker]). In the background the LAN session
+     * is opened for a short window too, so devices on the same network sync without a server
+     * and without the app being open (decision 0021).
+     */
     suspend fun syncNow(): SyncStatus = withContext(Dispatchers.IO) {
+        val background = !foreground && dao.account() != null && settings.settings.first().lanSync
+        if (background && !lan.running) {
+            val account = dao.account()
+            val allowed = if (account?.serverUrl.isNullOrEmpty()) {
+                null
+            } else {
+                runCatching { syncDevices(store).map { it.publicKey } }.getOrNull()
+            }
+            lan.start(deviceName(), allowed)
+            // Discovery and the handshake take a moment; then a few passes in both roles.
+            repeat(BACKGROUND_LAN_ROUNDS) {
+                delay(BACKGROUND_LAN_STEP_MS)
+                engine.withLock { lanPass() }
+                lan.notifyChanged()
+            }
+        }
         runPass()
+        if (background && !foreground) lan.stop()
         status.value
     }
 
@@ -629,6 +650,9 @@ class SyncManager(
         private const val TAG = "OpenNotesSync"
         private const val COALESCE_MS = 150L
         private const val LAN_COALESCE_MS = 20L
+        /** Background LAN window of [syncNow]: 4 × 2.5 s. */
+        private const val BACKGROUND_LAN_ROUNDS = 4
+        private const val BACKGROUND_LAN_STEP_MS = 2500L
         private const val DEBOUNCE_MS = 500L
     }
 }

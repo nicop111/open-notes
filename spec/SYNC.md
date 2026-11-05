@@ -925,8 +925,9 @@ A group is not tied to a network: it is defined by its keys, and the tag is deri
 
 - Android: `NsdManager` for discovery (part of AOSP, decision 0003), a `WifiManager.MulticastLock`
   while discovering, and the local-network permission on Android versions that require it. The
-  listener runs only while the app is open; background LAN sync would need a foreground service
-  (open).
+  session runs while the app is open; in the background the periodic sync job (WorkManager,
+  about every 15 minutes) opens it for about 10 seconds, so phones also catch up without being
+  opened. Instant background LAN sync would need a foreground service (not planned).
 - Desktop: the `mdns-sd` crate; the listener runs while the app is open.
 
 ## Future: block deltas
