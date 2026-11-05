@@ -589,6 +589,42 @@ pub fn seal_key_box_with(
     })
 }
 
+/// Seals any bytes to a device's public key like a key box, with its own `label` as HKDF info
+/// and associated data (spec/CRYPTO.md, "Sealed server tokens").
+pub fn seal_to(public_key: &str, plaintext: &[u8], label: &[u8]) -> Result<KeyBox> {
+    let device = public_key_bytes(public_key)?;
+    let ephemeral = DeviceKey::generate();
+    let shared = ephemeral
+        .secret
+        .diffie_hellman(&x25519_dalek::PublicKey::from(device));
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(&ephemeral.public_bytes());
+    salt[32..].copy_from_slice(&device);
+    let key = hkdf(shared.as_bytes(), Some(&salt), label);
+    Ok(KeyBox {
+        ephemeral_key: ephemeral.public_base64(),
+        sealed: BASE64.encode(crypto::encrypt(key.as_ref(), plaintext, label)?),
+    })
+}
+
+/// Opens what [`seal_to`] sealed to this device.
+pub fn open_sealed(
+    sealed: &KeyBox,
+    device: &DeviceKey,
+    label: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let ephemeral = public_key_bytes(&sealed.ephemeral_key)?;
+    let shared = device
+        .secret
+        .diffie_hellman(&x25519_dalek::PublicKey::from(ephemeral));
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(&ephemeral);
+    salt[32..].copy_from_slice(&device.public_bytes());
+    let key = hkdf(shared.as_bytes(), Some(&salt), label);
+    let blob = decode_base64(&sealed.sealed, "box")?;
+    Ok(Zeroizing::new(crypto::decrypt(key.as_ref(), &blob, label)?))
+}
+
 /// Opens this device's key box.
 pub fn open_key_box(key_box: &KeyBox, device: &DeviceKey) -> Result<Keyring> {
     let ephemeral = public_key_bytes(&key_box.ephemeral_key)?;

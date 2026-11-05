@@ -317,3 +317,26 @@ fn lan() {
         );
     }
 }
+
+#[test]
+fn lan_groups() {
+    use opennotes_sync::group::{AdminKey, Epoch};
+    let vector = load("lan.json");
+    for case in vector["adminKeys"].as_array().unwrap() {
+        let admin = AdminKey::from_master(&array32(&case["master"]));
+        assert_eq!(admin.seed().to_vec(), hex(&case["seed"]), "admin seed");
+        assert_eq!(admin.public_base64(), case["publicKey"].as_str().unwrap());
+    }
+    for case in vector["epochs"].as_array().unwrap() {
+        let group_id = case["groupId"].as_str().unwrap();
+        let mut epoch: Epoch = serde_json::from_value(case["epoch"].clone()).unwrap();
+        assert_eq!(
+            String::from_utf8(epoch.signed_bytes(group_id)).unwrap(),
+            case["signedBytes"].as_str().unwrap()
+        );
+        epoch.signature = case["signature"].as_str().unwrap().to_owned();
+        assert!(epoch.verify(group_id, case["signerPublicKey"].as_str().unwrap()));
+        epoch.serial += 1;
+        assert!(!epoch.verify(group_id, case["signerPublicKey"].as_str().unwrap()));
+    }
+}

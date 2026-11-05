@@ -181,16 +181,39 @@ def lan_vectors():
             tag = hmac.new(key, b"open-notes/lan/discovery/v1\n" + date.encode(), hashlib.sha256).digest()[:8]
             tags.append({"accountKey": key.hex(), "days": days, "date": date, "tag": tag.hex()})
     a, b = seq(0x10, 32), seq(0x10, 31) + b"\x11"
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    raw_pub = lambda k: k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    admin_keys = []
+    for master in (seq(0x01, 32), seq(0xA0, 32)):
+        seed = hkdf(master, "open-notes/lan/admin-key/v1")
+        admin_keys.append({"master": master.hex(), "seed": seed.hex(),
+                           "publicKey": b64(raw_pub(Ed25519PrivateKey.from_private_bytes(seed)))})
+    signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(admin_keys[0]["seed"]))
+    epoch = {"serial": 2, "keyVersion": 1, "adminKey": admin_keys[1]["publicKey"], "adminDevice": b64(seq(0x30, 32)),
+             "kdf": {"salt": b64(seq(0x60, 16)), "memoryKiB": 65536, "passes": 3, "parallelism": 1},
+             "devices": [{"peerKey": b64(seq(0x30, 32)), "name": "Laptop"}, {"peerKey": b64(seq(0x50, 32)), "name": "Phone – é"}],
+             "removed": [b64(seq(0x70, 32))], "server": None, "future": {"z": 1, "a": [2, 1]}}
+    group_id = "0b9c3c1e-5c43-4d5e-9a57-1f0e2d3c4b5a"
+    signed = ("open-notes/lan/epoch/v1\n" + group_id + "\n" +
+              json.dumps(epoch, sort_keys=True, separators=(",", ":"), ensure_ascii=False)).encode()
+    epochs = [{"groupId": group_id, "signerPublicKey": admin_keys[0]["publicKey"], "epoch": epoch,
+               "signedBytes": signed.decode(), "signature": b64(signer.sign(signed))}]
     return {
         "description": "LAN sync (spec/CRYPTO.md, \"LAN transport and local groups\"). psk = HKDF-SHA256(ikm = accountKey, "
                        "salt = empty, info = \"open-notes/lan/psk/v1\"); tag = first 8 bytes of HMAC-SHA256(accountKey, "
                        "\"open-notes/lan/discovery/v1\\n\" + date) as hex, date = UTC YYYY-MM-DD of days since 1970-01-01; "
                        "preamble = ASCII \"opennotes-lan/1\" + keyVersion (4 bytes big-endian); the device with the higher "
-                       "public key (unsigned bytes) is the host. Binary values hex.",
+                       "public key (unsigned bytes) is the host. adminKeys: seed = HKDF-SHA256(master, info = "
+                       "\"open-notes/lan/admin-key/v1\"), publicKey = its Ed25519 public key (Base64). epochs: signedBytes = "
+                       "\"open-notes/lan/epoch/v1\\n\" + groupId + \"\\n\" + canonical JSON of the epoch without signature "
+                       "(keys sorted, no whitespace; unknown fields like \"future\" included), signature = Ed25519 (Base64). "
+                       "Binary values hex.",
         "psk": [{"accountKey": k.hex(), "psk": hkdf(k, "open-notes/lan/psk/v1").hex()} for k in keys],
         "discoveryTags": tags,
         "preambles": [{"keyVersion": v, "preamble": (b"opennotes-lan/1" + v.to_bytes(4, "big")).hex()} for v in (1, 258)],
         "roles": [{"own": a.hex(), "other": b.hex(), "host": a > b}, {"own": b.hex(), "other": a.hex(), "host": b > a}],
+        "adminKeys": admin_keys,
+        "epochs": epochs,
     }
 
 

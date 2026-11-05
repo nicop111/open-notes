@@ -1,5 +1,5 @@
 {
-  "description": "LAN sync (spec/CRYPTO.md, \"LAN transport and local groups\"). psk = HKDF-SHA256(ikm = accountKey, salt = empty, info = \"open-notes/lan/psk/v1\"); tag = first 8 bytes of HMAC-SHA256(accountKey, \"open-notes/lan/discovery/v1\\n\" + date) as hex, date = UTC YYYY-MM-DD of days since 1970-01-01; preamble = ASCII \"opennotes-lan/1\" + keyVersion (4 bytes big-endian); the device with the higher public key (unsigned bytes) is the host. Binary values hex.",
+  "description": "LAN sync (spec/CRYPTO.md, \"LAN transport and local groups\"). psk = HKDF-SHA256(ikm = accountKey, salt = empty, info = \"open-notes/lan/psk/v1\"); tag = first 8 bytes of HMAC-SHA256(accountKey, \"open-notes/lan/discovery/v1\\n\" + date) as hex, date = UTC YYYY-MM-DD of days since 1970-01-01; preamble = ASCII \"opennotes-lan/1\" + keyVersion (4 bytes big-endian); the device with the higher public key (unsigned bytes) is the host. adminKeys: seed = HKDF-SHA256(master, info = \"open-notes/lan/admin-key/v1\"), publicKey = its Ed25519 public key (Base64). epochs: signedBytes = \"open-notes/lan/epoch/v1\\n\" + groupId + \"\\n\" + canonical JSON of the epoch without signature (keys sorted, no whitespace; unknown fields like \"future\" included), signature = Ed25519 (Base64). Binary values hex.",
   "psk": [
     {
       "accountKey": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
@@ -56,6 +56,59 @@
       "own": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e11",
       "other": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
       "host": false
+    }
+  ],
+  "adminKeys": [
+    {
+      "master": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "8e2a9978e05a1b1fd3959cafb124b149a68b58e1bbc93dc374652ccd7cbae293",
+      "publicKey": "d8d5WEX++CGPOOK4AFlkB01SD0iz8sNUk5jCv4gyvCo="
+    },
+    {
+      "master": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "seed": "fd2c9ed5c5cfb8c140dceeb1c16c10906f82f709a6dcfd152a1d12cb25d1a685",
+      "publicKey": "+HWoDap+wl9LdQCltNZZHGt/yPpSlH1opXgIyC50DLA="
+    }
+  ],
+  "epochs": [
+    {
+      "groupId": "0b9c3c1e-5c43-4d5e-9a57-1f0e2d3c4b5a",
+      "signerPublicKey": "d8d5WEX++CGPOOK4AFlkB01SD0iz8sNUk5jCv4gyvCo=",
+      "epoch": {
+        "serial": 2,
+        "keyVersion": 1,
+        "adminKey": "+HWoDap+wl9LdQCltNZZHGt/yPpSlH1opXgIyC50DLA=",
+        "adminDevice": "MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8=",
+        "kdf": {
+          "salt": "YGFiY2RlZmdoaWprbG1ubw==",
+          "memoryKiB": 65536,
+          "passes": 3,
+          "parallelism": 1
+        },
+        "devices": [
+          {
+            "peerKey": "MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8=",
+            "name": "Laptop"
+          },
+          {
+            "peerKey": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8=",
+            "name": "Phone – é"
+          }
+        ],
+        "removed": [
+          "cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8="
+        ],
+        "server": null,
+        "future": {
+          "z": 1,
+          "a": [
+            2,
+            1
+          ]
+        }
+      },
+      "signedBytes": "open-notes/lan/epoch/v1\n0b9c3c1e-5c43-4d5e-9a57-1f0e2d3c4b5a\n{\"adminDevice\":\"MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8=\",\"adminKey\":\"+HWoDap+wl9LdQCltNZZHGt/yPpSlH1opXgIyC50DLA=\",\"devices\":[{\"name\":\"Laptop\",\"peerKey\":\"MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8=\"},{\"name\":\"Phone – é\",\"peerKey\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8=\"}],\"future\":{\"a\":[2,1],\"z\":1},\"kdf\":{\"memoryKiB\":65536,\"parallelism\":1,\"passes\":3,\"salt\":\"YGFiY2RlZmdoaWprbG1ubw==\"},\"keyVersion\":1,\"removed\":[\"cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8=\"],\"serial\":2,\"server\":null}",
+      "signature": "HfdFZII1VTNBWvJX8FgUg25ODZ+aotd5NDlu0Uq0KdjvoxwZgacwiP3ZGQBEJmAZp4/P4LBkrvdwaGOr3e3dBg=="
     }
   ]
 }

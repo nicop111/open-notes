@@ -2,6 +2,7 @@
 //! (`opennotes-server`) and every client. Pure logic without I/O, so it also builds for Wasm.
 //!
 //! - [`protocol`] – request/response types of the HTTP and WebSocket API.
+//! - [`group`] – local groups: the signed epoch, additions, the administrator key.
 //! - [`keys`] – recovery passphrase, keyring, device keys and key boxes (protocol 2).
 //! - [`pairing`] – one-time codes, SPAKE2 and the sealed pairing messages.
 //! - [`envelope`] – sealing/opening record envelopes and attachment blobs with the account key.
@@ -14,6 +15,7 @@
 //! Conformance is checked against spec/test-vectors/sync (tests/vectors.rs).
 
 pub mod envelope;
+pub mod group;
 pub mod keys;
 pub mod lan;
 pub mod merge;
