@@ -608,6 +608,8 @@ because device ids exist only on a server.
     it) and `revision = baseRevision + 1`;
   - the host writes the decrypted record with that expected revision, so its new local revision
     is `revision`;
+  - if the content equals the host's (ignoring `revision`), the host writes nothing and answers
+    `ok` with its **current** revision (`baseRevision`); the client records that revision;
   - it does not mark the record synced: it stays dirty towards the host's server and its own
     hosts;
   - `conflict` with the current envelope otherwise, or if the record changed locally in between.

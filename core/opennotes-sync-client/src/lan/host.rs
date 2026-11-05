@@ -8,7 +8,7 @@ use opennotes_sync::names::{is_valid_record_id, record_type};
 use opennotes_sync::protocol::{
     Envelope, MAX_PULL_LIMIT, PullResponse, PushResponse, PushResult, error_code,
 };
-use opennotes_sync::records::{expires_at, is_deleted, normalize};
+use opennotes_sync::records::{expires_at, is_deleted, normalize, without_revision};
 use opennotes_sync::storage::{LocalRecord, SyncStorage};
 use serde_json::Value;
 
@@ -164,6 +164,18 @@ fn push_one(store: &mut dyn SyncStorage, key: &Keyring, envelope: &Envelope) -> 
         Ok(value) => value,
         Err(e) => return Ok(rejected(error_code::BAD_REQUEST, e.to_string())),
     };
+    if let Some(local) = store.record(t, id)?
+        && local.revision == base
+        && normalize(t, id, &parse(&local.json)?)
+            .is_ok_and(|v| without_revision(&v) == without_revision(&value))
+    {
+        // Already here (e.g. it came over the server too): no write, so the record doesn't
+        // become dirty again; the client learns that its version is this revision.
+        return Ok(PushResult::Ok {
+            revision: base,
+            server_seq: store.local_seq()?,
+        });
+    }
     if !store.write_record(t, &value.to_string(), current, false)? {
         // Changed locally in between.
         return conflict(store, key, t, id);

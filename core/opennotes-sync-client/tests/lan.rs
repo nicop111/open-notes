@@ -343,3 +343,108 @@ fn three_devices_converge() {
         );
     }
 }
+
+mod with_server {
+    use super::*;
+    use opennotes_server::testing::{self, FAST_KDF, TestServer};
+    use opennotes_sync_client::{account, sync_once};
+
+    fn server_device(
+        server: &TestServer,
+        passphrase: Option<&str>,
+        name: &str,
+    ) -> (Device, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), &crypto::generate_data_key()).unwrap();
+        let passphrase = match passphrase {
+            None => {
+                let (_, p) = account::register_with_params(
+                    &mut store,
+                    &server.url,
+                    "ann",
+                    None,
+                    name,
+                    &FAST_KDF,
+                )
+                .unwrap();
+                p.text().to_string()
+            }
+            Some(p) => {
+                account::login(&mut store, &server.url, "ann", p, name, false).unwrap();
+                p.to_owned()
+            }
+        };
+        let key = store.account().unwrap().unwrap().device_key().unwrap();
+        (
+            Device {
+                store,
+                key: key.public_base64(),
+                _dir: dir,
+            },
+            passphrase,
+        )
+    }
+
+    /// Client/host by key order, like real devices.
+    fn lan(x: &mut Device, y: &mut Device) -> SyncReport {
+        if x.key.as_bytes() < y.key.as_bytes() {
+            sync(x, y)
+        } else {
+            sync(y, x)
+        }
+    }
+
+    fn server_pass(d: &mut Device) -> SyncReport {
+        let report = sync_once(&mut d.store).unwrap();
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        report
+    }
+
+    #[test]
+    fn server_and_lan_together_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = TestServer::start(testing::config(dir.path()));
+        let (mut a, passphrase) = server_device(&server, None, "laptop");
+        let (mut b, _) = server_device(&server, Some(&passphrase), "phone");
+
+        let note = a
+            .store
+            .create_note(None, &NoteDocument::from_plain_text("Shared\nText"))
+            .unwrap();
+        // Over the LAN first, then both talk to the server.
+        lan(&mut a, &mut b);
+        assert_eq!(texts(&b.store, &note), ["Shared", "Text"]);
+        server_pass(&mut a);
+        server_pass(&mut b);
+
+        // Edits on both sides, spread over both paths in a mixed order.
+        set_text(&mut a.store, &note, 0, "Shared (laptop)");
+        set_text(&mut b.store, &note, 1, "Text (phone)");
+        server_pass(&mut b);
+        lan(&mut a, &mut b);
+        server_pass(&mut a);
+        server_pass(&mut b);
+        lan(&mut a, &mut b);
+        for d in [&a, &b] {
+            assert_eq!(texts(&d.store, &note), ["Shared (laptop)", "Text (phone)"]);
+        }
+        assert_eq!(records(&a.store), records(&b.store));
+
+        // Settled: no more traffic on either path, no conflict copies.
+        for _ in 0..2 {
+            for d in [&mut a, &mut b] {
+                let r = server_pass(d);
+                assert_eq!(
+                    (r.pushed, r.pulled, r.conflicts),
+                    (0, 0, 0),
+                    "server: {r:?}"
+                );
+            }
+            let r = lan(&mut a, &mut b);
+            assert_eq!((r.pushed, r.pulled), (0, 0), "lan: {r:?}");
+        }
+        assert_eq!(a.store.dirty_count().unwrap(), 0);
+        assert_eq!(b.store.dirty_count().unwrap(), 0);
+        assert_eq!(texts(&a.store, &note).len(), 2, "no conflict copies");
+    }
+}
