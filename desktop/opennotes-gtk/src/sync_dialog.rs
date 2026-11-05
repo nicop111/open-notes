@@ -640,6 +640,36 @@ impl SyncDialog {
         if let Some(group) = &self.admin_group {
             content.append(group);
         }
+        // Moving between a local group and a server (decision 0021).
+        let server = adw::PreferencesGroup::builder()
+            .title("Server")
+            .description(if self.local.get() {
+                "A server keeps your devices in sync when they are not on the same network. It stores only encrypted data. Only the administrator device can connect one."
+            } else {
+                "Without the server, your devices sync only when they are on the same network. Only the administrator device can do this."
+            })
+            .build();
+        let row = if self.local.get() {
+            nav_row(
+                "Use a Server",
+                "Connect this group to a sync server",
+                "network-server-symbolic",
+            )
+        } else {
+            nav_row(
+                "Stop Using the Server",
+                "All data on the server is deleted; the devices keep their notes",
+                "network-offline-symbolic",
+            )
+        };
+        server.add(&row);
+        content.append(&server);
+        let weak = self.weak();
+        row.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.push_server_page();
+            }
+        });
         if let Some(group) = &self.storage {
             content.append(group);
             self.set_storage(&Err(String::new()));
@@ -920,6 +950,91 @@ impl SyncDialog {
         let (submit2, code2) = (submit.clone(), code.clone());
         go.connect_clicked(move |_| submit2(&code2));
         code.connect_entry_activated(move |c| submit(c));
+    }
+
+    /// "Use a Server" (local group: server, username, invite, passphrase) or "Stop Using the
+    /// Server" (the passphrase).
+    fn push_server_page(&self) {
+        let connect = self.local.get();
+        let content = column();
+        content.append(
+            &gtk::Label::builder()
+                .label(if connect {
+                    "The group keeps its key and passphrase: the server gets the notes encrypted, and the other devices of the group join it automatically."
+                } else {
+                    "This device first fetches everything from the server, then the server deletes all data of the group. The other devices switch to syncing on the local network the next time they reach the server or this device."
+                })
+                .wrap(true)
+                .xalign(0.0)
+                .build(),
+        );
+        let fields = adw::PreferencesGroup::new();
+        let server = adw::EntryRow::builder().title("Server").build();
+        let username = adw::EntryRow::builder().title("Username").build();
+        let invite = adw::EntryRow::builder()
+            .title("Invite Code (if the server needs one)")
+            .build();
+        if connect {
+            fields.add(&server);
+            fields.add(&username);
+            fields.add(&invite);
+            content.append(&fields);
+        }
+        content.append(
+            &gtk::Label::builder()
+                .label("The group’s recovery passphrase (12 words):")
+                .wrap(true)
+                .xalign(0.0)
+                .build(),
+        );
+        let text = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::Word)
+            .accepts_tab(false)
+            .top_margin(10)
+            .bottom_margin(10)
+            .left_margin(10)
+            .right_margin(10)
+            .css_classes(["card"])
+            .height_request(96)
+            .build();
+        content.append(&text);
+        let go = if connect {
+            button("_Connect", true)
+        } else {
+            let b = button("_Stop Using the Server", false);
+            b.add_css_class("destructive-action");
+            b
+        };
+        content.append(&go);
+        self.nav.push(&page(
+            if connect { "Use a Server" } else { "Stop Using the Server" },
+            &content,
+        ));
+        let weak = self.weak();
+        go.connect_clicked(move |_| {
+            let Some(this) = weak.upgrade() else { return };
+            let buffer = text.buffer();
+            let words = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            if opennotes_app::opennotes_sync_client::opennotes_sync::keys::Passphrase::parse(&words)
+                .is_err()
+            {
+                return this.toast("Type the 12 words of the passphrase.");
+            }
+            if connect && (server.text().trim().is_empty() || username.text().trim().is_empty()) {
+                return this.toast("Server and username are needed.");
+            }
+            this.nav.pop();
+            this.set_busy(true);
+            let invite = invite.text();
+            this.with_sync(|s| {
+                if connect {
+                    let invite = (!invite.trim().is_empty()).then_some(invite.as_str());
+                    s.connect_server(&server.text(), &username.text(), invite, &words);
+                } else {
+                    s.leave_server(Some(&words));
+                }
+            });
+        });
     }
 
     /// Type the recovery passphrase: to log in (`takeover` = false; a switch can claim the

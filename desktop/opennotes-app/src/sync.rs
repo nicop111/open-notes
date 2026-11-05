@@ -187,6 +187,15 @@ enum Command {
     GroupChanged(GroupUpdate),
     /// This device changed the group state: pass it on.
     ShareGroup,
+    /// A local group connects a server (administrator device).
+    ConnectServer {
+        server_url: String,
+        username: String,
+        invite: Option<String>,
+        passphrase: Zeroizing<String>,
+    },
+    /// The group stops using its server (administrator device).
+    LeaveServer(Option<Zeroizing<String>>),
     /// Turns LAN sync on or off on this device.
     SetLan(bool),
     Stop,
@@ -325,6 +334,32 @@ impl SyncWorker {
             lan_pairing::new_device(stream, store, &code, &id, &device_name, cancel)?;
             Ok(true)
         });
+    }
+
+    /// Local group, administrator device: connects a server with the group's passphrase
+    /// (decision 0021); answered with [`SyncEvent::Account`] or [`SyncEvent::AccountFailed`].
+    pub fn connect_server(
+        &self,
+        server_url: &str,
+        username: &str,
+        invite: Option<&str>,
+        passphrase: &str,
+    ) {
+        let _ = self.commands.send(Command::ConnectServer {
+            server_url: opennotes_sync_client::normalize_server_url(server_url),
+            username: username.into(),
+            invite: invite.map(str::to_owned),
+            passphrase: Zeroizing::new(passphrase.into()),
+        });
+    }
+
+    /// Server group, administrator device: the group stops using the server; the passphrase is
+    /// needed if this device doesn't hold the administrator key. Answered with
+    /// [`SyncEvent::Account`] or [`SyncEvent::ActionFailed`].
+    pub fn leave_server(&self, passphrase: Option<&str>) {
+        let _ = self.commands.send(Command::LeaveServer(
+            passphrase.map(|p| Zeroizing::new(p.to_owned())),
+        ));
     }
 
     /// New device: show a code for a member of a local group to enter.
@@ -810,6 +845,37 @@ impl Worker {
                     self.joined(result);
                 }
                 Command::ShareGroup => self.share_group(),
+                Command::ConnectServer {
+                    server_url,
+                    username,
+                    invite,
+                    passphrase,
+                } => {
+                    let result = opennotes_sync_client::server_link::connect(
+                        &mut self.store,
+                        &server_url,
+                        &username,
+                        invite.as_deref(),
+                        &passphrase,
+                        &self.device_name,
+                    );
+                    if result.is_ok() {
+                        // The members learn of the server from the new epoch.
+                        self.share_group();
+                    }
+                    self.joined(result);
+                }
+                Command::LeaveServer(passphrase) => {
+                    let result = opennotes_sync_client::server_link::leave(
+                        &mut self.store,
+                        passphrase.as_deref().map(|p| p.as_str()),
+                        &self.device_name,
+                    );
+                    match result {
+                        Ok(()) => self.joined(Ok(())),
+                        Err(e) => (self.on_event)(SyncEvent::ActionFailed(e.to_string())),
+                    }
+                }
                 Command::GroupChanged(update) => self.group_changed(update),
                 Command::Regenerate => {
                     // Everything this device knows first, so the rotation starts from the newest key.
@@ -1081,6 +1147,12 @@ impl Worker {
                     lan.node.notify_changed();
                 }
                 let full = report.storage_full;
+                if report.left_server {
+                    // The group stopped using the server: a local group now.
+                    (self.on_event)(SyncEvent::Finished(report));
+                    self.joined(Ok(()));
+                    return;
+                }
                 (self.on_event)(SyncEvent::Finished(report));
                 if full {
                     SyncStatus::StorageFull(now_ms())
