@@ -7,6 +7,8 @@
 //! - [`group`] – local groups without a server: create, join, merge states, remove devices,
 //!   regenerate, take over the administrator role (decision 0021).
 //! - [`pairing`] – adding a device with a one-time code (spec/SYNC.md, "Pairing").
+//! - [`server_link`] – a local group connects a server, a server group leaves it (decision
+//!   0021).
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
 //!   missing images; [`engine::download_blob`] fetches any other file on demand (decision 0018).
 //! - [`http::HttpClient`] – the HTTPS API (ureq, rustls).
@@ -23,6 +25,7 @@ pub mod group;
 pub mod http;
 pub mod lan;
 pub mod pairing;
+pub mod server_link;
 
 pub use engine::{
     Remote, SyncReport, Track, download_all_blobs, download_blob, download_blob_from_peer,
@@ -57,6 +60,9 @@ pub enum SyncError {
     },
     /// This device does not sync (no account).
     NotConfigured,
+    /// The group stopped using the server (`410`, decision 0021), with the group state the
+    /// administrator device left behind.
+    GroupLeft(Option<opennotes_sync::protocol::Envelope>),
     /// Local storage or data errors.
     Core(opennotes_core::Error),
 }
@@ -83,6 +89,7 @@ impl std::fmt::Display for SyncError {
             }
             SyncError::Server { message, .. } => write!(f, "{message}"),
             SyncError::NotConfigured => write!(f, "sync is not set up on this device"),
+            SyncError::GroupLeft(_) => write!(f, "the group stopped using the server"),
             SyncError::Core(e) => write!(f, "{e}"),
         }
     }

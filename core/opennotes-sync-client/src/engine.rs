@@ -45,6 +45,8 @@ pub struct SyncReport {
     /// The account's cloud storage is full: some changes stayed on this device (they go out
     /// on a later pass once there is space).
     pub storage_full: bool,
+    /// The group stopped using the server (decision 0021): this device is in a local group now.
+    pub left_server: bool,
 }
 
 impl SyncReport {
@@ -251,6 +253,18 @@ pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
             account::forget(store)?;
             Err(SyncError::Removed)
         }
+        Err(SyncError::GroupLeft(group)) => {
+            // Another device took the group off the server (decision 0021).
+            if crate::server_link::left(store, group.as_ref())? {
+                Ok(SyncReport {
+                    left_server: true,
+                    ..SyncReport::default()
+                })
+            } else {
+                account::forget(store)?;
+                Err(SyncError::Removed)
+            }
+        }
         other => other,
     }
 }
@@ -312,10 +326,22 @@ fn pass(store: &mut dyn SyncStorage) -> Result<SyncReport> {
     let mut client = HttpClient::new(&account.server_url, Some(&account.token));
     let refresher = HttpClient::new(&account.server_url, Some(&account.token));
     let mut refresh = |store: &mut dyn SyncStorage| account::refresh_keyring(store, &refresher);
+    if account.is_local() {
+        return Err(SyncError::NotConfigured);
+    }
     // Secrets that don't read are a protocol 1 account (a bare key): it can't sync any more.
     let mut key = account.keyring().map_err(|_| SyncError::Unauthorized)?;
     let mut report = SyncReport::default();
     let track = Track::Server;
+    if account.server_admin_key()?.is_none() {
+        // The administrator key checks a group state left behind (decision 0021).
+        let info = client.account()?;
+        if let Some(admin_key) = info.admin_key {
+            let mut account = account.clone();
+            account.set_server_admin_key(Some(&admin_key))?;
+            store.save_account(&account)?;
+        }
+    }
 
     retry_unreadable(store, &key, &mut report)?;
     let last_seq = pull_all(

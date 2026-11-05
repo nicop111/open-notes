@@ -862,8 +862,8 @@ On the administrator device, "Use a server":
 Possible for every server group, also one that was created on a server. On the administrator
 device, "Stop using the server":
 
-1. **Fetch every file.** The administrator device downloads all blobs it doesn't have yet
-   (`download_all_blobs`) so no file exists only on the server. Other members get missing files
+1. **Fetch everything.** The administrator device runs a pass (every record) and downloads all
+   blobs it doesn't have yet (`download_all_blobs`), so nothing exists only on the server. Other members get missing files
    from it over the LAN later.
 2. **Sign the local epoch** with the signing key of the current `adminKey`. If the device
    doesn't hold it, the user types the passphrase.

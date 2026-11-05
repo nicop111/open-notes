@@ -70,6 +70,13 @@ impl HttpClient {
             return Ok(response);
         }
         let body: Option<ErrorResponse> = response.body_mut().read_json().ok();
+        if status == 410
+            && body
+                .as_ref()
+                .is_some_and(|b| b.error == error_code::GROUP_LEFT)
+        {
+            return Err(SyncError::GroupLeft(body.and_then(|b| b.group)));
+        }
         let (code, message) = body.map_or((String::new(), String::new()), |b| (b.error, b.message));
         Err(match (status, code.as_str()) {
             (401, _) => SyncError::Unauthorized,
@@ -123,6 +130,16 @@ impl HttpClient {
             .send_json(body)
             .map_err(network)?;
         Self::check(response).map(|_| ())
+    }
+
+    /// `POST /v1/devices` (decision 0021).
+    pub fn create_device(&self, request: &CreateDeviceRequest) -> Result<CreateDeviceResponse> {
+        self.post("/devices", request)
+    }
+
+    /// `POST /v1/account/leave` (decision 0021).
+    pub fn leave(&self, request: &LeaveRequest) -> Result<()> {
+        self.post_empty("/account/leave", request)
     }
 
     fn delete(&self, path: &str) -> Result<()> {

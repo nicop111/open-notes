@@ -442,6 +442,23 @@ pub fn wrap_keyring(
     Ok((wrapped(params, &salt, &sealed), keys))
 }
 
+/// [`wrap_keyring`] with a given salt: a local group connecting a server keeps the salt of its
+/// passphrase, so the administrator key stays the same (decision 0021).
+pub fn wrap_keyring_with_salt(
+    keyring: &Keyring,
+    passphrase: &Passphrase,
+    params: &KdfParams,
+    salt: &[u8],
+) -> Result<(WrappedKeyring, PassphraseKeys)> {
+    let keys = passphrase.keys(salt, params)?;
+    let sealed = crypto::encrypt(
+        keys.wrapping_key.as_ref(),
+        keyring.only_current().to_json().as_bytes(),
+        KEYRING_AAD,
+    )?;
+    Ok((wrapped(params, salt, &sealed), keys))
+}
+
 fn wrapped(params: &KdfParams, salt: &[u8], sealed: &[u8]) -> WrappedKeyring {
     WrappedKeyring {
         kdf: KDF_ARGON2ID.into(),
