@@ -40,7 +40,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
@@ -97,7 +101,10 @@ import com.example.opennotes.data.sync.SyncStatus
 import com.example.opennotes.ffi.PairingCode
 import com.example.opennotes.ffi.PairingGuest
 import com.example.opennotes.ffi.PairingHost
+import com.example.opennotes.ffi.LanPairingMember
+import com.example.opennotes.ffi.LanPairingNew
 import com.example.opennotes.ffi.SyncDevice
+import com.example.opennotes.ffi.parseLanPairingQr
 import com.example.opennotes.ffi.SyncException
 import com.example.opennotes.ffi.checkPassphrase
 import com.example.opennotes.ffi.normalizePairingCode
@@ -113,8 +120,13 @@ import kotlinx.coroutines.launch
 private sealed interface SyncPage {
     data object Main : SyncPage
     data object Create : SyncPage
-    /** Type a pairing code: the one a synced device shows, or (signed in) a new device's. */
-    data class EnterCode(val signedIn: Boolean) : SyncPage
+    /** Type a pairing code: the one a synced device shows, or (signed in) a new device's.
+     *  [lan]: joining a local group nearby (decision 0021). */
+    data class EnterCode(val signedIn: Boolean, val lan: Boolean = false) : SyncPage
+    /** A local group connects a server (decision 0021). */
+    data object ConnectServer : SyncPage
+    /** The group stops using its server (decision 0021). */
+    data object LeaveServer : SyncPage
     /** Type the recovery passphrase: to log in, or to become the administrator device. */
     data class Passphrase(val takeover: Boolean) : SyncPage
     /** Waiting for the other device, showing a code if this side made one. */
@@ -155,6 +167,9 @@ fun SyncScreen(onBack: () -> Unit) {
     var asking by remember { mutableStateOf<String?>(null) }
     var host by remember { mutableStateOf<PairingHost?>(null) }
     var guest by remember { mutableStateOf<PairingGuest?>(null) }
+    // LAN pairing (decision 0021).
+    var lanMember by remember { mutableStateOf<LanPairingMember?>(null) }
+    var lanNew by remember { mutableStateOf<LanPairingNew?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(account) {
@@ -167,6 +182,9 @@ fun SyncScreen(onBack: () -> Unit) {
     fun toMain(message: String? = null) {
         host?.cancel(); host = null
         guest?.cancel(); guest = null
+        lanMember?.cancel(); lanMember = null
+        lanNew?.cancel(); lanNew = null
+        sync.stopLanPairingAnnouncement()
         job?.cancel(); job = null
         code = null
         asking = null
@@ -240,8 +258,48 @@ fun SyncScreen(onBack: () -> Unit) {
         }
     }
 
+    /** Member of a local group adds a device over the LAN. */
+    fun lanMemberPairing(start: suspend () -> LanPairingMember) {
+        page = SyncPage.Pairing("Add a device")
+        waitingFor = "Waiting for the new device on this network…"
+        job = scope.launch {
+            runCatching {
+                val m = start()
+                lanMember = m
+                code = m.code()
+                asking = sync.lanWaitForDevice(m)
+            }.onFailure(::failed)
+        }
+    }
+
+    /** New phone joins a local group nearby. */
+    fun lanJoinPairing(start: suspend () -> Unit) {
+        page = SyncPage.Pairing("Join")
+        waitingFor = "Waiting for the other device…"
+        job = scope.launch {
+            runCatching {
+                start()
+                toMain()
+                Toast.makeText(context, "This phone is in the group now", Toast.LENGTH_SHORT).show()
+            }.onFailure(::failed)
+        }
+    }
+
+    fun lanShowAsNew() = lanJoinPairing {
+        val n = sync.lanShowAsNew()
+        lanNew = n
+        code = n.code()
+        sync.lanCompleteAsNew(n)
+        lanNew = null
+    }
+
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val payload = result.contents ?: return@rememberLauncherForActivityResult
+        if (parseLanPairingQr(payload) != null) {
+            // A LAN pairing code (decision 0021).
+            if (account != null) lanMemberPairing { sync.lanEnterAsMember(payload) } else lanJoinPairing { sync.lanJoin(payload) }
+            return@rememberLauncherForActivityResult
+        }
         val invite = parsePairingQr(payload)
         if (invite == null) {
             error = "This is not an Open Notes pairing code."
@@ -280,6 +338,8 @@ fun SyncScreen(onBack: () -> Unit) {
                             SyncPage.Main -> "Sync"
                             SyncPage.Create -> "New account"
                             is SyncPage.EnterCode -> "Enter a code"
+                            SyncPage.ConnectServer -> "Use a server"
+                            SyncPage.LeaveServer -> "Stop using the server"
                             is SyncPage.Passphrase -> "Recovery passphrase"
                             is SyncPage.Pairing -> p.title
                             is SyncPage.NewPassphrase -> "Recovery passphrase"
@@ -318,9 +378,14 @@ fun SyncScreen(onBack: () -> Unit) {
                         status = status,
                         devicesVersion = devicesVersion,
                         error = error,
-                        onShowCode = { hostPairing { sync.offerPairing() } },
+                        onShowCode = {
+                            if (current!!.local) lanMemberPairing { sync.lanShowAsMember() } else hostPairing { sync.offerPairing() }
+                        },
                         onScan = { scan() },
-                        onEnterCode = { error = null; page = SyncPage.EnterCode(signedIn = true) },
+                        onEnterCode = { error = null; page = SyncPage.EnterCode(signedIn = true, lan = current!!.local) },
+                        onUseServer = { error = null; page = SyncPage.ConnectServer },
+                        onLeaveServer = { error = null; page = SyncPage.LeaveServer },
+                        onNewPassphrase = { page = SyncPage.NewPassphrase(it, regenerated = true) },
                         onTakeOver = { error = null; page = SyncPage.Passphrase(takeover = true) },
                         onHandOver = { error = null; page = SyncPage.HandOver(it) },
                         onRegenerate = {
@@ -348,6 +413,17 @@ fun SyncScreen(onBack: () -> Unit) {
                         onShowCode = { withServer { s, u -> guestPairing { sync.showPairingCode(s, u) } } },
                         onPassphrase = { withServer { _, _ -> page = SyncPage.Passphrase(takeover = false) } },
                         onCreate = { withServer { _, _ -> page = SyncPage.Create } },
+                        onCreateLocal = {
+                            busy = true
+                            scope.launch {
+                                runCatching { sync.createLocalGroup() }
+                                    .onSuccess { page = SyncPage.NewPassphrase(it, regenerated = false) }
+                                    .onFailure { error = it.friendly() }
+                                busy = false
+                            }
+                        },
+                        onLanEnter = { error = null; page = SyncPage.EnterCode(signedIn = false, lan = true) },
+                        onLanShow = { lanShowAsNew() },
                     )
                 }
 
@@ -367,6 +443,12 @@ fun SyncScreen(onBack: () -> Unit) {
                     val normalized = normalizePairingCode(typed)
                     if (normalized == null) {
                         error = "The code has 8 letters and digits, e.g. K7QM-4XPA."
+                    } else if (p.lan && p.signedIn) {
+                        error = null
+                        lanMemberPairing { sync.lanEnterAsMember(normalized) }
+                    } else if (p.lan) {
+                        error = null
+                        lanJoinPairing { sync.lanJoin(normalized) }
                     } else if (p.signedIn) {
                         error = null
                         hostPairing { sync.acceptPairing(normalized) }
@@ -421,6 +503,46 @@ fun SyncScreen(onBack: () -> Unit) {
 
                 is SyncPage.Pairing -> PairingSection(code, waitingFor, onExpired = { toMain("The code has expired. Start again for a new one.") })
 
+                SyncPage.ConnectServer -> ServerLinkSection(connect = true, busy = busy, error = error) { s, u, invite, words ->
+                    if (checkPassphrase(words) != null) {
+                        error = "Type the 12 words of the group's passphrase."
+                        return@ServerLinkSection
+                    }
+                    if (s.isBlank() || u.isBlank()) {
+                        error = "Server and username are needed."
+                        return@ServerLinkSection
+                    }
+                    busy = true
+                    scope.launch {
+                        runCatching { sync.connectServer(sync.normalize(s.trim()), u.trim(), invite, words) }
+                            .onSuccess {
+                                toMain()
+                                Toast.makeText(context, "The group uses the server now", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { error = it.friendly() }
+                        busy = false
+                    }
+                }
+
+                SyncPage.LeaveServer -> ServerLinkSection(connect = false, busy = busy, error = error) { _, _, _, words ->
+                    if (checkPassphrase(words) != null) {
+                        error = "Type the 12 words of the recovery passphrase."
+                        return@ServerLinkSection
+                    }
+                    confirmWithDeviceLock(context, "Stop using the server") {
+                        busy = true
+                        scope.launch {
+                            runCatching { sync.leaveServer(words) }
+                                .onSuccess {
+                                    toMain()
+                                    Toast.makeText(context, "The group syncs on the local network now", Toast.LENGTH_LONG).show()
+                                }
+                                .onFailure { error = it.friendly() }
+                            busy = false
+                        }
+                    }
+                }
+
                 is SyncPage.NewPassphrase -> GroupedCard(Modifier.padding(top = 8.dp)) {
                     PassphraseCard(p.words, p.regenerated) { toMain() }
                 }
@@ -436,6 +558,19 @@ fun SyncScreen(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     asking = null
+                    lanMember?.let { m ->
+                        lanMember = null
+                        scope.launch {
+                            runCatching { sync.lanAnswer(m, true) }
+                                .onSuccess {
+                                    devicesVersion++
+                                    toMain()
+                                    Toast.makeText(context, "“$name” was added", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure(::failed)
+                        }
+                        return@TextButton
+                    }
                     val h = host ?: return@TextButton
                     host = null
                     scope.launch {
@@ -570,8 +705,27 @@ private fun JoinSection(
     onShowCode: () -> Unit,
     onPassphrase: () -> Unit,
     onCreate: () -> Unit,
+    onCreateLocal: () -> Unit,
+    onLanEnter: () -> Unit,
+    onLanShow: () -> Unit,
 ) {
-    SectionHeader(if (previous) "Add this phone again" else "Sync your notes")
+    // Without a server first: it is the default (decision 0021).
+    SectionHeader("Sync without a server")
+    GroupedCard {
+        ListItem(
+            headlineContent = { Text("Your devices, directly") },
+            supportingContent = {
+                Text("Devices sync with each other when they are on the same network, end-to-end encrypted. A server can be added later.")
+            },
+            leadingContent = { Icon(Icons.Outlined.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+        NavRow(Icons.Outlined.GroupAdd, "Sync my devices", "Start a group with this phone", !busy, onCreateLocal)
+        NavRow(Icons.Outlined.QrCodeScanner, "Join a group – scan a code", "On a device of the group, open Sync and choose “Add a device”", !busy, onScan)
+        NavRow(Icons.Outlined.Keyboard, "Join a group – enter a code", "Type the 8 characters it shows", !busy, onLanEnter)
+        NavRow(Icons.Outlined.QrCode2, "Join a group – show a code", "For a device of the group to scan or type", !busy, onLanShow)
+    }
+    SectionHeader(if (previous) "Add this phone again" else "Use a server")
     GroupedCard {
         ListItem(
             headlineContent = { Text("End-to-end encrypted") },
@@ -698,6 +852,53 @@ private fun PassphraseSection(takeover: Boolean, busy: Boolean, error: String?, 
     ErrorText(error)
 }
 
+/** "Use a server" (server, username, invite, passphrase) or "Stop using the server" (passphrase). */
+@Composable
+private fun ServerLinkSection(
+    connect: Boolean,
+    busy: Boolean,
+    error: String?,
+    onSubmit: (server: String, username: String, invite: String?, words: String) -> Unit,
+) {
+    var server by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var invite by remember { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
+    GroupedCard(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                if (connect) {
+                    "The group keeps its key and passphrase: the server gets the notes encrypted, and the other devices of the group join it on their own."
+                } else {
+                    "This phone first fetches everything from the server, then the server deletes all data of the group. " +
+                        "The other devices switch to syncing on the local network the next time they reach the server or this phone."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (connect) {
+                OutlinedTextField(
+                    server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Server") },
+                    placeholder = { Text("notes.example.org") }, singleLine = true, enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true, enabled = !busy)
+                OutlinedTextField(
+                    invite, { invite = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Invite code (if the server asks for one)") }, singleLine = true, enabled = !busy,
+                )
+            }
+            OutlinedTextField(
+                words, { words = it }, Modifier.fillMaxWidth().height(120.dp), label = { Text("Recovery passphrase (12 words)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            )
+            BusyButton(busy, if (connect) "Connect" else "Stop using the server") {
+                onSubmit(server, username, invite.trim().ifBlank { null }, words)
+            }
+        }
+    }
+    ErrorText(error)
+}
+
 @Composable
 private fun PairingSection(code: PairingCode?, waitingFor: String, onExpired: () -> Unit) {
     Column(
@@ -738,7 +939,14 @@ private fun AccountSection(
     onTakeOver: () -> Unit,
     onHandOver: (List<SyncDevice>) -> Unit,
     onRegenerate: () -> Unit,
+    onUseServer: () -> Unit,
+    onLeaveServer: () -> Unit,
+    onNewPassphrase: (List<String>) -> Unit,
 ) {
+    val local = account.local
+    val peers by sync.peers.collectAsStateWithLifecycle()
+    val app = LocalContext.current.applicationContext as OpenNotesApp
+    val deviceSettings by app.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var devices by remember { mutableStateOf<List<SyncDevice>?>(null) }
@@ -763,14 +971,23 @@ private fun AccountSection(
     }
     val admin = devices?.any { it.current && it.admin } == true
 
-    SectionHeader("Account")
+    SectionHeader(if (local) "Local group" else "Account")
     GroupedCard {
-        ListItem(
-            headlineContent = { Text(account.username) },
-            supportingContent = { Text(account.serverUrl) },
-            leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
+        if (local) {
+            ListItem(
+                headlineContent = { Text("No server") },
+                supportingContent = { Text("Your devices sync directly when they are on the same network.") },
+                leadingContent = { Icon(Icons.Outlined.Wifi, null, tint = MaterialTheme.colorScheme.primary) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        } else {
+            ListItem(
+                headlineContent = { Text(account.username) },
+                supportingContent = { Text(account.serverUrl) },
+                leadingContent = { Icon(Icons.Outlined.CloudSync, null, tint = MaterialTheme.colorScheme.primary) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
         ListItem(
             headlineContent = { Text("Status") },
             supportingContent = { Text(status.describe()) },
@@ -780,8 +997,8 @@ private fun AccountSection(
             OutlinedButton(onClick = {
                 // The administrator device can only leave as the last device (decision 0011).
                 val others = devices.orEmpty().filter { !it.current }
-                if (admin && others.isNotEmpty()) onHandOver(others) else confirmLogout = true
-            }) { Text("Log out") }
+                if (admin && others.isNotEmpty() && !local) onHandOver(others) else confirmLogout = true
+            }) { Text(if (local) "Leave group" else "Log out") }
             FilledTonalButton(onClick = { sync.requestSync() }, enabled = status != SyncStatus.Syncing) { Text("Sync now") }
         }
     }
@@ -801,7 +1018,13 @@ private fun AccountSection(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
             else -> list.forEach { device ->
-                DeviceRow(device, isAdmin = admin, onRemove = { removing = device }, onMakeAdmin = { promoting = device })
+                DeviceRow(device, isAdmin = admin, onRemove = { removing = device }, onMakeAdmin = {
+                    if (local) {
+                        Toast.makeText(context, "In a local group, the other device takes over with the passphrase", Toast.LENGTH_LONG).show()
+                    } else {
+                        promoting = device
+                    }
+                })
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -827,9 +1050,61 @@ private fun AccountSection(
         }
     }
 
-    SectionHeader("Cloud storage")
-    // Loaded again after each pass, so the numbers follow what was just sent.
-    CloudStorageCard(sync, refresh = listOf(account, status !is SyncStatus.Syncing, accountChanges))
+    // Devices on the same network (decision 0021).
+    SectionHeader("Local network")
+    GroupedCard {
+        if (!local) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(deviceSettings?.lanSync != false, onValueChange = { on -> scope.launch { sync.setLanEnabled(on) } }, role = Role.Switch)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sync over the local network", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Fast, and also without the server; end-to-end encrypted",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(deviceSettings?.lanSync != false, onCheckedChange = null)
+            }
+        }
+        if (peers.isEmpty()) {
+            ListItem(
+                headlineContent = { Text("No other devices found on this network") },
+                supportingContent = {
+                    Text("Some networks (hotels, guest Wi-Fi, many offices) don't let devices see each other – a phone hotspot or a server work there.")
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        } else {
+            peers.forEach { peer ->
+                ListItem(
+                    headlineContent = { Text(peer.name) },
+                    supportingContent = { Text("Connected – syncing directly") },
+                    leadingContent = { Icon(Icons.Outlined.Wifi, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+    }
+
+    SectionHeader("Server")
+    GroupedCard {
+        if (local) {
+            NavRow(Icons.Outlined.CloudUpload, "Use a server", "Keeps the devices in sync when they are apart (administrator device)", !busy, onUseServer)
+        } else {
+            NavRow(Icons.Outlined.CloudOff, "Stop using the server", "Deletes everything on the server; the devices keep their notes (administrator device)", !busy, onLeaveServer)
+        }
+    }
+
+    if (!local) {
+        SectionHeader("Cloud storage")
+        // Loaded again after each pass, so the numbers follow what was just sent.
+        CloudStorageCard(sync, refresh = listOf(account, status !is SyncStatus.Syncing, accountChanges))
+    }
 
     if (busy) {
         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -856,12 +1131,19 @@ private fun AccountSection(
                         removing = null
                         confirmWithDeviceLock(context, "Remove “${device.name}”") {
                             scope.launch {
-                                runCatching { sync.removeDevice(device.id) }.onFailure { devicesError = it.friendly() }
+                                if (local) {
+                                    // A new key and passphrase without it (decision 0021).
+                                    runCatching { sync.removeLocalDevice(device.id) }
+                                        .onSuccess(onNewPassphrase)
+                                        .onFailure { devicesError = it.friendly() }
+                                } else {
+                                    runCatching { sync.removeDevice(device.id) }.onFailure { devicesError = it.friendly() }
+                                }
                                 reload++
                             }
                         }
                     }) { Text("Remove") }
-                    if (admin) TextButton(onClick = {
+                    if (admin && !local) TextButton(onClick = {
                         removing = null
                         confirmWithDeviceLock(context, "Remove and regenerate") {
                             scope.launch {
@@ -922,7 +1204,7 @@ private fun AccountSection(
     if (confirmLogout) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
-            title = { Text("Log out of sync?") },
+            title = { Text(if (local) "Leave the group?" else "Log out of sync?") },
             text = { Text("This phone stops syncing. Its notes stay here; your other devices keep theirs.") },
             confirmButton = {
                 TextButton(onClick = {
