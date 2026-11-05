@@ -17,12 +17,25 @@ are planned.
   between your devices.
 - **No Google Play services**, no tracking, documented open formats.
 
-<p align="center">
-  <img src="docs/screenshots/desktop.png" alt="The desktop app for GNOME: a travel note with a checklist and a table in the Amber theme, and a note with formulas in the dark Lavender theme" width="100%">
-</p>
+### Android
+
+A Material You app in all five color themes – Amber, Forest, Ocean (dark), Lavender and Rose:
+folders, smart folders and tags; a note with a checklist and a table; formulas written in LaTeX
+right in the text; the note list, encrypted on the device; and the clipboard, whose snippets
+expire and sync between your devices.
 
 <p align="center">
   <img src="docs/screenshots/android.png" alt="The Android app in all five color themes: folders, a note with a checklist and a table, formulas in dark mode, the note list and the clipboard" width="100%">
+</p>
+
+### Linux (GNOME)
+
+A native GTK 4 / libadwaita app with folders, notes and the editor side by side: a travel note
+with a checklist and a table in the light Amber theme, and a note with formulas in the dark
+Lavender theme.
+
+<p align="center">
+  <img src="docs/screenshots/desktop.png" alt="The desktop app for GNOME: a travel note with a checklist and a table in the Amber theme, and a note with formulas in the dark Lavender theme" width="100%">
 </p>
 
 ## Repository
