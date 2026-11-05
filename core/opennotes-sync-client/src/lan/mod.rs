@@ -4,3 +4,8 @@
 //! engine against it ([`crate::sync_with_peer`]).
 
 pub mod host;
+pub mod node;
+pub mod peer;
+pub mod transport;
+
+pub use node::{LanConfig, LanEvent, LanNode, PeerInfo, Role, StoreFactory};
