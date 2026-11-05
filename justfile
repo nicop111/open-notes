@@ -78,11 +78,13 @@ desktop-tour out_dir="target/tour":
     dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
         target/debug/examples/tour {{out_dir}}
 
-# Screenshots of the desktop app with demo notes for the README (docs/screenshots/)
-desktop-screenshots out_dir="docs/screenshots":
+# README collage of the desktop app with the demo notes (docs/screenshots/desktop.png)
+desktop-screenshots:
     cargo build -p opennotes-gtk --example readme_shots
+    rm -rf target/desktop-screenshots
     dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
-        target/debug/examples/readme_shots {{out_dir}}
+        target/debug/examples/readme_shots target/desktop-screenshots
+    python3 scripts/collage.py desktop target/desktop-screenshots docs/screenshots/desktop.png
 
 # Print the version of builds from the current tree: v<commit date>-<hash>[-dirty] (decision 0020)
 version:
@@ -149,7 +151,7 @@ android-screenshots:
     {{adb}} install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
     scripts/android-screenshots.sh "$work/demo-backup.zip" "$work/android"
     {{adb}} shell reboot -p
-    python3 scripts/collage.py "$work/android" docs/screenshots/android.png
+    python3 scripts/collage.py android "$work/android" docs/screenshots/android.png
 
 # Power the emulator off cleanly (killing it loses unflushed data)
 emulator-off:

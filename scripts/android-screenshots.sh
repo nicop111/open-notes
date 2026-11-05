@@ -16,14 +16,19 @@ pkg=com.example.opennotes
 mkdir -p "$out"
 
 # Clean status bar: 9:41, full signal and battery, no notifications.
-"$adb" shell settings put global sysui_demo_allowed 1
 demo() { "$adb" shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
-demo enter
-demo clock -e hhmm 0941
-demo network -e wifi show -e level 4 -e mobile hide
-demo battery -e level 100 -e plugged false
-demo notifications -e visible false
-demo status -e location hide -e alarm hide -e volume hide -e bluetooth hide
+# Sent again before every shot: on a freshly wiped device the first-boot setup resets the
+# demo settings after a while, and switching the night mode can reset the bar.
+status_bar() {
+    "$adb" shell settings put global sysui_demo_allowed 1
+    "$adb" shell settings put global sysui_tuner_demo_on 1
+    demo enter
+    demo clock -e hhmm 0941
+    demo network -e wifi show -e level 4 -e fully true -e mobile hide
+    demo battery -e level 100 -e plugged false
+    demo notifications -e visible false
+    demo status -e location hide -e alarm hide -e volume hide -e bluetooth hide
+}
 
 setup() {
     "$adb" shell am force-stop $pkg
@@ -60,7 +65,8 @@ print(hits[-1] if hits else "")
     sleep 1.5
 }
 shot() {
-    sleep 1
+    status_bar
+    sleep 1.5
     "$adb" exec-out screencap -p >"$out/$1.png"
     echo "$out/$1.png"
 }
@@ -73,28 +79,37 @@ if [ ! -e "$out/.imported" ]; then
     touch "$out/.imported"
 fi
 
+if [ ! -e "$out/.clips" ]; then
+    setup -e clips "Gate B12, boarding 10:40|https://example.org/tickets/lisbon-may|Apartment door code 4711, 3rd floor left"
+    touch "$out/.clips"
+fi
+
+# One color theme per shot (the collage shows all five), one of them dark.
 setup -e theme Light -e color amber -e layout List
 launch
 shot android-folders
+
+setup -e theme Light -e color forest
+launch
 tap "All Notes"
-shot android-list
 tap "Trip to Lisbon"
 shot android-note
 
 # The system in dark mode too, so the status bar icons turn light.
 "$adb" shell cmd uimode night yes >/dev/null
-setup -e theme Dark -e color amber
+setup -e theme Dark -e color ocean
 launch
 tap "Study"
 tap "Physics revision"
 shot android-formulas
 "$adb" shell cmd uimode night no >/dev/null
 
-if [ ! -e "$out/.clips" ]; then
-    setup -e clips "Gate B12, boarding 10:40|https://example.org/tickets/lisbon-may|Apartment door code 4711, 3rd floor left"
-    touch "$out/.clips"
-fi
-setup -e theme Light -e color ocean
+setup -e theme Light -e color lavender
+launch
+tap "All Notes"
+shot android-list
+
+setup -e theme Light -e color rose
 launch
 tap "Clipboard"
 shot android-clipboard

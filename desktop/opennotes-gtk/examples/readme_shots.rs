@@ -249,10 +249,12 @@ fn main() -> glib::ExitCode {
         window.window.present();
 
         let steps: Vec<Step> = vec![
+            // Same themes as the desktop panels in scripts/collage.py.
             (
                 "desktop-light",
                 Box::new(|w| {
                     w.test_action_with("theme", "light");
+                    w.test_action_with("color-theme", "amber");
                     w.test_open_note("Trip to Lisbon");
                 }),
             ),
@@ -260,17 +262,9 @@ fn main() -> glib::ExitCode {
                 "desktop-dark",
                 Box::new(|w| {
                     w.test_action_with("theme", "dark");
+                    w.test_action_with("color-theme", "lavender");
                     w.test_select_sidebar("All Notes");
                     w.test_open_note("Physics revision");
-                }),
-            ),
-            (
-                "desktop-ocean",
-                Box::new(|w| {
-                    w.test_action_with("theme", "light");
-                    w.test_action_with("color-theme", "ocean");
-                    w.test_select_sidebar("All Notes");
-                    w.test_open_note("Alpha – kickoff");
                 }),
             ),
         ];
