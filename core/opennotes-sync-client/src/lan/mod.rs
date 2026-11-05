@@ -3,6 +3,8 @@
 //! host and answers the same requests as the server ([`host`]); the other runs the normal
 //! engine against it ([`crate::sync_with_peer`]).
 
+#[cfg(feature = "mdns")]
+pub mod discovery;
 pub mod host;
 pub mod node;
 pub mod peer;

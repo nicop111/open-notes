@@ -211,3 +211,51 @@ fn both_sides_connecting_keep_one_connection() {
         "{roles:?}"
     );
 }
+
+/// Real mDNS on this machine's network interfaces (needs multicast; run with
+/// `cargo test -p opennotes-sync-client --features mdns --test lan_tcp -- --ignored`).
+#[cfg(feature = "mdns")]
+#[test]
+#[ignore]
+fn devices_find_each_other_via_mdns() {
+    use opennotes_sync_client::lan::discovery::Discovery;
+    let keyring = Keyring::generate();
+    let a = device(&keyring, "a");
+    let b = device(&keyring, "b");
+    let stranger = device(&Keyring::generate(), "stranger");
+    let start = |d: &Device, keyring: &Keyring| {
+        let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::<SocketAddr>::new()));
+        let sink = found.clone();
+        let discovery = Discovery::start(keyring.clone(), d.node.port(), move |addr| {
+            sink.lock().unwrap().push(addr)
+        })
+        .unwrap();
+        (discovery, found)
+    };
+    let (_da, found_a) = start(&a, &keyring);
+    let (_db, _found_b) = start(&b, &keyring);
+    let (_ds, _) = start(&stranger, &Keyring::generate());
+    wait("found b", || {
+        found_a
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|addr| addr.port() == b.node.port())
+    });
+    assert!(
+        !found_a
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|addr| addr.port() == stranger.node.port()),
+        "another group's device must not match"
+    );
+    let addr = *found_a
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|a| a.port() == b.node.port())
+        .unwrap();
+    a.node.connect(addr);
+    wait("connected", || !a.node.peers().is_empty());
+}
