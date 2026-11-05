@@ -32,6 +32,10 @@ are planned.
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/screenshots/android.png" alt="The Android app: folders, a note with a checklist and a table, formulas in dark mode, the note list and the clipboard" width="100%">
+</p>
+
 ## Repository
 
 | Folder | Component | Status |

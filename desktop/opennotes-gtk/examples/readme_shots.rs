@@ -1,5 +1,6 @@
 //! Screenshots for the README: seeds a few demo notes and captures the real window.
-//! `just screenshots` (or the `mutter --headless` command in the justfile) runs it.
+//! `just desktop-screenshots` runs it: `readme_shots <screenshot dir> [backup file]`; with a
+//! backup file it also exports the demo notes there (plain backup, for the Android shots).
 //! Uses a temporary data directory and an in-memory key store (never the system keyring).
 
 use std::cell::{Cell, RefCell};
@@ -224,6 +225,7 @@ fn main() -> glib::ExitCode {
             .unwrap_or_else(|| "screenshots".into()),
     );
     std::fs::create_dir_all(&out).unwrap();
+    let backup = std::env::args().nth(2).map(PathBuf::from);
 
     let app = adw::Application::new(
         Some("com.example.OpenNotes.Screenshots"),
@@ -239,6 +241,9 @@ fn main() -> glib::ExitCode {
             panic!("start")
         };
         seed(&mut session);
+        if let Some(backup) = &backup {
+            session.export_backup(backup, None).expect("export demo backup");
+        }
         let window = Window::new(app, session);
         window.window.set_default_size(1400, 860);
         window.window.present();

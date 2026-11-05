@@ -124,6 +124,33 @@ android: build-android
     {{adb}} install -r android/app/build/outputs/apk/debug/app-debug.apk
     {{adb}} shell monkey -p com.example.opennotes -c android.intent.category.LAUNCHER 1 >/dev/null
 
+# README collage of the Android app with the demo notes (own AVD OpenNotes_Shots, wiped each run)
+android-screenshots:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=target/android-screenshots; rm -rf "$work"; mkdir -p "$work"
+    cargo build -p opennotes-gtk --example readme_shots
+    dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+        target/debug/examples/readme_shots "$work/desktop" "$work/demo-backup.zip"
+    ({{gradle}} :app:assembleDebug :app:assembleDebugAndroidTest && ./gradlew --stop >/dev/null)
+    avds=~/.android/avd; shots=OpenNotes_Shots
+    if [ ! -e "$avds/$shots.ini" ]; then
+        src=$(sed -n 's/^path=//p' "$avds/{{avd}}.ini")
+        mkdir -p "$avds/$shots.avd"
+        grep -vE '^(AvdId|avd.ini.displayname)=' "$src/config.ini" > "$avds/$shots.avd/config.ini"
+        printf 'AvdId=%s\navd.ini.displayname=Open Notes Screenshots\n' $shots >> "$avds/$shots.avd/config.ini"
+        printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/%s.avd\ntarget=android-35\n' "$avds/$shots.avd" $shots > "$avds/$shots.ini"
+    fi
+    {{sdk}}/emulator/emulator -avd $shots -wipe-data -no-window -no-audio -no-snapshot -no-boot-anim \
+        -gpu swiftshader_indirect -memory 2048 >"$work/emulator.log" 2>&1 &
+    {{adb}} wait-for-device
+    until [ "$({{adb}} shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
+    {{adb}} install -r android/app/build/outputs/apk/debug/app-debug.apk
+    {{adb}} install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+    scripts/android-screenshots.sh "$work/demo-backup.zip" "$work/android"
+    {{adb}} shell reboot -p
+    python3 scripts/collage.py "$work/android" docs/screenshots/android.png
+
 # Power the emulator off cleanly (killing it loses unflushed data)
 emulator-off:
     {{adb}} shell reboot -p
