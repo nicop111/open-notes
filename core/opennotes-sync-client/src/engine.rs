@@ -250,6 +250,17 @@ struct Outgoing {
 pub fn sync_once(store: &mut dyn SyncStorage) -> Result<SyncReport> {
     match pass(store) {
         Err(SyncError::Unauthorized) => {
+            // With a group state, the device may only have missed that its group left the
+            // server: it waits for a peer (spec/SYNC.md, "Removed or left?").
+            if crate::group::orphan(store, now())? {
+                return Ok(SyncReport {
+                    left_server: true,
+                    problems: vec![
+                        "the server refused this device; it waits for the group's devices on the local network".into(),
+                    ],
+                    ..SyncReport::default()
+                });
+            }
             account::forget(store)?;
             Err(SyncError::Removed)
         }

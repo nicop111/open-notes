@@ -1053,5 +1053,4 @@ Lossless and lossy combine: a scaled-down JPEG can still be Lepton-compressed fo
 8. Attachment compression: lossless recompression of JPEG/PNG blobs is planned; whether photos
    should also be scaled down, and which variant – see
    [Future: attachment compression](#future-attachment-compression).
-9. LAN sync: background sync on Android (a foreground service?), a manual `host:port`, and the
-   30-day limit for a device that got `401` while it has a group state (not built yet).
+9. LAN sync: a manual `host:port` (left out for now).

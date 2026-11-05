@@ -200,6 +200,15 @@ impl LanNode {
     /// Runs a pass against every connected host. Afterwards this device's clients are
     /// notified if something was written here.
     pub fn sync_hosts(&self, store: &mut dyn SyncStorage) -> Vec<(String, Result<SyncReport>)> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if matches!(group::expire_orphaned(store, now), Ok(true)) {
+            (self.inner.config.events)(LanEvent::GroupChanged(GroupUpdate::Removed));
+            self.stop();
+            return Vec::new();
+        }
         let hosts: Vec<(String, Arc<PeerClient>)> = self
             .inner
             .links
@@ -376,13 +385,31 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
         return Err(SyncError::Network("connected to itself".into()));
     }
     let key_version = conn.key_version();
-    let own_group = {
+    let (own_group, server_group) = {
         let store = (inner.factory)()?;
-        store
-            .account()?
-            .and_then(|a| a.group().ok().flatten())
-            .map(|g| serde_json::to_value(g).expect("serializable"))
+        let account = store.account()?;
+        (
+            account
+                .as_ref()
+                .and_then(|a| a.group().ok().flatten())
+                .map(|g| serde_json::to_value(g).expect("serializable")),
+            account.as_ref().is_some_and(|a| !a.is_local()),
+        )
     };
+    // Server groups: the server's device list decides before anything is exchanged; a key the
+    // account doesn't know is told so (it may be a device waiting after a 401).
+    if server_group && !(inner.config.authorize)(&remote) {
+        let _ = conn.send(
+            &LanMessage::Error {
+                id: None,
+                error: lan_error::REMOVED.into(),
+                message: "this device is not in the account".into(),
+            },
+            None,
+        );
+        conn.close();
+        return Err(SyncError::Network("not a device of this account".into()));
+    }
     // Both sides know the account key (the handshake proved it); the group state goes first,
     // so a device that was removed learns it from the signed epoch.
     conn.send(
@@ -399,6 +426,17 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
             Incoming::Message(LanMessage::Hello { name, group, .. }) => break (name, group),
             Incoming::Message(LanMessage::Error { error, message, .. }) => {
                 conn.close();
+                // A device waiting after the server refused it learns that the group doesn't
+                // take it back either (spec/SYNC.md, "Removed or left?").
+                if error == lan_error::REMOVED
+                    && let Ok(mut store) = (inner.factory)()
+                    && store
+                        .account()?
+                        .is_some_and(|a| a.orphaned_at().ok().flatten().is_some())
+                {
+                    crate::account::forget(&mut *store)?;
+                    (inner.config.events)(LanEvent::GroupChanged(GroupUpdate::Removed));
+                }
                 return Err(SyncError::Server {
                     status: 0,
                     code: error,
@@ -437,6 +475,10 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
         }
         conn.close();
         return Err(SyncError::Network("not a device of this group".into()));
+    }
+    // A peer of the group accepted this device (it may have been waiting after a 401).
+    if let Ok(mut store) = (inner.factory)() {
+        let _ = group::accepted(&mut *store);
     }
     let is_host = lan::is_host(&inner.public_key, &remote);
     // The client is the one that is not the host; prefer the connection it opened.

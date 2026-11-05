@@ -45,6 +45,10 @@ struct AccountSecrets {
     /// epoch, spec/SYNC.md "Leaving the server").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_admin_key: Option<String>,
+    /// Unix ms when the server refused this device while it had a group state; until a peer
+    /// accepts it (at most 30 days) it waits as a local group (spec/SYNC.md, "Removed or left?").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orphaned_at: Option<i64>,
     /// Fields of newer versions.
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
@@ -58,6 +62,7 @@ impl SyncAccount {
             group: None,
             admin_seed: None,
             server_admin_key: None,
+            orphaned_at: None,
             extra: Default::default(),
         };
         Zeroizing::new(serde_json::to_vec(&secrets).expect("serializable"))
@@ -137,6 +142,14 @@ impl SyncAccount {
     pub fn set_server_admin_key(&mut self, key: Option<&str>) -> Result<()> {
         let key = key.map(str::to_owned);
         self.update(|s| s.server_admin_key = key)
+    }
+
+    pub fn orphaned_at(&self) -> Result<Option<i64>> {
+        Ok(self.decode()?.orphaned_at)
+    }
+
+    pub fn set_orphaned_at(&mut self, at: Option<i64>) -> Result<()> {
+        self.update(|s| s.orphaned_at = at)
     }
 }
 

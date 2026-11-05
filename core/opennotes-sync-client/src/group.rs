@@ -268,6 +268,56 @@ pub fn take_over(store: &mut dyn SyncStorage, passphrase: &str) -> Result<()> {
     Ok(())
 }
 
+/// How long a device the server refused waits for a peer of its group (spec/SYNC.md, "Removed
+/// or left?").
+pub const ORPHAN_DAYS: i64 = 30;
+
+/// The server refused this device (`401`). With a group state it keeps the keyring and waits
+/// as a local group for a peer to accept it; returns `false` if it has none (forget it then).
+pub fn orphan(store: &mut dyn SyncStorage, now_ms: i64) -> Result<bool> {
+    let Some(mut account) = store.account()? else {
+        return Ok(false);
+    };
+    let Some(state) = account.group()? else {
+        return Ok(false);
+    };
+    account.server_url.clear();
+    account.username.clear();
+    account.token.clear();
+    account.account_id = state.group_id.clone();
+    account.last_seq = 0;
+    account.set_orphaned_at(Some(now_ms))?;
+    store.reset_sync_state()?;
+    store.save_account(&account)?;
+    Ok(true)
+}
+
+/// A peer of the group accepted this device: it is a member again.
+pub fn accepted(store: &mut dyn SyncStorage) -> Result<()> {
+    if let Some(mut account) = store.account()?
+        && account.orphaned_at()?.is_some()
+    {
+        account.set_orphaned_at(None)?;
+        store.save_account(&account)?;
+    }
+    Ok(())
+}
+
+/// Forgets the group if no peer accepted this device within [`ORPHAN_DAYS`] after the server
+/// refused it. Returns whether it did (the notes stay).
+pub fn expire_orphaned(store: &mut dyn SyncStorage, now_ms: i64) -> Result<bool> {
+    let Some(account) = store.account()? else {
+        return Ok(false);
+    };
+    match account.orphaned_at()? {
+        Some(at) if now_ms - at > ORPHAN_DAYS * 24 * 60 * 60 * 1000 => {
+            account::forget(store)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Leaves the group on this device (the notes stay). The administrator device can't leave
 /// while other devices are in the group.
 pub fn leave(store: &mut dyn SyncStorage) -> Result<()> {

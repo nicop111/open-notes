@@ -84,13 +84,24 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .ok_or_else(|| SyncError::Network(format!("pairing message without {name}")))
 }
 
-/// This device's address on the LAN (the interface of the default route), for the QR code.
+/// This device's address on the LAN, for the QR code: the interface of the default route, or –
+/// on a network without one (no gateway) – the one that reaches the private address ranges or
+/// the mDNS group.
 pub fn local_ip() -> Option<IpAddr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    // No packet is sent: connecting a UDP socket only picks the route.
-    socket.connect("192.0.2.1:9").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then_some(ip)
+    // Connecting a UDP socket sends nothing; it only picks the route and so the interface.
+    const PROBES: [&str; 5] = [
+        "192.0.2.1:9",
+        "192.168.255.254:9",
+        "10.255.255.254:9",
+        "172.31.255.254:9",
+        "224.0.0.251:5353",
+    ];
+    PROBES.iter().find_map(|probe| {
+        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect(probe).ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+    })
 }
 
 /// The device showing a code: listens until the other device connects.
