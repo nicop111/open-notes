@@ -13,6 +13,7 @@ details are in each folder's README.
   - [Creating an account](#creating-an-account)
   - [Adding a device with a one-time code](#adding-a-device-with-a-one-time-code)
   - [Regenerating passphrase and key](#regenerating-passphrase-and-key)
+- [Sync on the local network (proposed)](#sync-on-the-local-network-proposed)
 - [Design principles](#design-principles)
 
 ## The big picture
@@ -281,6 +282,54 @@ sequenceDiagram
     A->>Srv: nothing stale left → PUT /v1/account/key-boxes (only v2)
     O->>O: forgets key v1 on its next refresh
 ```
+
+## Sync on the local network (proposed)
+
+Proposed in [decision 0021](../spec/decisions/0021-lan-sync-and-local-groups.md), not built.
+Devices of the same group that share a network sync directly with each other, with or without a
+server. In every pair of devices, the one with the higher public key acts as a small server
+(the **host**) and answers the same pull/push/blob requests as the real server. Its "revision"
+is the local revision, its "seq" a local change counter. The other device runs the normal
+sync engine against it. Changes travel on from device to device and to the server, and identical
+copies arriving over both paths are recognised and not written twice.
+
+```mermaid
+flowchart LR
+    subgraph wifi["Same WiFi"]
+        P["Phone"] <-->|"Noise XXpsk3<br/>(device keys + account key)"| L["Laptop"]
+        L <-->|"Noise"| T["Tablet"]
+        P <-->|"Noise"| T
+    end
+    P <-.->|"HTTPS, if the group has a server"| S["Server"]
+    L <-.-> S
+    T <-.-> S
+```
+
+```mermaid
+sequenceDiagram
+    participant C as Client (lower public key)
+    participant H as Host (higher public key)
+
+    H-->>C: mDNS _opennotes._tcp, TXT g=<today's discovery tag>
+    C->>H: preamble + Noise handshake (PSK from the account key)
+    C->>C: is H's static key in the group's device list?
+    H->>H: is C's static key in the group's device list?
+    C->>H: hello (local groups: group state)
+    H-->>C: hello (local groups: group state)
+    C->>H: pull after=lastSeq
+    H-->>C: envelopes with localSeq > lastSeq, sealed on the fly
+    C->>C: merge as with the server (identical content: no write)
+    C->>H: push (baseRevision = H's local revision)
+    H->>H: compare-and-swap against its local revision, write
+    H-->>C: ok / conflict + current
+    H-->>C: seq (when something changes on H later)
+```
+
+**Local groups** have no server: the device list and the current key travel in a group state
+signed with an administrator key that is derived from the recovery passphrase. Pairing uses the
+same one-time code and SPAKE2 as with a server, over a direct connection. Removing a device
+means a new key and passphrase, handed to the remaining devices in key boxes. Nothing has to be
+re-encrypted, because a local group stores no envelopes.
 
 ## Design principles
 
