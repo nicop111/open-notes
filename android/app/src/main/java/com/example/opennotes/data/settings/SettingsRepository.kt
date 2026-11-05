@@ -35,6 +35,8 @@ data class Settings(
     val saveCapturesToGallery: Boolean = false,
     /** The clipboard pinboard: its row on the folders screen and the "Clipboard" share target. */
     val clipboardEnabled: Boolean = true,
+    /** Sync directly with the group's devices on the same network (decision 0021). */
+    val lanSync: Boolean = true,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -48,6 +50,7 @@ class SettingsRepository(private val context: Context) {
         val expandedFolders = stringSetPreferencesKey("expanded_folders")
         val saveCapturesToGallery = booleanPreferencesKey("save_captures_to_gallery")
         val clipboardEnabled = booleanPreferencesKey("clipboard_enabled")
+        val lanSync = booleanPreferencesKey("lan_sync")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -62,6 +65,7 @@ class SettingsRepository(private val context: Context) {
             expandedFolderIds = this[Keys.expandedFolders] ?: defaults.expandedFolderIds,
             saveCapturesToGallery = this[Keys.saveCapturesToGallery] ?: defaults.saveCapturesToGallery,
             clipboardEnabled = this[Keys.clipboardEnabled] ?: defaults.clipboardEnabled,
+            lanSync = this[Keys.lanSync] ?: defaults.lanSync,
         )
     }
 
@@ -69,6 +73,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setColorTheme(id: String) = context.dataStore.edit { it[Keys.colorTheme] = id }
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
+    suspend fun setLanSync(value: Boolean) = context.dataStore.edit { it[Keys.lanSync] = value }
     suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }
 
     /** Also hides the share target, so "Clipboard" leaves the share sheet while it is off. */
