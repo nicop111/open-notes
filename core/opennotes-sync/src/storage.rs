@@ -98,6 +98,32 @@ pub struct DirtyRecord {
     pub id: String,
 }
 
+/// What a client knows about a record on one of its LAN hosts (spec/SYNC.md, "The client side").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerRecordState {
+    /// The host's local revision the local version is based on (0 = not on the host).
+    pub host_revision: i64,
+    /// The record as last exchanged with the host (FORMAT.md JSON), the base of merges.
+    pub base: Option<String>,
+    /// Local revision up to which the record is on the host (dirty for the host while the
+    /// local `revision` is greater).
+    pub synced_local_revision: i64,
+    /// For attachments and file clips: the blob is on the host.
+    pub blob_sent: bool,
+}
+
+/// A record written after a given local change counter (host side of LAN sync).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedRecord {
+    pub record_type: String,
+    pub id: String,
+    pub local_seq: i64,
+}
+
+fn lan_unsupported<T>() -> Result<T> {
+    Err(Error::Unsupported("LAN sync is not supported by this storage".into()))
+}
+
 /// Local storage as the sync engine sees it. Errors are reported as `opennotes_core::Error`
 /// (use `Io` for storage failures).
 pub trait SyncStorage {
@@ -147,4 +173,49 @@ pub trait SyncStorage {
     fn keep_unreadable(&mut self, record_type: &str, id: &str, envelope_json: &str) -> Result<()>;
     fn unreadable(&self) -> Result<Vec<String>>;
     fn remove_unreadable(&mut self, record_type: &str, id: &str) -> Result<()>;
+
+    // LAN sync (spec/SYNC.md, "LAN sync and local groups"). Peers are identified by their public
+    // key (Base64). The defaults report "unsupported", so storages without LAN sync still work.
+
+    /// This device's local change counter: the highest `localSeq` stamped on a record write.
+    fn local_seq(&self) -> Result<i64> {
+        lan_unsupported()
+    }
+    /// Records with `localSeq > after`, ordered by `localSeq`, at most `limit`.
+    fn changed_since(&self, _after: i64, _limit: u32) -> Result<Vec<ChangedRecord>> {
+        lan_unsupported()
+    }
+    /// The host's counter up to which this device has pulled (0 if it never synced with it).
+    fn peer_last_seq(&self, _peer: &str) -> Result<i64> {
+        lan_unsupported()
+    }
+    fn set_peer_last_seq(&mut self, _peer: &str, _seq: i64) -> Result<()> {
+        lan_unsupported()
+    }
+    fn peer_record_state(
+        &self,
+        _peer: &str,
+        _record_type: &str,
+        _id: &str,
+    ) -> Result<Option<PeerRecordState>> {
+        lan_unsupported()
+    }
+    fn set_peer_record_state(
+        &mut self,
+        _peer: &str,
+        _record_type: &str,
+        _id: &str,
+        _state: &PeerRecordState,
+    ) -> Result<()> {
+        lan_unsupported()
+    }
+    /// Records dirty for the host (local `revision > syncedLocalRevision`, missing state = 0),
+    /// in the order of [`SyncStorage::dirty_records`].
+    fn peer_dirty_records(&self, _peer: &str, _limit: u32) -> Result<Vec<DirtyRecord>> {
+        lan_unsupported()
+    }
+    /// Forgets everything about a host (it went back in time, or was removed).
+    fn reset_peer(&mut self, _peer: &str) -> Result<()> {
+        lan_unsupported()
+    }
 }

@@ -18,7 +18,10 @@ pub mod events;
 pub mod http;
 pub mod pairing;
 
-pub use engine::{SyncReport, download_all_blobs, download_blob, sync_once};
+pub use engine::{
+    Remote, SyncReport, Track, download_all_blobs, download_blob, download_blob_from_peer,
+    sync_once, sync_with_peer,
+};
 pub use http::HttpClient;
 pub use opennotes_sync;
 
