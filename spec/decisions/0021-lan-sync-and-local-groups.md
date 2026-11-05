@@ -1,6 +1,7 @@
 # 0021 – LAN sync and local sync groups
 
-- Status: proposed (idea by the owner, worked out by Claude; waiting for the owner's review)
+- Status: decided (idea by the owner, worked out by Claude, approved by the owner incl. the
+  answers below; being built: milestone 1)
 - Date: 2026-11-05
 
 ## Context
@@ -202,5 +203,6 @@ transport and local groups").
 1. ~~Removing devices in local groups~~ – answered: administrator only.
 2. ~~Discovery tag~~ – answered: daily.
 3. ~~On by default~~ – answered: yes, local is the default.
-4. **Manual "host:port"** for networks without multicast: worth the UI?
+4. **Manual "host:port"** for networks without multicast: left out of the first version, added
+   if needed.
 5. ~~Leaving the server~~ – answered: yes.

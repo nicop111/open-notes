@@ -569,8 +569,8 @@ services:
 
 ## LAN sync and local groups (proposed)
 
-> **Status:** proposed in [decision 0021](decisions/0021-lan-sync-and-local-groups.md), not
-> built. Devices of one group sync directly on the local network; a **local group** syncs without
+> **Status:** decided in [decision 0021](decisions/0021-lan-sync-and-local-groups.md), being
+> built (milestone 1: the LAN engine and transport). Devices of one group sync directly on the local network; a **local group** syncs without
 > any server. Crypto details: [CRYPTO.md](CRYPTO.md#lan-transport-and-local-groups-proposed).
 
 A **group** is what a device syncs with: a *local group* without a server (the default) or a
