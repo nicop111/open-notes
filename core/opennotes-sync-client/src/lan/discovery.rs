@@ -122,7 +122,10 @@ impl Discovery {
                     if !tag_matches(&keyring, tag, now_ms()) {
                         continue;
                     }
-                    for ip in service.get_addresses_v4() {
+                    // LAN addresses first; the node skips addresses of peers it is connected to.
+                    let mut addresses: Vec<_> = service.get_addresses_v4().into_iter().collect();
+                    addresses.sort_by_key(|ip| ip.is_loopback());
+                    for ip in addresses {
                         on_found(SocketAddr::new(IpAddr::V4(ip), service.port));
                     }
                 }
@@ -200,7 +203,10 @@ pub fn find_pairings(wait: Duration) -> Result<Vec<FoundPairing>> {
         ) else {
             continue;
         };
-        if let Some(ip) = service.get_addresses_v4().into_iter().next()
+        // A LAN address first: loopback only reaches a device on this very machine.
+        let mut addresses: Vec<_> = service.get_addresses_v4().into_iter().collect();
+        addresses.sort_by_key(|ip| ip.is_loopback());
+        if let Some(ip) = addresses.into_iter().next()
             && !found.iter().any(|f| f.pairing_id == id)
         {
             found.push(FoundPairing {

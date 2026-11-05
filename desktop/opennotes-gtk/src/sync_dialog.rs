@@ -367,9 +367,11 @@ impl SyncDialog {
             devices = Some(
                 adw::PreferencesGroup::builder()
                     .title("Devices")
-                    .description(
-                        "Any device can remove the others, except the administrator device – so a lost or stolen device can’t lock you out.",
-                    )
+                    .description(if local {
+                        "Only the administrator device removes devices; the group then gets a new key and passphrase."
+                    } else {
+                        "Any device can remove the others, except the administrator device – so a lost or stolen device can’t lock you out."
+                    })
                     .build(),
             );
             content.append(devices.as_ref().unwrap());
@@ -1600,6 +1602,9 @@ impl SyncDialog {
     fn device_row(&self, device: &DeviceInfo) -> adw::ActionRow {
         let mut subtitle = if device.current {
             "This device".to_owned()
+        } else if device.last_seen_at == 0 {
+            // A local group knows no "last seen" (no server).
+            "Device of the group".to_owned()
         } else {
             let seen = glib::DateTime::from_unix_local(device.last_seen_at / 1000)
                 .ok()

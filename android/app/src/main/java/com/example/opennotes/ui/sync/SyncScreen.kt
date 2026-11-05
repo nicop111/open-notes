@@ -1005,6 +1005,14 @@ private fun AccountSection(
     ErrorText(error)
 
     SectionHeader("Devices")
+    if (local) {
+        Text(
+            "Only the administrator device removes devices; the group then gets a new key and passphrase.",
+            Modifier.padding(horizontal = 32.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     GroupedCard {
         val list = devices
         when {
@@ -1333,9 +1341,13 @@ private fun StorageLegend(color: Color, title: String, subtitle: String, size: S
 @Composable
 private fun DeviceRow(device: SyncDevice, isAdmin: Boolean, onRemove: () -> Unit, onMakeAdmin: () -> Unit) {
     val now = System.currentTimeMillis()
-    var seen = if (device.current) "This device" else
+    var seen = when {
+        device.current -> "This device"
+        // A local group knows no "last seen" (no server).
+        device.lastSeenAt == 0L -> "Device of the group"
         // The server's clock may be a little ahead of the phone's: never "in 0 minutes".
-        "Last seen " + DateUtils.getRelativeTimeSpanString(minOf(device.lastSeenAt, now), now, DateUtils.MINUTE_IN_MILLIS)
+        else -> "Last seen " + DateUtils.getRelativeTimeSpanString(minOf(device.lastSeenAt, now), now, DateUtils.MINUTE_IN_MILLIS)
+    }
     if (device.admin) seen += " · Administrator device"
     // Desktop clients name themselves "Open Notes on <host>".
     val phone = !device.name.startsWith("Open Notes on")
