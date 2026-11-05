@@ -98,6 +98,13 @@ items to the bottom, cleanup links, notes of subfolders), how long clipboard sni
 to 1 month, 1 day by default; only here, the clipboard page shows it), sync, backup export and
 import, about, and what is encrypted where (short summaries that unfold into the details).
 
+**Sync without a server** (Settings → Sync, the default, decision 0021): "Sync My Devices" starts a
+local group; other devices join with the code a device of the group shows (or show one). Devices
+on the same network find each other via mDNS and sync directly, end-to-end encrypted, in about
+0.2 s. The administrator device removes devices (new key and passphrase), can connect a server
+later ("Use a Server") and a server group can stop using it again. Server accounts sync over the
+local network too (Local Network switch, on by default).
+
 **Sync** (Settings → Sync): create an account on an Open Notes server
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
 once – or add this computer to an account: type the code a synced device shows, show a code

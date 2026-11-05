@@ -6,8 +6,8 @@
 > replaced the account password: a generated recovery passphrase, device key pairs, pairing by
 > one-time code, regenerating passphrase and account key together, and an admin device. Protocol 1
 > servers and clients don't work together with protocol 2 ones. Sections marked **future** describe planned extensions; they are not part of v1
-> and v1 implementations need not support them. [LAN sync and local groups](#lan-sync-and-local-groups-proposed)
-> is a proposal ([decision 0021](decisions/0021-lan-sync-and-local-groups.md)). Open points are listed at the end.
+> and v1 implementations need not support them. [LAN sync and local groups](#lan-sync-and-local-groups)
+> ([decision 0021](decisions/0021-lan-sync-and-local-groups.md)) adds direct sync on the local network and groups without a server. Open points are listed at the end.
 
 ## Goals
 
@@ -567,11 +567,12 @@ services:
 - Both backends implement one storage interface in the server (`Storage` trait) and run the same
   protocol test suite, so the small setup is not a second-class variant.
 
-## LAN sync and local groups (proposed)
+## LAN sync and local groups
 
-> **Status:** decided in [decision 0021](decisions/0021-lan-sync-and-local-groups.md), being
-> built (milestone 1: the LAN engine and transport). Devices of one group sync directly on the local network; a **local group** syncs without
-> any server. Crypto details: [CRYPTO.md](CRYPTO.md#lan-transport-and-local-groups-proposed).
+> **Status:** decided in [decision 0021](decisions/0021-lan-sync-and-local-groups.md) and built
+> (core `opennotes-sync::lan`/`group`, `opennotes-sync-client::lan`/`group`/`server_link`;
+> desktop with `mdns-sd`, Android with `NsdManager`). Devices of one group sync directly on the local network; a **local group** syncs without
+> any server. Crypto details: [CRYPTO.md](CRYPTO.md#lan-transport-and-local-groups).
 
 A **group** is what a device syncs with: a *local group* without a server (the default) or a
 server account (*server group*). A device belongs to at most one group. **Peers** are the other devices of the
@@ -743,6 +744,7 @@ LAN sync is on in every group; a setting can turn it off.
   "epoch": { "serial": 3, "keyVersion": 2, "adminKey": "<Ed25519 public, Base64>",
              "adminDevice": "<peerKey>", "kdf": { "salt", "memoryKiB", "passes", "parallelism" },
              "devices": [ { "peerKey", "name" } ],
+             "removed": [ "<peerKey>" ],
              "keyBoxes": { "<peerKey>": <key box> },
              "server": null,
              "signature": "<Base64>" },
@@ -753,6 +755,8 @@ LAN sync is on in every group; a setting can turn it off.
     `signature` is made with the administrator key of the **previous** epoch (epoch 1: its own),
     so every member can check the chain. `keyBoxes` seal the keyring to each listed device
     ([CRYPTO.md](CRYPTO.md#device-keys-and-key-boxes)).
+  - **Removed:** devices taken out of the group (by any epoch so far); they get
+    `error: "removed"` and additions of them are dropped.
   - **Additions:** devices paired since the epoch, by any member. Additions with a `keyVersion`
     lower than the epoch's are dropped.
   - **The group's devices** are `epoch.devices` plus the additions.
@@ -1049,5 +1053,5 @@ Lossless and lossy combine: a scaled-down JPEG can still be Lepton-compressed fo
 8. Attachment compression: lossless recompression of JPEG/PNG blobs is planned; whether photos
    should also be scaled down, and which variant – see
    [Future: attachment compression](#future-attachment-compression).
-9. LAN sync and local groups (proposed): see the open questions of
-   [decision 0021](decisions/0021-lan-sync-and-local-groups.md).
+9. LAN sync: background sync on Android (a foreground service?), a manual `host:port`, and the
+   30-day limit for a device that got `401` while it has a group state (not built yet).

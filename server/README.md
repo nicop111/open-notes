@@ -156,7 +156,8 @@ flowchart TB
 | Endpoints | What for |
 | --- | --- |
 | `/v1/info`, `/v1/prelogin`, `/v1/accounts`, `/v1/sessions` | Server info, key derivation parameters, register, passphrase login |
-| `/v1/account`, `/v1/account/keyring`, `/v1/devices/…` | Devices, wrapped keyring, key boxes, removing devices |
+| `/v1/account`, `/v1/account/keyring`, `/v1/devices/…` | Devices, wrapped keyring, key boxes, removing devices; `POST /v1/devices`: a local group connecting the server adds its devices (decision 0021) |
+| `/v1/account/leave` | The group stops using the server: all its data is deleted, the account answers `410 group_left` with the signed group state for 90 days (decision 0021) |
 | `/v1/account/admin…`, `/v1/account/rotate`, `/v1/account/key-boxes`, `/v1/account/stale` | Admin device, regenerating passphrase and key, re-encryption |
 | `/v1/pairings…` | Adding a device with a one-time code (SPAKE2 mailbox) |
 | `/v1/records` | Push (compare-and-swap) and pull of encrypted envelopes |

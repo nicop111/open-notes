@@ -146,11 +146,12 @@ authKey     = HKDF-SHA256(ikm = master, salt = empty, info = "open-notes/passphr
   where `keyring` is the keyring object itself.
 - If either side can't decrypt, the code was wrong (or the server tampered): the pairing ends.
 
-## LAN transport and local groups (proposed)
+## LAN transport and local groups
 
-See [SYNC.md](SYNC.md#lan-sync-and-local-groups-proposed) and
-[decision 0021](decisions/0021-lan-sync-and-local-groups.md). Not built yet; test vectors come
-with the implementation (`test-vectors/sync/lan.json`).
+See [SYNC.md](SYNC.md#lan-sync-and-local-groups) and
+[decision 0021](decisions/0021-lan-sync-and-local-groups.md). Fixtures:
+[test-vectors/sync/lan.json](test-vectors/sync/lan.json) (PSK, discovery tag, preamble, roles,
+administrator key, epoch signature).
 
 Several items below sign or seal **canonical JSON**: UTF-8, no insignificant whitespace, object
 keys sorted by code point, integers without exponent, strings escaped minimally (as

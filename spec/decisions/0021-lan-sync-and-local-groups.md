@@ -1,7 +1,7 @@
 # 0021 – LAN sync and local sync groups
 
 - Status: decided (idea by the owner, worked out by Claude, approved by the owner incl. the
-  answers below; being built: milestone 1)
+  answers below); built: milestones 1–3 in the core, the server, the desktop and Android
 - Date: 2026-11-05
 
 ## Context

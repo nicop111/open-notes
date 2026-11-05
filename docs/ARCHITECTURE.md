@@ -13,7 +13,7 @@ details are in each folder's README.
   - [Creating an account](#creating-an-account)
   - [Adding a device with a one-time code](#adding-a-device-with-a-one-time-code)
   - [Regenerating passphrase and key](#regenerating-passphrase-and-key)
-- [Sync on the local network (proposed)](#sync-on-the-local-network-proposed)
+- [Sync on the local network](#sync-on-the-local-network)
 - [Design principles](#design-principles)
 
 ## The big picture
@@ -283,9 +283,10 @@ sequenceDiagram
     O->>O: forgets key v1 on its next refresh
 ```
 
-## Sync on the local network (proposed)
+## Sync on the local network
 
-Proposed in [decision 0021](../spec/decisions/0021-lan-sync-and-local-groups.md), not built.
+[Decision 0021](../spec/decisions/0021-lan-sync-and-local-groups.md); core in `opennotes-sync` (`lan`, `group`) and
+`opennotes-sync-client` (`lan::{node, peer, transport, host, pairing, discovery}`, `group`, `server_link`).
 Devices of the same group that share a network sync directly with each other, with or without a
 server. In every pair of devices, the one with the higher public key acts as a small server
 (the **host**) and answers the same pull/push/blob requests as the real server. Its "revision"

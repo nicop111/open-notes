@@ -58,6 +58,14 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   "New note" launcher shortcut
 - **Everything is encrypted on the device**: database (SQLCipher) and attachments, with the key held
   by the phone's secure hardware, so the app opens without a password
+- **Sync without a server** (Settings → Sync, the default, decision 0021): "Sync my devices"
+  starts a local group (12-word passphrase, shown once); other devices join by scanning or
+  typing the code a device of the group shows, or show one themselves. Devices on the same
+  network find each other (mDNS via `NsdManager`) and sync directly – end-to-end encrypted, a
+  change shows on the other device in about 0.2 s. The administrator device removes devices
+  (new key and passphrase) and can **connect a server** later ("Use a server"); a server group
+  can **stop using the server** again. Server groups sync over the local network too ("Local
+  network" switch, on by default). Only while the app is open.
 - **Sync** with an Open Notes server, end-to-end encrypted (Settings → Sync): create an account
   (you get a 12-word recovery passphrase, shown once) or add the phone to one by scanning or
   typing the one-time code another device shows; a phone can also show a code for a computer to
