@@ -7,6 +7,7 @@
 pub mod discovery;
 pub mod host;
 pub mod node;
+pub mod pairing;
 pub mod peer;
 pub mod transport;
 

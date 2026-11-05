@@ -278,6 +278,142 @@ impl SessionKey {
     }
 }
 
+/// A LAN pairing's QR code (spec/SYNC.md, "Pairing on the LAN"):
+/// `opennotes-pair:2?lan=<ip:port>&id=<pairingId>&code=<8 characters>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanInvite {
+    /// `ip:port` of the device showing the code.
+    pub addr: String,
+    /// 16 random bytes, hex.
+    pub pairing_id: String,
+    /// Normalized, without separator.
+    pub code: String,
+}
+
+impl LanInvite {
+    pub fn qr_payload(&self) -> String {
+        format!(
+            "{QR_PREFIX}lan={}&id={}&code={}",
+            percent_encode(&self.addr),
+            self.pairing_id,
+            self.code
+        )
+    }
+
+    /// `None` if `payload` is not a LAN pairing code.
+    pub fn parse(payload: &str) -> Option<LanInvite> {
+        let query = payload.trim().strip_prefix(QR_PREFIX)?;
+        let (mut addr, mut id, mut code) = (None, None, None);
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=')?;
+            let value = percent_decode(value)?;
+            match key {
+                "lan" => addr = Some(value),
+                "id" => id = Some(value),
+                "code" => code = normalize_code(&value),
+                _ => {}
+            }
+        }
+        Some(LanInvite {
+            addr: addr.filter(|a| !a.is_empty())?,
+            pairing_id: id.filter(|i| i.len() == 32 && i.bytes().all(|b| b.is_ascii_hexdigit()))?,
+            code: code?,
+        })
+    }
+}
+
+const LAN_IDENTITY_MEMBER: &[u8] = b"open-notes/lan-pairing/v1/member";
+const LAN_IDENTITY_NEW: &[u8] = b"open-notes/lan-pairing/v1/new";
+const LAN_REQUEST_AAD: &[u8] = b"open-notes/lan-pairing/v1/request";
+const LAN_RESPONSE_AAD: &[u8] = b"open-notes/lan-pairing/v1/response";
+
+/// Member → new device in a LAN pairing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPairingResponse {
+    pub group_id: String,
+    pub keyring: Keyring,
+    /// The group state (`opennotes_sync::group::GroupState`) with the new device added.
+    pub group: serde_json::Value,
+}
+
+/// SPAKE2 for a LAN pairing (spec/CRYPTO.md, "LAN pairing"): `SignedIn` is the member.
+pub struct LanPake {
+    state: Spake2<Ed25519Group>,
+    pub message: String,
+}
+
+impl LanPake {
+    pub fn start(side: Side, code: &str) -> Result<LanPake> {
+        let code = normalize_code(code)
+            .ok_or_else(|| Error::InvalidData("the code has 8 letters and digits".into()))?;
+        let password = Password::new(code.as_bytes());
+        let (member, new) = (
+            Identity::new(LAN_IDENTITY_MEMBER),
+            Identity::new(LAN_IDENTITY_NEW),
+        );
+        let (state, message) = match side {
+            Side::SignedIn => Spake2::<Ed25519Group>::start_a(&password, &member, &new),
+            Side::New => Spake2::<Ed25519Group>::start_b(&password, &member, &new),
+        };
+        Ok(LanPake {
+            state,
+            message: BASE64.encode(message),
+        })
+    }
+
+    pub fn finish(self, other: &str, pairing_id: &str) -> Result<LanSessionKey> {
+        let other = decode_base64(other, "SPAKE2 message")?;
+        let key = Zeroizing::new(
+            self.state
+                .finish(&other)
+                .map_err(|e| Error::InvalidData(format!("SPAKE2: {e:?}")))?,
+        );
+        Ok(LanSessionKey::from_spake_key(&key, pairing_id))
+    }
+}
+
+/// The key of a LAN pairing.
+pub struct LanSessionKey(SessionKey);
+
+impl LanSessionKey {
+    pub fn from_spake_key(spake_key: &[u8], pairing_id: &str) -> LanSessionKey {
+        let mut out = Zeroizing::new([0u8; 32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(None, spake_key)
+            .expand(
+                format!("open-notes/lan-pairing/v1/{pairing_id}").as_bytes(),
+                out.as_mut(),
+            )
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        LanSessionKey(SessionKey(out))
+    }
+
+    pub fn seal_request(&self, request: &PairingRequest) -> Result<String> {
+        self.0.seal(request, LAN_REQUEST_AAD, None)
+    }
+
+    /// Fails for a wrong code.
+    pub fn open_request(&self, sealed: &str) -> Result<PairingRequest> {
+        self.0.open(sealed, LAN_REQUEST_AAD)
+    }
+
+    pub fn seal_response(&self, response: &LanPairingResponse) -> Result<String> {
+        self.0.seal(response, LAN_RESPONSE_AAD, None)
+    }
+
+    pub fn open_response(&self, sealed: &str) -> Result<LanPairingResponse> {
+        self.0.open(sealed, LAN_RESPONSE_AAD)
+    }
+}
+
+/// 16 random bytes in hex: a LAN pairing's id.
+pub fn new_pairing_id() -> String {
+    crypto::random_bytes(16)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +470,40 @@ mod tests {
         assert_eq!(PairingInvite::parse("https://example.org"), None);
         let (width, modules) = qr_matrix(&invite.qr_payload()).unwrap();
         assert_eq!(modules.len(), width * width);
+    }
+
+    #[test]
+    fn lan_pairing() {
+        let invite = LanInvite {
+            addr: "192.168.1.20:51234".into(),
+            pairing_id: "00112233445566778899aabbccddeeff".into(),
+            code: "K7QM4XPA".into(),
+        };
+        let payload = invite.qr_payload();
+        assert_eq!(
+            payload,
+            "opennotes-pair:2?lan=192.168.1.20%3A51234&id=00112233445566778899aabbccddeeff&code=K7QM4XPA"
+        );
+        assert_eq!(LanInvite::parse(&payload), Some(invite));
+        assert_eq!(PairingInvite::parse(&payload), None, "not a server pairing");
+
+        let member = LanPake::start(Side::SignedIn, "K7QM-4XPA").unwrap();
+        let new = LanPake::start(Side::New, "k7qm4xpa").unwrap();
+        let (m_msg, n_msg) = (member.message.clone(), new.message.clone());
+        let id = new_pairing_id();
+        let member_key = member.finish(&n_msg, &id).unwrap();
+        let new_key = new.finish(&m_msg, &id).unwrap();
+        let request = PairingRequest {
+            public_key: "pk".into(),
+            device_name: "phone".into(),
+        };
+        let sealed = new_key.seal_request(&request).unwrap();
+        assert_eq!(member_key.open_request(&sealed).unwrap(), request);
+
+        let wrong = LanPake::start(Side::SignedIn, "AAAA-AAAA").unwrap();
+        let other = LanPake::start(Side::New, "K7QM-4XPA").unwrap();
+        let other_msg = other.message.clone();
+        let wrong_key = wrong.finish(&other_msg, &id).unwrap();
+        assert!(wrong_key.open_request(&sealed).is_err());
     }
 }

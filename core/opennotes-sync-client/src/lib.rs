@@ -4,6 +4,8 @@
 //!
 //! - [`account`] – register (with a new recovery passphrase), passphrase login, log out, devices,
 //!   the admin device, regenerating passphrase and key.
+//! - [`group`] – local groups without a server: create, join, merge states, remove devices,
+//!   regenerate, take over the administrator role (decision 0021).
 //! - [`pairing`] – adding a device with a one-time code (spec/SYNC.md, "Pairing").
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
 //!   missing images; [`engine::download_blob`] fetches any other file on demand (decision 0018).
@@ -17,6 +19,7 @@
 pub mod account;
 pub mod engine;
 pub mod events;
+pub mod group;
 pub mod http;
 pub mod lan;
 pub mod pairing;

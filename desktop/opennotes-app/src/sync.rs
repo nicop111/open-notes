@@ -16,9 +16,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use opennotes_store::Store;
+use opennotes_sync_client::group::{self, GroupUpdate};
 use opennotes_sync_client::lan::discovery::Discovery;
+use opennotes_sync_client::lan::discovery::{PairingAnnouncement, find_pairings};
+use opennotes_sync_client::lan::pairing::{self as lan_pairing, Listening};
 use opennotes_sync_client::lan::{LanConfig, LanEvent, LanNode};
+use opennotes_sync_client::opennotes_sync::keys::KdfParams;
 use opennotes_sync_client::opennotes_sync::keys::public_key_bytes;
+use opennotes_sync_client::opennotes_sync::pairing::LanInvite;
 use opennotes_sync_client::opennotes_sync::protocol::StorageResponse;
 use opennotes_sync_client::opennotes_sync::storage::SyncStorage;
 use opennotes_sync_client::pairing::{Cancel, Guest, Host, Shown};
@@ -41,8 +46,23 @@ const COALESCE_LAN: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountInfo {
+    /// Empty for a local group (decision 0021).
     pub server_url: String,
     pub username: String,
+}
+
+impl AccountInfo {
+    fn of(account: &opennotes_sync_client::opennotes_sync::storage::SyncAccount) -> AccountInfo {
+        AccountInfo {
+            server_url: account.server_url.clone(),
+            username: account.username.clone(),
+        }
+    }
+
+    /// A local group: devices sync over the LAN only.
+    pub fn is_local(&self) -> bool {
+        self.server_url.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +181,12 @@ enum Command {
     LanSync,
     /// Report the connected LAN peers.
     ListPeers,
+    /// Creates a local group with this device (no server).
+    CreateLocalGroup,
+    /// The group state changed (from a peer).
+    GroupChanged(GroupUpdate),
+    /// This device changed the group state: pass it on.
+    ShareGroup,
     /// Turns LAN sync on or off on this device.
     SetLan(bool),
     Stop,
@@ -268,6 +294,70 @@ impl SyncWorker {
         let _ = self.commands.send(Command::Regenerate);
     }
 
+    /// Creates a local group with this device (no server, decision 0021); answered with
+    /// [`SyncEvent::Registered`] (the passphrase to show once) and [`SyncEvent::Account`].
+    pub fn create_local_group(&self) {
+        let _ = self.commands.send(Command::CreateLocalGroup);
+    }
+
+    /// New device: join a local group nearby by its code – the text of a scanned QR code or
+    /// the typed 8 characters (the device showing it is found on the network).
+    pub fn lan_join(&self, code_or_qr: &str) {
+        let input = code_or_qr.to_owned();
+        let device_name = self.device_name.clone();
+        self.pair("opennotes-lan-pairing", move |store, cancel, _, _| {
+            let (stream, code, id) = match LanInvite::parse(&input) {
+                Some(invite) => {
+                    let addr = invite.addr.parse().map_err(|_| {
+                        SyncError::Network("the QR code has a wrong address".into())
+                    })?;
+                    (lan_pairing::connect(addr)?, invite.code, invite.pairing_id)
+                }
+                None => {
+                    let found = only_pairing()?;
+                    (
+                        lan_pairing::connect(found.addr)?,
+                        input.clone(),
+                        found.pairing_id,
+                    )
+                }
+            };
+            lan_pairing::new_device(stream, store, &code, &id, &device_name, cancel)?;
+            Ok(true)
+        });
+    }
+
+    /// New device: show a code for a member of a local group to enter.
+    pub fn lan_show_code(&self) {
+        let device_name = self.device_name.clone();
+        self.pair(
+            "opennotes-lan-pairing",
+            move |store, cancel, _, on_event| {
+                let listening = Listening::open()?;
+                let _announce = PairingAnnouncement::start(
+                    listening.port(),
+                    &listening.pairing_id,
+                    &device_name,
+                )
+                .map_err(|e| log::warn!("pairing announcement: {e}"))
+                .ok();
+                on_event(SyncEvent::Pairing(PairingEvent::Code(
+                    (&listening.shown()).into(),
+                )));
+                let stream = listening.accept(cancel)?;
+                lan_pairing::new_device(
+                    stream,
+                    store,
+                    &listening.code,
+                    &listening.pairing_id,
+                    &device_name,
+                    cancel,
+                )?;
+                Ok(true)
+            },
+        );
+    }
+
     /// Signed-in: show a code for a new device.
     pub fn pair_offer(&self) {
         self.pair_host(None);
@@ -339,6 +429,10 @@ impl SyncWorker {
                 match result {
                     Ok(joined) => {
                         on_event(SyncEvent::Pairing(PairingEvent::Done));
+                        if !joined {
+                            // A local group's new member: tell the connected peers.
+                            let _ = commands.send(Command::ShareGroup);
+                        }
                         let _ = commands.send(if joined {
                             Command::Joined
                         } else {
@@ -355,9 +449,61 @@ impl SyncWorker {
     }
 
     fn pair_host(&self, code: Option<String>) {
+        let device_name = self.device_name.clone();
         self.pair(
             "opennotes-pairing",
             move |store, cancel, answers, on_event| {
+                if matches!(store.sync_account(), Ok(Some(a)) if a.is_local()) {
+                    // A local group: over a direct connection (spec/SYNC.md, "Pairing on the LAN").
+                    let confirm = |name: &str| {
+                        on_event(SyncEvent::Pairing(PairingEvent::Request(name.to_owned())));
+                        answers.recv().unwrap_or(false)
+                    };
+                    match &code {
+                        None => {
+                            let listening = Listening::open()?;
+                            let _announce = PairingAnnouncement::start(
+                                listening.port(),
+                                &listening.pairing_id,
+                                &device_name,
+                            )
+                            .map_err(|e| log::warn!("pairing announcement: {e}"))
+                            .ok();
+                            on_event(SyncEvent::Pairing(PairingEvent::Code(
+                                (&listening.shown()).into(),
+                            )));
+                            let stream = listening.accept(cancel)?;
+                            lan_pairing::member(
+                                stream,
+                                store,
+                                &listening.code,
+                                &listening.pairing_id,
+                                cancel,
+                                confirm,
+                            )?;
+                        }
+                        Some(code) => {
+                            let (stream, code, id) = match LanInvite::parse(code) {
+                                Some(invite) => {
+                                    let addr = invite.addr.parse().map_err(|_| {
+                                        SyncError::Network("the QR code has a wrong address".into())
+                                    })?;
+                                    (lan_pairing::connect(addr)?, invite.code, invite.pairing_id)
+                                }
+                                None => {
+                                    let found = only_pairing()?;
+                                    (
+                                        lan_pairing::connect(found.addr)?,
+                                        code.clone(),
+                                        found.pairing_id,
+                                    )
+                                }
+                            };
+                            lan_pairing::member(stream, store, &code, &id, cancel, confirm)?;
+                        }
+                    }
+                    return Ok(false);
+                }
                 let mut host = match &code {
                     Some(code) => Host::accept(store, code)?,
                     None => Host::offer(store)?,
@@ -440,6 +586,50 @@ impl Drop for SyncWorker {
     }
 }
 
+/// A local group's devices in the form of the server's list (`id` = public key).
+fn local_devices(store: &Store) -> Result<Vec<DeviceInfo>, String> {
+    let account = store
+        .sync_account()
+        .map_err(|e| e.to_string())?
+        .ok_or("sync is not set up")?;
+    let own = account
+        .device_key()
+        .map_err(|e| e.to_string())?
+        .public_base64();
+    let state = account
+        .group()
+        .map_err(|e| e.to_string())?
+        .ok_or("no group state")?;
+    Ok(state
+        .devices()
+        .into_iter()
+        .map(|d| DeviceInfo {
+            current: d.peer_key == own,
+            admin: d.peer_key == state.epoch.admin_device,
+            id: d.peer_key.clone(),
+            name: d.name,
+            created_at: 0,
+            last_seen_at: 0,
+            public_key: d.peer_key,
+        })
+        .collect())
+}
+
+/// The one device nearby that shows a pairing code (typed codes carry no address).
+fn only_pairing()
+-> opennotes_sync_client::Result<opennotes_sync_client::lan::discovery::FoundPairing> {
+    let mut found = find_pairings(Duration::from_secs(3))?;
+    match found.len() {
+        0 => Err(SyncError::Network(
+            "no device nearby shows a code – are both on the same network?".into(),
+        )),
+        1 => Ok(found.remove(0)),
+        _ => Err(SyncError::Network(
+            "several devices nearby show a code – scan the QR code instead".into(),
+        )),
+    }
+}
+
 fn device_name() -> String {
     let host = std::fs::read_to_string("/etc/hostname")
         .ok()
@@ -485,10 +675,7 @@ impl Worker {
     fn run(mut self) {
         match self.store.sync_account() {
             Ok(Some(account)) => {
-                (self.on_event)(SyncEvent::Account(Some(AccountInfo {
-                    server_url: account.server_url,
-                    username: account.username,
-                })));
+                (self.on_event)(SyncEvent::Account(Some(AccountInfo::of(&account))));
                 self.start_listener();
                 self.start_lan();
                 self.sync();
@@ -555,7 +742,11 @@ impl Worker {
                     self.joined(result.map(|_| ()));
                 }
                 Command::Joined => self.joined(Ok(())),
-                Command::Logout => match account::logout(&mut self.store) {
+                Command::Logout => match if self.is_local() {
+                    group::leave(&mut self.store)
+                } else {
+                    account::logout(&mut self.store)
+                } {
                     Err(e @ SyncError::AdminDevice(_)) => {
                         (self.on_event)(SyncEvent::ActionFailed(e.to_string()))
                     }
@@ -579,18 +770,47 @@ impl Worker {
                     (self.on_event)(SyncEvent::Peers(peers));
                 }
                 Command::Storage => {
-                    let usage = account::storage_usage(&self.store).map_err(|e| e.to_string());
+                    let usage = if self.is_local() {
+                        Err("A local group stores nothing on a server.".to_owned())
+                    } else {
+                        account::storage_usage(&self.store).map_err(|e| e.to_string())
+                    };
                     (self.on_event)(SyncEvent::Storage(usage));
+                }
+                Command::RemoveDevice(id) if self.is_local() => {
+                    // A new key and passphrase without the device (decision 0021).
+                    self.local_regenerate(&[id]);
                 }
                 Command::RemoveDevice(id) => {
                     self.then_devices(account::remove_device(&self.store, &id));
                 }
+                Command::SetAdmin(_) if self.is_local() => {
+                    (self.on_event)(SyncEvent::ActionFailed(
+                        "In a local group, the other device takes the role over with the passphrase.".into(),
+                    ));
+                }
                 Command::SetAdmin(id) => {
                     self.then_devices(account::set_admin_device(&self.store, &id));
+                }
+                Command::TakeOverAdmin(passphrase) if self.is_local() => {
+                    let result = group::take_over(&mut self.store, &passphrase);
+                    self.share_group();
+                    self.then_devices(result);
                 }
                 Command::TakeOverAdmin(passphrase) => {
                     self.then_devices(account::take_over_admin(&self.store, &passphrase));
                 }
+                Command::Regenerate if self.is_local() => self.local_regenerate(&[]),
+                Command::CreateLocalGroup => {
+                    let result =
+                        group::create(&mut self.store, &self.device_name, &KdfParams::DEFAULT);
+                    let result = result.map(|passphrase| {
+                        (self.on_event)(SyncEvent::Registered(words(&passphrase)));
+                    });
+                    self.joined(result);
+                }
+                Command::ShareGroup => self.share_group(),
+                Command::GroupChanged(update) => self.group_changed(update),
                 Command::Regenerate => {
                     // Everything this device knows first, so the rotation starts from the newest key.
                     self.sync();
@@ -641,6 +861,52 @@ impl Worker {
         self.stop_lan();
     }
 
+    fn is_local(&self) -> bool {
+        matches!(self.store.sync_account(), Ok(Some(a)) if a.is_local())
+    }
+
+    fn share_group(&self) {
+        if let Some(lan) = &self.lan {
+            lan.node.share_group();
+        }
+    }
+
+    /// Local group: new key and passphrase, without `remove` (administrator device).
+    fn local_regenerate(&mut self, remove: &[String]) {
+        let result = group::regenerate(&mut self.store, remove, &KdfParams::DEFAULT);
+        (self.on_event)(SyncEvent::Regenerated(
+            result.as_ref().map(words).map_err(|e| e.to_string()),
+        ));
+        if result.is_ok() {
+            // Peers get the new epoch on the old connections; new ones use the new key.
+            self.share_group();
+            self.stop_lan();
+            self.start_lan();
+        }
+        self.send_devices();
+    }
+
+    /// Acts on a group state from a peer.
+    fn group_changed(&mut self, update: GroupUpdate) {
+        match update {
+            GroupUpdate::Unchanged => {}
+            GroupUpdate::Removed => {
+                self.stop_listener();
+                self.stop_lan();
+                (self.on_event)(SyncEvent::Status(SyncStatus::Removed));
+                (self.on_event)(SyncEvent::Account(None));
+            }
+            GroupUpdate::JoinedServer | GroupUpdate::LeftServer => self.joined(Ok(())),
+            GroupUpdate::Changed { new_key } => {
+                if new_key {
+                    self.stop_lan();
+                    self.start_lan();
+                }
+                self.send_devices();
+            }
+        }
+    }
+
     /// Answers an account action with the devices, or with why it failed.
     fn then_devices(&self, result: opennotes_sync_client::Result<()>) {
         if let Err(e) = result {
@@ -653,10 +919,7 @@ impl Worker {
         match result {
             Ok(()) => {
                 if let Ok(Some(account)) = self.store.sync_account() {
-                    (self.on_event)(SyncEvent::Account(Some(AccountInfo {
-                        server_url: account.server_url,
-                        username: account.username,
-                    })));
+                    (self.on_event)(SyncEvent::Account(Some(AccountInfo::of(&account))));
                 }
                 self.stop_listener();
                 self.start_listener();
@@ -669,7 +932,11 @@ impl Worker {
     }
 
     fn send_devices(&self) {
-        let devices = account::devices(&self.store).map_err(|e| e.to_string());
+        let devices = if self.is_local() {
+            local_devices(&self.store)
+        } else {
+            account::devices(&self.store).map_err(|e| e.to_string())
+        };
         if let (Ok(list), Some(lan)) = (&devices, &self.lan) {
             *lan.devices.lock().unwrap_or_else(|p| p.into_inner()) = Some(
                 list.iter()
@@ -729,6 +996,9 @@ impl Worker {
                         }
                         LanEvent::PeersChanged => {
                             let _ = commands.send(Command::ListPeers);
+                        }
+                        LanEvent::GroupChanged(update) => {
+                            let _ = commands.send(Command::GroupChanged(update));
                         }
                     }
                 }),
@@ -794,6 +1064,10 @@ impl Worker {
         }
         // The LAN first: it is the fast path (spec/SYNC.md, "Latency").
         self.lan_sync();
+        if self.is_local() {
+            (self.on_event)(SyncEvent::Status(SyncStatus::UpToDate(now_ms())));
+            return;
+        }
         (self.on_event)(SyncEvent::Status(SyncStatus::Syncing));
         let status = match sync_once(&mut self.store) {
             Ok(report) => {

@@ -11,14 +11,18 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use opennotes_sync::group::GroupState;
 use opennotes_sync::keys::Keyring;
-use opennotes_sync::lan::{self, LAN_PROTOCOL, LanMessage};
+use opennotes_sync::lan::{self, LAN_PROTOCOL, LanMessage, lan_error};
 use opennotes_sync::storage::SyncStorage;
 use zeroize::Zeroizing;
+
+use serde_json::Value;
 
 use super::peer::{PeerClient, serve};
 use super::transport::{Connection, Incoming};
 use crate::engine::{SyncReport, sync_with_peer};
+use crate::group::{self, GroupUpdate};
 use crate::{Result, SyncError};
 
 /// Opens a storage connection for a thread of the node (host sessions, notifications).
@@ -34,6 +38,10 @@ pub enum LanEvent {
     Written { records: Vec<(String, String)> },
     /// A peer connected or left (for the device list on screen).
     PeersChanged,
+    /// The group state changed (decision 0021): a device joined, the key or the administrator
+    /// changed, a server was connected or left. Restart the node and discovery when the key
+    /// changed or the device moved between server and local group.
+    GroupChanged(GroupUpdate),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +258,12 @@ impl LanNode {
         !self.inner.links.lock().expect("not poisoned").is_empty()
     }
 
+    /// The group state changed on this device (paired a device, removed one, regenerated):
+    /// send it to the connected peers.
+    pub fn share_group(&self) {
+        share_group(&self.inner, None);
+    }
+
     pub fn stop(&self) {
         self.inner.stop.store(true, Ordering::SeqCst);
         for link in self.inner.links.lock().expect("not poisoned").values() {
@@ -357,23 +371,32 @@ fn answer(inner: &Arc<Inner>, stream: TcpStream) -> Result<()> {
 /// After the handshake: check the peer, exchange `hello`, take the role.
 fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<()> {
     let remote = *conn.remote_key();
-    if remote == inner.public_key || !(inner.config.authorize)(&remote) {
+    if remote == inner.public_key {
         conn.close();
-        return Err(SyncError::Network("not a device of this group".into()));
+        return Err(SyncError::Network("connected to itself".into()));
     }
     let key_version = conn.key_version();
+    let own_group = {
+        let store = (inner.factory)()?;
+        store
+            .account()?
+            .and_then(|a| a.group().ok().flatten())
+            .map(|g| serde_json::to_value(g).expect("serializable"))
+    };
+    // Both sides know the account key (the handshake proved it); the group state goes first,
+    // so a device that was removed learns it from the signed epoch.
     conn.send(
         &LanMessage::Hello {
             protocol: LAN_PROTOCOL,
             name: inner.config.device_name.clone(),
             key_version,
-            group: None,
+            group: own_group,
         },
         None,
     )?;
-    let name = loop {
+    let (name, their_group) = loop {
         match conn.recv()? {
-            Incoming::Message(LanMessage::Hello { name, .. }) => break name,
+            Incoming::Message(LanMessage::Hello { name, group, .. }) => break (name, group),
             Incoming::Message(LanMessage::Error { error, message, .. }) => {
                 conn.close();
                 return Err(SyncError::Server {
@@ -386,6 +409,35 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
         }
     };
     let peer = BASE64.encode(remote);
+    if let Some(group) = their_group {
+        receive_group(inner, group, Some(&peer));
+    }
+    // Members: local groups by the signed group state, server groups as the app says.
+    let (member, removed) = {
+        let store = (inner.factory)()?;
+        match store.account()? {
+            Some(account) if account.is_local() => match account.group()? {
+                Some(state) => (state.is_member(&peer), state.is_removed(&peer)),
+                None => (false, false),
+            },
+            Some(_) => ((inner.config.authorize)(&remote), false),
+            None => (false, false),
+        }
+    };
+    if !member {
+        if removed {
+            let _ = conn.send(
+                &LanMessage::Error {
+                    id: None,
+                    error: lan_error::REMOVED.into(),
+                    message: "this device was removed from the group".into(),
+                },
+                None,
+            );
+        }
+        conn.close();
+        return Err(SyncError::Network("not a device of this group".into()));
+    }
     let is_host = lan::is_host(&inner.public_key, &remote);
     // The client is the one that is not the host; prefer the connection it opened.
     let by_client = outgoing != is_host;
@@ -405,6 +457,8 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
             let close_peer = peer.clone();
             let close_conn = Arc::downgrade(&conn);
             let weak_close = weak.clone();
+            let weak_group = weak.clone();
+            let group_peer = peer.clone();
             Arc::new(PeerClient::start(
                 conn.clone(),
                 move |_| {
@@ -412,6 +466,11 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
                         (inner.config.events)(LanEvent::HostChanged {
                             peer: seq_peer.clone(),
                         });
+                    }
+                },
+                move |group| {
+                    if let Some(inner) = weak_group.upgrade() {
+                        receive_group(&inner, group, Some(&group_peer));
                     }
                 },
                 move || {
@@ -441,18 +500,73 @@ fn established(inner: &Arc<Inner>, conn: Connection, outgoing: bool) -> Result<(
         let mut store = (inner.factory)()?;
         let weak = Arc::downgrade(inner);
         let from = peer.clone();
-        serve(&conn, &mut *store, &|records| {
-            if let Some(inner) = weak.upgrade() {
-                (inner.config.events)(LanEvent::Written {
-                    records: records.to_vec(),
-                });
-                notify(&inner, Some(&from));
-            }
-        })
+        serve(
+            &conn,
+            &mut *store,
+            &|records| {
+                if let Some(inner) = weak.upgrade() {
+                    (inner.config.events)(LanEvent::Written {
+                        records: records.to_vec(),
+                    });
+                    notify(&inner, Some(&from));
+                }
+            },
+            &|group| {
+                if let Some(inner) = weak.upgrade() {
+                    receive_group(&inner, group, Some(&from));
+                }
+            },
+        )
     })();
     conn.close();
     remove_link(inner, &peer, &Arc::downgrade(&conn));
     result
+}
+
+/// Merges a group state from `from` (or the app) and passes it on to the other peers if it
+/// changed anything.
+fn receive_group(inner: &Arc<Inner>, group: Value, from: Option<&str>) {
+    let Ok(state) = serde_json::from_value::<GroupState>(group) else {
+        return;
+    };
+    let update = (inner.factory)().and_then(|mut store| group::receive(&mut *store, &state));
+    match update {
+        Ok(GroupUpdate::Unchanged) => {}
+        Ok(update) => {
+            if update != GroupUpdate::Removed {
+                share_group(inner, from);
+            }
+            (inner.config.events)(LanEvent::GroupChanged(update));
+        }
+        Err(e) => log::warn!("LAN: group state not applied: {e}"),
+    }
+}
+
+/// Sends this device's group state to every connected peer except `except`.
+fn share_group(inner: &Inner, except: Option<&str>) {
+    let Ok(store) = (inner.factory)() else {
+        return;
+    };
+    let Ok(Some(group)) = store
+        .account()
+        .map(|a| a.and_then(|a| a.group().ok().flatten()))
+    else {
+        return;
+    };
+    let message = LanMessage::Group {
+        group: serde_json::to_value(group).expect("serializable"),
+    };
+    let links: Vec<Arc<Connection>> = inner
+        .links
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .filter(|(key, _)| Some(key.as_str()) != except)
+        .map(|(_, link)| link.conn.clone())
+        .collect();
+    for conn in links {
+        let _ = conn.send(&message, None);
+    }
 }
 
 /// Removes the link of `peer` if it is still this connection.

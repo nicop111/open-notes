@@ -7,8 +7,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::group::{AdminKey, GroupState};
 use crate::keys::{DeviceKey, Keyring, decode_base64};
 use crate::{Error, Result};
+use serde_json::Value;
 
 /// The server account this device syncs with. Implementations store it encrypted (inside the
 /// encrypted database), so the keys are protected by the device's data key.
@@ -32,6 +34,20 @@ struct AccountSecrets {
     keyring: Keyring,
     /// Base64 of the X25519 private key.
     device_key: String,
+    /// Local groups (decision 0021): the group state, also kept by server groups that were
+    /// local before or may leave the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<Value>,
+    /// Base64 of the administrator's Ed25519 seed, on the device holding the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admin_seed: Option<String>,
+    /// The account's administrator public key as last read from the server (checks a leave
+    /// epoch, spec/SYNC.md "Leaving the server").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_admin_key: Option<String>,
+    /// Fields of newer versions.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 impl SyncAccount {
@@ -39,6 +55,10 @@ impl SyncAccount {
         let secrets = AccountSecrets {
             keyring: keyring.clone(),
             device_key: BASE64.encode(device_key.secret_bytes().as_ref()),
+            group: None,
+            admin_seed: None,
+            server_admin_key: None,
+            extra: Default::default(),
         };
         Zeroizing::new(serde_json::to_vec(&secrets).expect("serializable"))
     }
@@ -46,6 +66,13 @@ impl SyncAccount {
     fn decode(&self) -> Result<AccountSecrets> {
         serde_json::from_slice(&self.secrets)
             .map_err(|e| Error::InvalidData(format!("sync account secrets: {e}")))
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut AccountSecrets)) -> Result<()> {
+        let mut secrets = self.decode()?;
+        change(&mut secrets);
+        self.secrets = Zeroizing::new(serde_json::to_vec(&secrets).expect("serializable"));
+        Ok(())
     }
 
     pub fn keyring(&self) -> Result<Keyring> {
@@ -57,11 +84,59 @@ impl SyncAccount {
         DeviceKey::from_slice(&bytes)
     }
 
-    /// Replaces the keyring, keeping the device key.
+    /// Replaces the keyring, keeping the rest.
     pub fn set_keyring(&mut self, keyring: &Keyring) -> Result<()> {
-        let device = self.device_key()?;
-        self.secrets = Self::encode_secrets(keyring, &device);
-        Ok(())
+        self.update(|s| s.keyring = keyring.clone())
+    }
+
+    /// A local group: no server (decision 0021).
+    pub fn is_local(&self) -> bool {
+        self.server_url.is_empty()
+    }
+
+    pub fn group(&self) -> Result<Option<GroupState>> {
+        match self.decode()?.group {
+            Some(value) => {
+                Ok(Some(serde_json::from_value(value).map_err(|e| {
+                    Error::InvalidData(format!("group state: {e}"))
+                })?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_group(&mut self, group: Option<&GroupState>) -> Result<()> {
+        let value = group.map(|g| serde_json::to_value(g).expect("serializable"));
+        self.update(|s| s.group = value)
+    }
+
+    /// The administrator key, if this device holds it.
+    pub fn admin_key(&self) -> Result<Option<AdminKey>> {
+        match self.decode()?.admin_seed {
+            Some(seed) => {
+                let bytes = Zeroizing::new(decode_base64(&seed, "adminSeed")?);
+                let seed: [u8; 32] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Error::InvalidData("adminSeed must be 32 bytes".into()))?;
+                Ok(Some(AdminKey::from_seed(&seed)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_admin_key(&mut self, key: Option<&AdminKey>) -> Result<()> {
+        let seed = key.map(|k| BASE64.encode(k.seed().as_ref()));
+        self.update(|s| s.admin_seed = seed)
+    }
+
+    pub fn server_admin_key(&self) -> Result<Option<String>> {
+        Ok(self.decode()?.server_admin_key)
+    }
+
+    pub fn set_server_admin_key(&mut self, key: Option<&str>) -> Result<()> {
+        let key = key.map(str::to_owned);
+        self.update(|s| s.server_admin_key = key)
     }
 }
 

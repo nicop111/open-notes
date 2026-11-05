@@ -30,7 +30,8 @@ fn device(keyring: &Keyring, name: &str) -> Device {
     let mut store = open(&dir.path().to_path_buf(), &data_key);
     store
         .save_account(&SyncAccount {
-            server_url: String::new(),
+            // A server account (never contacted here): membership is the app's `authorize`.
+            server_url: "https://notes.example.invalid".into(),
             username: String::new(),
             account_id: "group".into(),
             device_id: name.into(),

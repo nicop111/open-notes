@@ -159,6 +159,8 @@ pub struct SyncDialog {
     status_row: Option<adw::ActionRow>,
     devices: Option<adw::PreferencesGroup>,
     device_rows: RefCell<Vec<adw::ActionRow>>,
+    /// A local group (no server).
+    local: Cell<bool>,
     /// "Local Network": the switch and the devices connected directly (decision 0021).
     lan: Option<adw::PreferencesGroup>,
     lan_rows: RefCell<Vec<adw::ActionRow>>,
@@ -335,17 +337,24 @@ impl SyncDialog {
         let mut lan = None;
         if signed_in {
             let account = account.expect("signed in");
+            let local = account.is_local();
             let group = adw::PreferencesGroup::builder()
-                .title("Account")
-                .description("Notes are encrypted on this device before they are sent; the server cannot read them.")
+                .title(if local { "Local Group" } else { "Account" })
+                .description(if local {
+                    "No server: your devices sync directly with each other when they are on the same network. Everything is end-to-end encrypted."
+                } else {
+                    "Notes are encrypted on this device before they are sent; the server cannot read them."
+                })
                 .build();
-            group.add(
-                &adw::ActionRow::builder()
-                    .title(&account.username)
-                    .subtitle(&account.server_url)
-                    .css_classes(["property"])
-                    .build(),
-            );
+            if !local {
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title(&account.username)
+                        .subtitle(&account.server_url)
+                        .css_classes(["property"])
+                        .build(),
+                );
+            }
             let row = adw::ActionRow::builder()
                 .title("Status")
                 .subtitle(status_text(status))
@@ -378,19 +387,23 @@ impl SyncDialog {
                     window.set_lan_enabled(row.is_active());
                 }
             });
-            group.add(&switch);
+            if !local {
+                group.add(&switch);
+            }
             content.append(&group);
             lan = Some(group);
             admin_group = Some(adw::PreferencesGroup::builder().title("Security").build());
-            storage = Some(
-                adw::PreferencesGroup::builder()
-                    .title("Cloud Storage")
-                    .description("What this account stores on the server, encrypted.")
-                    .build(),
-            );
+            if !local {
+                storage = Some(
+                    adw::PreferencesGroup::builder()
+                        .title("Cloud Storage")
+                        .description("What this account stores on the server, encrypted.")
+                        .build(),
+                );
+            }
         } else {
             let group = adw::PreferencesGroup::builder()
-                .title(if account.is_some() { "Add This Device Again" } else { "Sync Your Notes" })
+                .title(if account.is_some() { "Add This Device Again" } else { "Use a Server" })
                 .description(
                     "Your notes are encrypted on this device before they leave it – the server cannot read them.",
                 )
@@ -424,6 +437,7 @@ impl SyncDialog {
             device_rows: RefCell::default(),
             lan,
             lan_rows: RefCell::default(),
+            local: Cell::new(account.is_some_and(|a| a.is_local())),
             admin: Cell::new(false),
             admin_group,
             admin_rows: RefCell::default(),
@@ -505,8 +519,53 @@ impl SyncDialog {
 
     /// First page without sync: ways to add this device, or create an account.
     fn build_join(&self, content: &gtk::Box) {
+        // Without a server first: it is the default (decision 0021).
+        let local = adw::PreferencesGroup::builder()
+            .title("Sync Without a Server")
+            .description("Your devices sync directly with each other on the same network, end-to-end encrypted. A server can be added later.")
+            .build();
+        let create_local = nav_row(
+            "Sync My Devices",
+            "Start a group with this device",
+            "list-add-symbolic",
+        );
+        let join_local = nav_row(
+            "Join a Group – Enter a Code",
+            "On a device of the group, open Sync and choose “Add Device”",
+            "input-keyboard-symbolic",
+        );
+        let show_local = nav_row(
+            "Join a Group – Show a Code",
+            "For a device of the group to scan or type",
+            "view-grid-symbolic",
+        );
+        local.add(&create_local);
+        local.add(&join_local);
+        local.add(&show_local);
+        content.prepend(&local);
+        let weak = self.weak();
+        create_local.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.set_busy(true);
+                this.with_sync(|s| s.create_local_group());
+            }
+        });
+        let weak = self.weak();
+        join_local.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.push_code_entry_for(false, true);
+            }
+        });
+        let weak = self.weak();
+        show_local.connect_activated(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.push_pairing_page("Show a Code", "Waiting for a device of the group…");
+                this.with_sync(|s| s.lan_show_code());
+            }
+        });
+
         let add = adw::PreferencesGroup::builder()
-            .title("Add This Device to an Account")
+            .title("Add This Device to a Server Account")
             .build();
         let enter = nav_row(
             "Enter a Code",
@@ -596,19 +655,20 @@ impl SyncDialog {
             }
         });
         let logout = gtk::Button::builder()
-            .label("_Log Out")
+            .label(if self.local.get() { "_Leave Group" } else { "_Log Out" })
             .use_underline(true)
             .css_classes(["destructive-action"])
             .build();
         let weak = self.weak();
         logout.connect_clicked(move |button| {
             let Some(this) = weak.upgrade() else { return };
+            let local = this.local.get();
             // The administrator device can only leave as the last device (decision 0011).
-            if this.admin.get() && !this.others.borrow().is_empty() {
+            if this.admin.get() && !this.others.borrow().is_empty() && !local {
                 return this.push_hand_over_page();
             }
             let confirm = adw::AlertDialog::new(
-                Some("Log Out of Sync?"),
+                Some(if local { "Leave the Group?" } else { "Log Out of Sync?" }),
                 Some("This device stops syncing. Its notes stay here; the other devices keep theirs."),
             );
             confirm.add_responses(&[("cancel", "_Cancel"), ("logout", "_Log Out")]);
@@ -812,10 +872,17 @@ impl SyncDialog {
     /// Type a pairing code: the one a synced device shows (`signed_in` = false) or the one a new
     /// device shows.
     fn push_code_entry(&self, signed_in: bool) {
+        self.push_code_entry_for(signed_in, false);
+    }
+
+    /// `lan`: join a local group nearby (decision 0021) instead of a server account.
+    fn push_code_entry_for(&self, signed_in: bool, lan: bool) {
         let content = column();
         let group = adw::PreferencesGroup::builder()
             .description(if signed_in {
                 "Enter the 8 characters the new device shows under its QR code."
+            } else if lan {
+                "On a device of the group, open Sync and choose “Add Device”, then type the 8 characters shown under the QR code. Both devices must be on the same network."
             } else {
                 "On a device that already syncs, open Sync and choose “Add Device”, then type the 8 characters shown under the QR code."
             })
@@ -842,6 +909,9 @@ impl SyncDialog {
             if signed_in {
                 this.push_pairing_page("Add a Device", "Connecting…");
                 this.with_sync(|s| s.pair_accept(&text));
+            } else if lan {
+                this.push_pairing_page("Join", "Looking for the device on this network…");
+                this.with_sync(|s| s.lan_join(&text));
             } else if let Some((server, username)) = this.server_and_user() {
                 this.push_pairing_page("Join", "Connecting…");
                 this.with_sync(|s| s.pair_join(&server, &username, &text));

@@ -13,6 +13,7 @@ use std::time::Duration;
 use opennotes_sync::lan::{LanMessage, lan_error};
 use opennotes_sync::protocol::{Envelope, PullResponse, PushResponse, error_code};
 use opennotes_sync::storage::SyncStorage;
+use serde_json::Value;
 
 use super::host;
 use super::transport::{Connection, Incoming};
@@ -36,10 +37,12 @@ pub struct PeerClient {
 
 impl PeerClient {
     /// Starts the reader thread. `on_seq` runs (on that thread) for every `seq` notification,
-    /// `on_close` once when the connection ends.
+    /// `on_group` for a group state the host passes on, `on_close` once when the connection
+    /// ends.
     pub fn start(
         conn: Arc<Connection>,
         on_seq: impl Fn(i64) + Send + 'static,
+        on_group: impl Fn(Value) + Send + 'static,
         on_close: impl FnOnce() + Send + 'static,
     ) -> PeerClient {
         let (tx, rx) = mpsc::channel();
@@ -47,7 +50,7 @@ impl PeerClient {
         std::thread::Builder::new()
             .name("lan-client-reader".into())
             .spawn(move || {
-                read_loop(&reader, &tx, &on_seq);
+                read_loop(&reader, &tx, &on_seq, &on_group);
                 reader.close();
                 on_close();
             })
@@ -110,7 +113,12 @@ fn unexpected(message: &LanMessage) -> SyncError {
     ))
 }
 
-fn read_loop(conn: &Connection, tx: &Sender<Response>, on_seq: &dyn Fn(i64)) {
+fn read_loop(
+    conn: &Connection,
+    tx: &Sender<Response>,
+    on_seq: &dyn Fn(i64),
+    on_group: &dyn Fn(Value),
+) {
     loop {
         let message = match conn.recv() {
             Ok(Incoming::Message(message)) => message,
@@ -119,6 +127,7 @@ fn read_loop(conn: &Connection, tx: &Sender<Response>, on_seq: &dyn Fn(i64)) {
         };
         match message {
             LanMessage::Seq { seq } => on_seq(seq),
+            LanMessage::Group { group } => on_group(group),
             LanMessage::Blob { size, .. } => {
                 let Ok(bytes) = conn.recv_binary(size) else {
                     return;
@@ -236,6 +245,7 @@ pub fn serve(
     conn: &Connection,
     store: &mut dyn SyncStorage,
     on_write: &dyn Fn(&[(String, String)]),
+    on_group: &dyn Fn(Value),
 ) -> Result<()> {
     loop {
         let message = match conn.recv()? {
@@ -321,6 +331,7 @@ pub fn serve(
                 };
                 conn.send(&reply, None)?;
             }
+            LanMessage::Group { group } => on_group(group),
             _ => {}
         }
     }

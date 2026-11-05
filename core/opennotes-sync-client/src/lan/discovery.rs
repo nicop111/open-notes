@@ -138,3 +138,78 @@ impl Drop for Discovery {
         let _ = self.daemon.shutdown();
     }
 }
+
+/// A device with an open LAN pairing (spec/SYNC.md, "Pairing on the LAN").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundPairing {
+    pub name: String,
+    pub pairing_id: String,
+    pub addr: SocketAddr,
+}
+
+/// Announces an open pairing (TXT `p` = pairing id, `n` = device name) until dropped.
+pub struct PairingAnnouncement {
+    daemon: ServiceDaemon,
+}
+
+impl PairingAnnouncement {
+    pub fn start(port: u16, pairing_id: &str, device_name: &str) -> Result<PairingAnnouncement> {
+        let daemon = ServiceDaemon::new().map_err(net)?;
+        let version = LAN_PROTOCOL.to_string();
+        let info = ServiceInfo::new(
+            SERVICE_TYPE,
+            &random_hex(8),
+            &format!("opennotes-{}.local.", random_hex(4)),
+            "",
+            port,
+            &[
+                ("v", version.as_str()),
+                ("p", pairing_id),
+                ("n", device_name),
+            ][..],
+        )
+        .map_err(net)?
+        .enable_addr_auto();
+        daemon.register(info).map_err(net)?;
+        Ok(PairingAnnouncement { daemon })
+    }
+}
+
+impl Drop for PairingAnnouncement {
+    fn drop(&mut self) {
+        let _ = self.daemon.shutdown();
+    }
+}
+
+/// Looks for open pairings on the network for `wait`.
+pub fn find_pairings(wait: Duration) -> Result<Vec<FoundPairing>> {
+    let daemon = ServiceDaemon::new().map_err(net)?;
+    let events = daemon.browse(SERVICE_TYPE).map_err(net)?;
+    let deadline = std::time::Instant::now() + wait;
+    let mut found: Vec<FoundPairing> = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        let Ok(event) = events.recv_timeout(left) else {
+            break;
+        };
+        let ServiceEvent::ServiceResolved(service) = event else {
+            continue;
+        };
+        let (Some(id), Some(name)) = (
+            service.txt_properties.get_property_val_str("p"),
+            service.txt_properties.get_property_val_str("n"),
+        ) else {
+            continue;
+        };
+        if let Some(ip) = service.get_addresses_v4().into_iter().next()
+            && !found.iter().any(|f| f.pairing_id == id)
+        {
+            found.push(FoundPairing {
+                name: name.to_owned(),
+                pairing_id: id.to_owned(),
+                addr: SocketAddr::new(IpAddr::V4(ip), service.port),
+            });
+        }
+    }
+    let _ = daemon.shutdown();
+    Ok(found)
+}
