@@ -17,6 +17,21 @@ are planned.
   between your devices.
 - **No Google Play services**, no tracking, documented open formats.
 
+<p align="center">
+  <img src="docs/screenshots/desktop-light.png" alt="The desktop app: a travel note with a checklist, a table and a list" width="100%">
+</p>
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/desktop-dark.png" alt="Dark style: a note with inline formulas"></td>
+    <td><img src="docs/screenshots/desktop-ocean.png" alt="Ocean color theme: meeting notes with a numbered list and a checklist"></td>
+  </tr>
+  <tr>
+    <td align="center">Dark style, formulas</td>
+    <td align="center">Ocean color theme</td>
+  </tr>
+</table>
+
 ## Repository
 
 | Folder | Component | Status |

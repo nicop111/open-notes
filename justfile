@@ -78,6 +78,12 @@ desktop-tour out_dir="target/tour":
     dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
         target/debug/examples/tour {{out_dir}}
 
+# Screenshots of the desktop app with demo notes for the README (docs/screenshots/)
+desktop-screenshots out_dir="docs/screenshots":
+    cargo build -p opennotes-gtk --example readme_shots
+    dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+        target/debug/examples/readme_shots {{out_dir}}
+
 # Print the version of builds from the current tree: v<commit date>-<hash>[-dirty] (decision 0020)
 version:
     @scripts/version.sh

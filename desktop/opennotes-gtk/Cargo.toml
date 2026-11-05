@@ -25,6 +25,7 @@ async-channel = "2"
 
 [dev-dependencies]
 zeroize = "1"
+serde_json = "1"
 opennotes-server = { path = "../../server/opennotes-server" }
 
 [build-dependencies]
