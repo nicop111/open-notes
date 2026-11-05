@@ -898,6 +898,23 @@ has a local group state does this instead:
 - if a peer on the LAN refuses it (not in the group), it deletes its group data then;
 - if no peer accepts it within 30 days, it deletes its group data too.
 
+### Changing networks
+
+A group is not tied to a network: it is defined by its keys, and the tag is derived from them.
+
+- **Any shared network works.** Devices find each other on any network they share (home,
+  office, a phone's hotspot) and sync what changed while they were apart. Changes stay dirty
+  per peer until they meet again; that is the normal offline case.
+- **Server groups** sync over the server in the meantime.
+- **Networks that block device-to-device traffic** (client isolation in hotels, cafés, guest
+  WiFi, many company and university networks, or a VPN on one device) show no peers. Clients
+  then show "No other devices found on this network" and suggest:
+  - a hotspot;
+  - the manual address;
+  - a server.
+- **On a network change** the client restarts discovery and drops connections to peers that are
+  gone. This covers WiFi to WiFi, WiFi to mobile data, and a new IP address.
+
 ### Platform notes (LAN)
 
 - Android: `NsdManager` for discovery (part of AOSP, decision 0003), a `WifiManager.MulticastLock`

@@ -194,11 +194,13 @@ transport and local groups").
 - **Removing devices in a local group: administrator only** (answers question 1). Other
   devices can't remove each other, and the administrator device can't be removed.
 
+- **Discovery tag changes daily** (answers question 2): HMAC of the account key and the UTC
+  date; today's and yesterday's tags are accepted.
+
 ## Open questions for the owner
 
 1. ~~Removing devices in local groups~~ – answered: administrator only.
-2. **Discovery tag:** a daily tag (proposed) or a stable one? Stable is simpler but lets the
-   network follow a group.
+2. ~~Discovery tag~~ – answered: daily.
 3. ~~On by default~~ – answered: yes, local is the default.
 4. **Manual "host:port"** for networks without multicast: worth the UI?
 5. ~~Leaving the server~~ – answered: yes.
