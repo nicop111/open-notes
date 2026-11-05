@@ -6,7 +6,8 @@
 > replaced the account password: a generated recovery passphrase, device key pairs, pairing by
 > one-time code, regenerating passphrase and account key together, and an admin device. Protocol 1
 > servers and clients don't work together with protocol 2 ones. Sections marked **future** describe planned extensions; they are not part of v1
-> and v1 implementations need not support them. Open points are listed at the end.
+> and v1 implementations need not support them. [LAN sync and local groups](#lan-sync-and-local-groups-proposed)
+> is a proposal ([decision 0021](decisions/0021-lan-sync-and-local-groups.md)). Open points are listed at the end.
 
 ## Goals
 
@@ -566,6 +567,213 @@ services:
 - Both backends implement one storage interface in the server (`Storage` trait) and run the same
   protocol test suite, so the small setup is not a second-class variant.
 
+## LAN sync and local groups (proposed)
+
+> **Status:** proposed in [decision 0021](decisions/0021-lan-sync-and-local-groups.md), not
+> built. Devices of one group sync directly on the local network; a **local group** syncs without
+> any server. Crypto details: [CRYPTO.md](CRYPTO.md#lan-transport-and-local-groups-proposed).
+
+A **group** is what a device syncs with: a server account (*server group*) or a *local group*
+without a server. A device belongs to at most one group. **Peers** are the other devices of the
+group reachable on the LAN. A peer is identified by its X25519 public key (`peerKey`, Base64),
+because device ids exist only on a server.
+
+### Hosts and clients
+
+- In every pair of peers the device with the **higher** public key (32 bytes compared as unsigned
+  bytes) is the **host**, the other the **client**. Roles don't depend on who opened the
+  connection.
+- The host plays the server, the client runs the [client sync engine](#client-sync-engine)
+  against it. Only the client keeps state about the pair. With three devices A < B < C: A is a
+  client of B and C, and B is a client of C.
+- One connection per pair. If a second connection between the same pair comes up, the host
+  closes the older one.
+
+### The host side
+
+- **Local change counter.** Every device keeps a counter `localSeq`. Every record write (UI edit,
+  merge, server pull, peer push, tombstone) stamps the record with the next value. Records are
+  indexed by it.
+- **Host revision.** The host's revision of a record is the record's local `revision`
+  (FORMAT.md). Envelopes the host sends carry it as `revision`, so the associated data binds them
+  to it as with the server.
+- **Pull** (`after`) → the current version of every record with `localSeq > after`, ordered by
+  `localSeq`, sealed on the fly with the current account key. The answer has the same shape as
+  `GET /v1/records` with `seq` = the host's counter (no `serverSeq` per envelope; `keyVersion`
+  as there). Pages work the same way (500 envelopes or about 8 MB, `more`). Expired clips are
+  left out.
+- **Push** → the same results as `POST /v1/records`, with compare-and-swap on the local
+  revision:
+  - accepted if `baseRevision` is the record's current local revision (0 = the host doesn't have
+    it) and `revision = baseRevision + 1`;
+  - the host writes the decrypted record with that expected revision, so its new local revision
+    is `revision`;
+  - it does not mark the record synced: it stays dirty towards the host's server and its own
+    hosts;
+  - `conflict` with the current envelope otherwise, or if the record changed locally in between.
+- **Blobs:**
+  - `get` answers the blob (format as on the server, sealed on the fly) or `not_found` if the
+    bytes aren't on the host (e.g. a file that was never downloaded). The client then gets it
+    from the server, or later;
+  - `put` stores the bytes after checking the SHA-256 against the record once it is there.
+- **Notifications:** while the connection is open, the host sends `{ "type": "seq", "seq": n }`
+  whenever its counter advances by a write that didn't come over this connection.
+- **No account requests:** devices, pairing, storage and rotation stay server endpoints (server
+  groups) or [group state](#local-groups) (local groups).
+
+### The client side
+
+The engine loop is the one in [Client sync engine](#client-sync-engine), with the host as the
+remote:
+
+- **State per host:** `lastSeq` (the host's counter, for pulls) and `pushedSeq` (this device's
+  counter up to which everything was offered to the host).
+- **State per (host, record):** `hostRevision`, `base`, `syncedLocalRevision`, `blobSent`. The
+  same fields as the per-record server state, with `syncedLocalRevision` instead of the record's
+  `syncedRevision` column. A record is **dirty for a host** when its local `revision >
+  syncedLocalRevision` (missing = 0); candidates are the records with `localSeq > pushedSeq`.
+- **Pull first, then push.** The first contact with a host pulls everything (`after = 0`):
+  - records with equal content only get state;
+  - different ones are merged without a base (both versions of changed paragraphs are kept);
+  - only the remaining differences are pushed.
+- **When:** on connecting, after local saves (debounced as for the server), on every `seq` from
+  the host.
+
+### Rules for every engine
+
+- **No identical writes.** If a pulled or merged version equals the local content (ignoring
+  `revision`), the device does not write the record. It only updates the sync state (server:
+  `mark_synced` and the record state; host: the peer record state). The same change arriving from
+  the server and from a peer then costs one comparison, and revisions don't bounce between the two
+  paths.
+- **Tombstones always.** On a device in a group with LAN sync, deleting a record always leaves a
+  tombstone, even if it never reached the server: a peer may have it.
+- Server and peer passes run independently on the same storage. Compare-and-swap on local
+  revisions (`write_record` with the expected revision) keeps them and the UI safe from each
+  other, as today.
+
+### Connection
+
+- **Discovery:** mDNS / DNS-SD service `_opennotes._tcp.local`. The instance name is random per
+  app start (never the device name), the port random. TXT record:
+  - `v=1` – LAN protocol version;
+  - `g=<tag>` – today's [discovery tag](CRYPTO.md#discovery-tag) in lower-case hex, 16
+    characters.
+
+  A device connects to every instance whose tag matches its own for today or yesterday (UTC).
+  Clients may also offer a manual address (`host:port`).
+- **Handshake:** TCP, then the [LAN transport](CRYPTO.md#lan-transport) (Noise `XXpsk3` with the
+  device keys and a PSK from the account key). After it, each side:
+  - checks the other's static key against the group's devices (server groups:
+    `GET /v1/account`, refreshed when unknown; local groups: the group state) and closes the
+    connection if it isn't there;
+  - sends `hello`.
+- **Messages:** JSON objects with a `type`, at most 16 MiB each; blob bytes travel as binary
+  messages of up to 1 MiB after a JSON header. Requests carry an `id` that the response repeats.
+
+| `type` | Direction | Content |
+| --- | --- | --- |
+| `hello` | both, first | `{ "protocol": 1, "name", "keyVersion", "group"? }` – `group` only in local groups ([Local groups](#local-groups)) |
+| `pull` | client → host | `{ "id", "after", "limit"? }` → `records` |
+| `records` | host → client | `{ "id", "envelopes", "seq", "more", "keyVersion" }` |
+| `push` | client → host | `{ "id", "envelopes" }` (limits as `POST /v1/records`) → `pushed` |
+| `pushed` | host → client | `{ "id", "results", "seq" }` |
+| `blobGet` | client → host | `{ "id", "blobId" }` → `blob` + binary messages, or `error` |
+| `blobPut` | client → host | `{ "id", "blobId", "size" }` + binary messages → `ok` / `error` |
+| `blob` | host → client | `{ "id", "size" }`, then the binary messages |
+| `seq` | host → client | `{ "seq" }` |
+| `group` | both | `{ "group" }` – a newer group state learned meanwhile |
+| `ok` / `error` | both | `{ "id" }` / `{ "id", "error", "message" }` (codes as the server's) |
+
+  Unknown types are ignored; unknown fields too.
+- Reconnect with backoff (1 s up to 60 s) while the peer is still announced.
+
+### Local groups
+
+- **Creating** a local group: the device generates
+  - a `groupId` (UUID);
+  - a keyring (version 1);
+  - its device key;
+  - a recovery passphrase (12 words, shown once as in [Accounts and keys](#accounts-and-keys)).
+
+  It derives the [administrator signing key](CRYPTO.md#administrator-signing-key) from the
+  passphrase, stores the signing key (not the passphrase) and signs epoch 1 with itself as the
+  only device and administrator.
+- **Group state** (exchanged in `hello`, inside the encrypted connection):
+
+```json
+{ "groupId": "…",
+  "epoch": { "serial": 3, "keyVersion": 2, "adminKey": "<Ed25519 public, Base64>",
+             "adminDevice": "<peerKey>", "kdf": { "salt", "memoryKiB", "passes", "parallelism" },
+             "devices": [ { "peerKey", "name" } ],
+             "keyBoxes": { "<peerKey>": <key box> },
+             "server": null,
+             "signature": "<Base64>" },
+  "additions": [ { "peerKey", "name", "keyVersion", "addedBy": "<peerKey>" } ] }
+```
+
+  - **Epoch:** the part only the administrator changes. `serial` grows with every change.
+    `signature` is made with the administrator key of the **previous** epoch (epoch 1: its own),
+    so every member can check the chain. `keyBoxes` seal the keyring to each listed device
+    ([CRYPTO.md](CRYPTO.md#device-keys-and-key-boxes)).
+  - **Additions:** devices paired since the epoch, by any member. Additions with a `keyVersion`
+    lower than the epoch's are dropped.
+  - **The group's devices** are `epoch.devices` plus the additions.
+  - **Merging two states:**
+    - the epoch with the higher `serial` wins, then the one with the lower signature bytes;
+    - additions are joined by `peerKey`;
+    - the merged state is passed on with `group` to the other connected peers.
+- **Pairing** (adding a device):
+  1. A member opens "Add device". It listens on a port and shows the code as text and as a QR
+     code `opennotes-pair:2?lan=<host:port>&group=<groupId>&id=<pairingId>&code=<8 characters>`.
+     The `pairingId` is 16 random bytes in hex.
+  2. The new device connects. Both send their SPAKE2 message as one JSON message
+     `{ "type": "pake", "message" }`.
+  3. Then come the request and response as in [Pairing](#pairing), with the
+     [LAN pairing](CRYPTO.md#lan-pairing) labels. The response holds `{ "groupId", "keyring",
+     "group" }`.
+  4. The member adds the new device to `additions` and passes the state on.
+
+  One guess per pairing; it lives 5 minutes. A new device without a camera types the code and
+  picks the group from the instances announced with `p=1` (pairing open) in their TXT record.
+- **Removing a device / regenerating** (administrator only):
+  1. The administrator device makes a new passphrase and a new current key (`keyVersion + 1`).
+  2. It writes an epoch with the devices that stay, their key boxes and the new administrator
+     key, signed with the old one, and stores the new signing key.
+  3. Members accept a connection with the **previous** key version's PSK only from devices listed
+     in the newest epoch they know, and send them the group state. A removed device that connects
+     gets `error: "removed"`; it deletes its group data and keeps its notes.
+
+  A local group stores no envelopes, so there is nothing to re-encrypt. If two devices with the
+  administrator key regenerate at the same time, the merge rule picks one epoch everywhere, and
+  devices that took the other one read their box from the winner.
+- **Taking over the administrator role:**
+  1. The user enters the passphrase on any member.
+  2. The device derives the signing key with the epoch's `kdf` and checks that it matches
+     `adminKey`.
+  3. It signs a new epoch (same key) with itself as `adminDevice`.
+- **The administrator device can't be removed**, and other devices can't remove each other (see
+  the open questions of decision 0021).
+- **Connecting a server:**
+  1. The administrator device registers an account with the group's current keyring. The
+     passphrase is typed again, or regenerated, to wrap it.
+  2. It creates a server device for every other member with `POST /v1/devices`
+     (administrator device only; `{ "publicKey", "deviceName", "keyBox" }` →
+     `{ "deviceId", "token" }`).
+  3. It writes an epoch with `server`: `{ "url", "username", "accountId", "devices":
+     { "<peerKey>": <sealed { deviceId, token }> } }`, each entry sealed to that device's public
+     key like a key box.
+  4. Every member that receives it stores the account and becomes part of a server group. From
+     then on the server's device list and rotation apply, and the group state is no longer used.
+
+### Platform notes (LAN)
+
+- Android: `NsdManager` for discovery (part of AOSP, decision 0003), a `WifiManager.MulticastLock`
+  while discovering, and the local-network permission on Android versions that require it. The
+  listener runs only while the app is open; background LAN sync would need a foreground service
+  (open).
+- Desktop: the `mdns-sd` crate; the listener runs while the app is open.
+
 ## Future: block deltas
 
 Not part of v1. Typing in a long note currently sends the whole note; deltas send only the changed
@@ -690,3 +898,5 @@ Lossless and lossy combine: a scaled-down JPEG can still be Lepton-compressed fo
 8. Attachment compression: lossless recompression of JPEG/PNG blobs is planned; whether photos
    should also be scaled down, and which variant – see
    [Future: attachment compression](#future-attachment-compression).
+9. LAN sync and local groups (proposed): see the open questions of
+   [decision 0021](decisions/0021-lan-sync-and-local-groups.md).
