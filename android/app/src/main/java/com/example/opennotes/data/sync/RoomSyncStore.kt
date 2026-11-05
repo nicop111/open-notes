@@ -4,6 +4,8 @@ import com.example.opennotes.core.model.NoteDocument
 import com.example.opennotes.core.model.toFfi
 import com.example.opennotes.core.model.toModel
 import com.example.opennotes.data.db.AppDatabase
+import com.example.opennotes.data.db.LanPeerEntity
+import com.example.opennotes.data.db.LanPeerRecordEntity
 import com.example.opennotes.data.db.NoteEntity
 import com.example.opennotes.data.db.NoteTagEntity
 import com.example.opennotes.data.db.SyncAccountEntity
@@ -15,7 +17,9 @@ import com.example.opennotes.data.repo.SETTINGS_ID
 import com.example.opennotes.data.repo.toEntity
 import com.example.opennotes.data.repo.toFfi
 import com.example.opennotes.data.repo.toModel
+import com.example.opennotes.ffi.ChangedSince
 import com.example.opennotes.ffi.DirtyRecord
+import com.example.opennotes.ffi.PeerRecordState
 import com.example.opennotes.ffi.LocalSyncRecord
 import com.example.opennotes.ffi.RecordState
 import com.example.opennotes.ffi.SyncAccount
@@ -50,7 +54,11 @@ class RoomSyncStore(
         ),
     )
 
-    override fun deleteAccount() = dao.deleteAccount()
+    override fun deleteAccount() = db.runInTransaction {
+        dao.deleteAccount()
+        dao.clearAllPeerRecords()
+        dao.deleteAllPeers()
+    }
 
     override fun setLastSeq(seq: Long) = dao.setLastSeq(seq)
 
@@ -209,6 +217,52 @@ class RoomSyncStore(
     override fun unreadable(): List<String> = dao.unreadable()
 
     override fun removeUnreadable(recordType: String, id: String) = dao.removeUnreadable(recordType, id)
+
+    // LAN sync (decision 0021)
+
+    override fun localSeq(): Long = dao.localSeq() ?: 0
+
+    override fun changedSince(after: Long, limit: UInt): List<ChangedSince> =
+        dao.changedSince(after, limit.toInt()).map { ChangedSince(it.type, it.id, it.localSeq) }
+
+    override fun peerLastSeq(peer: String): Long = dao.peerLastSeq(peer) ?: 0
+
+    override fun setPeerLastSeq(peer: String, seq: Long) = dao.savePeer(LanPeerEntity(peer, seq))
+
+    override fun peerRecordState(peer: String, recordType: String, id: String): PeerRecordState? =
+        dao.peerRecord(peer, recordType, id)?.let {
+            PeerRecordState(it.hostRevision, it.base, it.syncedLocalRevision, it.blobSent)
+        }
+
+    override fun setPeerRecordState(peer: String, recordType: String, id: String, state: PeerRecordState) =
+        dao.savePeerRecord(
+            LanPeerRecordEntity(
+                peer, recordType, id, state.hostRevision, state.base, state.syncedLocalRevision, state.blobSent,
+            ),
+        )
+
+    override fun peerDirtyRecords(peer: String, limit: UInt): List<DirtyRecord> {
+        val out = mutableListOf<DirtyRecord>()
+        val queries = listOf<Pair<String, (String, Int) -> List<String>>>(
+            FOLDER to dao::peerDirtyFolders,
+            SETTINGS to dao::peerDirtySettings,
+            CLIP to dao::peerDirtyClips,
+            SMART_FOLDER to dao::peerDirtySmartFolders,
+            ATTACHMENT to dao::peerDirtyAttachments,
+            NOTE to dao::peerDirtyNotes,
+        )
+        for ((type, query) in queries) {
+            val left = limit.toInt() - out.size
+            if (left <= 0) break
+            query(peer, left).mapTo(out) { DirtyRecord(type, it) }
+        }
+        return out
+    }
+
+    override fun resetPeer(peer: String) = db.runInTransaction {
+        dao.clearPeerRecords(peer)
+        dao.deletePeer(peer)
+    }
 
     companion object {
         const val FOLDER = "folder"

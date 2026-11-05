@@ -143,6 +143,76 @@ interface SyncDao {
     @Upsert
     fun insertTags(tags: List<NoteTagEntity>)
 
+    // region LAN sync (decision 0021)
+
+    @Query("SELECT value FROM lan_counter WHERE id = 1")
+    fun localSeq(): Long?
+
+    @Query("SELECT * FROM record_seq WHERE localSeq > :after ORDER BY localSeq LIMIT :limit")
+    fun changedSince(after: Long, limit: Int): List<RecordSeqEntity>
+
+    @Query("SELECT lastSeq FROM lan_peers WHERE peer = :peer")
+    fun peerLastSeq(peer: String): Long?
+
+    @Upsert
+    fun savePeer(peer: LanPeerEntity)
+
+    @Query("SELECT * FROM lan_peer_records WHERE peer = :peer AND type = :type AND id = :id")
+    fun peerRecord(peer: String, type: String, id: String): LanPeerRecordEntity?
+
+    @Upsert
+    fun savePeerRecord(record: LanPeerRecordEntity)
+
+    @Query("DELETE FROM lan_peer_records WHERE peer = :peer")
+    fun clearPeerRecords(peer: String)
+
+    @Query("DELETE FROM lan_peers WHERE peer = :peer")
+    fun deletePeer(peer: String)
+
+    @Query("DELETE FROM lan_peer_records")
+    fun clearAllPeerRecords()
+
+    @Query("DELETE FROM lan_peers")
+    fun deleteAllPeers()
+
+    @Query(
+        "SELECT t.id FROM folders t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'folder' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtyFolders(peer: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT t.id FROM settings t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'settings' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtySettings(peer: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT t.id FROM clips t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'clip' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtyClips(peer: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT t.id FROM smart_folders t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'smartFolder' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtySmartFolders(peer: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT t.id FROM attachments t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'attachment' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtyAttachments(peer: String, limit: Int): List<String>
+
+    @Query(
+        "SELECT t.id FROM notes t LEFT JOIN lan_peer_records p ON p.peer = :peer AND p.type = 'note' " +
+            "AND p.id = t.id WHERE t.revision > COALESCE(p.syncedLocalRevision, 0) ORDER BY t.rowid LIMIT :limit",
+    )
+    fun peerDirtyNotes(peer: String, limit: Int): List<String>
+
+    // endregion
+
     @Query("SELECT id FROM attachments WHERE deletedAt IS NULL")
     fun livingAttachments(): List<String>
 

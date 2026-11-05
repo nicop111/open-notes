@@ -10,6 +10,7 @@ mod crypto;
 mod document;
 mod files;
 mod links;
+mod lan;
 mod math;
 mod records;
 mod sync;

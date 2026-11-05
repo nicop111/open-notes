@@ -48,6 +48,9 @@ pub enum SyncError {
     NotConfigured,
     #[error("{details}")]
     Local { details: String },
+    /// The group stopped using the server (decision 0021).
+    #[error("the group stopped using the server")]
+    GroupLeft,
 }
 
 impl From<client::SyncError> for SyncError {
@@ -77,6 +80,7 @@ impl From<client::SyncError> for SyncError {
                 code,
             },
             client::SyncError::NotConfigured => SyncError::NotConfigured,
+            client::SyncError::GroupLeft(_) => SyncError::GroupLeft,
             client::SyncError::Core(e) => SyncError::Local {
                 details: e.to_string(),
             },
@@ -184,6 +188,48 @@ pub trait SyncStore: Send + Sync {
     ) -> Result<(), CoreError>;
     fn unreadable(&self) -> Result<Vec<String>, CoreError>;
     fn remove_unreadable(&self, record_type: String, id: String) -> Result<(), CoreError>;
+
+    // LAN sync (decision 0021, spec/SYNC.md "The host side" / "The client side"). Peers are
+    // public keys (Base64).
+
+    /// The local change counter: the highest `localSeq` stamped on a record write.
+    fn local_seq(&self) -> Result<i64, CoreError>;
+    /// Records with `localSeq > after`, ordered by it, at most `limit`.
+    fn changed_since(&self, after: i64, limit: u32) -> Result<Vec<ChangedSince>, CoreError>;
+    fn peer_last_seq(&self, peer: String) -> Result<i64, CoreError>;
+    fn set_peer_last_seq(&self, peer: String, seq: i64) -> Result<(), CoreError>;
+    fn peer_record_state(
+        &self,
+        peer: String,
+        record_type: String,
+        id: String,
+    ) -> Result<Option<PeerRecordState>, CoreError>;
+    fn set_peer_record_state(
+        &self,
+        peer: String,
+        record_type: String,
+        id: String,
+        state: PeerRecordState,
+    ) -> Result<(), CoreError>;
+    /// Records whose `revision` is above the peer's `syncedLocalRevision` (missing = 0), in the
+    /// order of `dirty_records`.
+    fn peer_dirty_records(&self, peer: String, limit: u32) -> Result<Vec<DirtyRecord>, CoreError>;
+    fn reset_peer(&self, peer: String) -> Result<(), CoreError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChangedSince {
+    pub record_type: String,
+    pub id: String,
+    pub local_seq: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PeerRecordState {
+    pub host_revision: i64,
+    pub base: Option<String>,
+    pub synced_local_revision: i64,
+    pub blob_sent: bool,
 }
 
 fn to_json(record: SyncRecord) -> core::Result<(&'static str, String)> {
@@ -241,7 +287,8 @@ fn from_json(record_type_name: &str, json: &str) -> core::Result<SyncRecord> {
 }
 
 /// The foreign store as the engine's storage.
-struct Adapter(Arc<dyn SyncStore>);
+#[derive(Clone)]
+pub(crate) struct Adapter(pub(crate) Arc<dyn SyncStore>);
 
 fn err(e: CoreError) -> core::Error {
     e.into()
@@ -415,19 +462,106 @@ impl s::SyncStorage for Adapter {
             .remove_unreadable(record_type_name.into(), id.into())
             .map_err(err)
     }
+
+    fn local_seq(&self) -> core::Result<i64> {
+        self.0.local_seq().map_err(err)
+    }
+
+    fn changed_since(&self, after: i64, limit: u32) -> core::Result<Vec<s::ChangedRecord>> {
+        Ok(self
+            .0
+            .changed_since(after, limit)
+            .map_err(err)?
+            .into_iter()
+            .map(|c| s::ChangedRecord {
+                record_type: c.record_type,
+                id: c.id,
+                local_seq: c.local_seq,
+            })
+            .collect())
+    }
+
+    fn peer_last_seq(&self, peer: &str) -> core::Result<i64> {
+        self.0.peer_last_seq(peer.into()).map_err(err)
+    }
+
+    fn set_peer_last_seq(&mut self, peer: &str, seq: i64) -> core::Result<()> {
+        self.0.set_peer_last_seq(peer.into(), seq).map_err(err)
+    }
+
+    fn peer_record_state(
+        &self,
+        peer: &str,
+        record_type_name: &str,
+        id: &str,
+    ) -> core::Result<Option<s::PeerRecordState>> {
+        Ok(self
+            .0
+            .peer_record_state(peer.into(), record_type_name.into(), id.into())
+            .map_err(err)?
+            .map(|p| s::PeerRecordState {
+                host_revision: p.host_revision,
+                base: p.base,
+                synced_local_revision: p.synced_local_revision,
+                blob_sent: p.blob_sent,
+            }))
+    }
+
+    fn set_peer_record_state(
+        &mut self,
+        peer: &str,
+        record_type_name: &str,
+        id: &str,
+        state: &s::PeerRecordState,
+    ) -> core::Result<()> {
+        self.0
+            .set_peer_record_state(
+                peer.into(),
+                record_type_name.into(),
+                id.into(),
+                PeerRecordState {
+                    host_revision: state.host_revision,
+                    base: state.base.clone(),
+                    synced_local_revision: state.synced_local_revision,
+                    blob_sent: state.blob_sent,
+                },
+            )
+            .map_err(err)
+    }
+
+    fn peer_dirty_records(&self, peer: &str, limit: u32) -> core::Result<Vec<s::DirtyRecord>> {
+        Ok(self
+            .0
+            .peer_dirty_records(peer.into(), limit)
+            .map_err(err)?
+            .into_iter()
+            .map(|d| s::DirtyRecord {
+                record_type: d.record_type,
+                id: d.id,
+            })
+            .collect())
+    }
+
+    fn reset_peer(&mut self, peer: &str) -> core::Result<()> {
+        self.0.reset_peer(peer.into()).map_err(err)
+    }
 }
 
 /// Who this device is logged in as.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SyncAccountInfo {
+    /// Empty for a local group (decision 0021).
     pub server_url: String,
     pub username: String,
     pub device_id: String,
+    /// A local group: no server, devices sync on the same network.
+    pub local: bool,
 }
 
 impl From<s::SyncAccount> for SyncAccountInfo {
     fn from(a: s::SyncAccount) -> Self {
         SyncAccountInfo {
+            local: a.server_url.is_empty(),
             server_url: a.server_url,
             username: a.username,
             device_id: a.device_id,
@@ -452,6 +586,8 @@ pub struct SyncReport {
     pub problems: Vec<String>,
     /// The cloud storage is full; some changes stayed on this device.
     pub storage_full: bool,
+    /// The group stopped using the server: this device is in a local group now.
+    pub left_server: bool,
 }
 
 impl From<client::SyncReport> for SyncReport {
@@ -469,6 +605,7 @@ impl From<client::SyncReport> for SyncReport {
                 .collect(),
             problems: r.problems,
             storage_full: r.storage_full,
+            left_server: r.left_server,
         }
     }
 }
@@ -483,6 +620,8 @@ pub struct SyncDevice {
     pub current: bool,
     /// The account's admin device.
     pub admin: bool,
+    /// X25519 public key (Base64): who may connect over the LAN (decision 0021).
+    pub public_key: String,
 }
 
 /// `notes.example.org` → `https://notes.example.org`.
@@ -634,6 +773,7 @@ pub fn sync_devices(store: Arc<dyn SyncStore>) -> SyncResult<Vec<SyncDevice>> {
             last_seen_at: d.last_seen_at,
             current: d.current,
             admin: d.admin,
+            public_key: d.public_key,
         })
         .collect())
 }
@@ -1207,6 +1347,43 @@ mod tests {
         }
         fn remove_unreadable(&self, record_type: String, id: String) -> Result<(), CoreError> {
             self.0.lock().unwrap().unreadable.remove(&(record_type, id));
+            Ok(())
+        }
+
+        // These tests cover the server path; LAN sync is tested in opennotes-sync-client.
+        fn local_seq(&self) -> Result<i64, CoreError> {
+            Ok(0)
+        }
+        fn changed_since(&self, _: i64, _: u32) -> Result<Vec<ChangedSince>, CoreError> {
+            Ok(Vec::new())
+        }
+        fn peer_last_seq(&self, _: String) -> Result<i64, CoreError> {
+            Ok(0)
+        }
+        fn set_peer_last_seq(&self, _: String, _: i64) -> Result<(), CoreError> {
+            Ok(())
+        }
+        fn peer_record_state(
+            &self,
+            _: String,
+            _: String,
+            _: String,
+        ) -> Result<Option<PeerRecordState>, CoreError> {
+            Ok(None)
+        }
+        fn set_peer_record_state(
+            &self,
+            _: String,
+            _: String,
+            _: String,
+            _: PeerRecordState,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+        fn peer_dirty_records(&self, _: String, _: u32) -> Result<Vec<DirtyRecord>, CoreError> {
+            Ok(Vec::new())
+        }
+        fn reset_peer(&self, _: String) -> Result<(), CoreError> {
             Ok(())
         }
     }

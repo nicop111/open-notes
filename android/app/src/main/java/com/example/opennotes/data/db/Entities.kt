@@ -196,4 +196,41 @@ data class SyncUnreadableEntity(
     val envelope: String,
 )
 
+// LAN sync (decision 0021) – the same tables as opennotes-store's lan.rs. `record_seq` and
+// `lan_counter` are written by SQL triggers ([AppDatabase.LAN_TRIGGERS]) on every revision change.
+
+/** The local change counter (one row). */
+@Entity(tableName = "lan_counter")
+data class LanCounterEntity(
+    @PrimaryKey val id: Int = 1,
+    val value: Long,
+)
+
+/** The counter value of a record's last write. */
+@Entity(tableName = "record_seq", primaryKeys = ["type", "id"], indices = [Index("localSeq")])
+data class RecordSeqEntity(
+    val type: String,
+    val id: String,
+    val localSeq: Long,
+)
+
+/** A LAN host (by public key): its counter up to which this device pulled. */
+@Entity(tableName = "lan_peers")
+data class LanPeerEntity(
+    @PrimaryKey val peer: String,
+    val lastSeq: Long,
+)
+
+/** What this device knows about a record on one of its LAN hosts. */
+@Entity(tableName = "lan_peer_records", primaryKeys = ["peer", "type", "id"])
+data class LanPeerRecordEntity(
+    val peer: String,
+    val type: String,
+    val id: String,
+    val hostRevision: Long,
+    val base: String?,
+    val syncedLocalRevision: Long,
+    val blobSent: Boolean,
+)
+
 // endregion

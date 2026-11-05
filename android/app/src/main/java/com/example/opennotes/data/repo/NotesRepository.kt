@@ -452,7 +452,8 @@ class NotesRepository(
             } else {
                 emptyList()
             }
-        if (note.syncedRevision == 0L) {
+        // With sync set up a LAN peer may have it although the server never saw it (decision 0021).
+        if (note.syncedRevision == 0L && db.syncDao().account() == null) {
             // Never left this device: nothing to propagate.
             notes.hardDelete(id)
         } else {
