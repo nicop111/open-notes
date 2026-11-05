@@ -573,8 +573,8 @@ services:
 > built. Devices of one group sync directly on the local network; a **local group** syncs without
 > any server. Crypto details: [CRYPTO.md](CRYPTO.md#lan-transport-and-local-groups-proposed).
 
-A **group** is what a device syncs with: a server account (*server group*) or a *local group*
-without a server. A device belongs to at most one group. **Peers** are the other devices of the
+A **group** is what a device syncs with: a *local group* without a server (the default) or a
+server account (*server group*). A device belongs to at most one group. **Peers** are the other devices of the
 group reachable on the LAN. A peer is identified by its X25519 public key (`peerKey`, Base64),
 because device ids exist only on a server.
 
@@ -716,6 +716,15 @@ merge and write + one UI frame ≈ **200 ms**.
 
 ### Local groups
 
+**Local is the default** (owner's decision): setting up sync creates a local group, and a server
+is an upgrade that a group can also drop again. Clients offer, in this order:
+
+- **"Sync my devices"** – create a local group;
+- **"Join"** – pair with a device of an existing group;
+- **"Use a server"** – connect one, or sign in to a server account with the passphrase.
+
+LAN sync is on in every group; a setting can turn it off.
+
 - **Creating** a local group: the device generates
   - a `groupId` (UUID);
   - a keyring (version 1);
@@ -749,19 +758,54 @@ merge and write + one UI frame ≈ **200 ms**.
     - the epoch with the higher `serial` wins, then the one with the lower signature bytes;
     - additions are joined by `peerKey`;
     - the merged state is passed on with `group` to the other connected peers.
-- **Pairing** (adding a device):
-  1. A member opens "Add device". It listens on a port and shows the code as text and as a QR
-     code `opennotes-pair:2?lan=<host:port>&group=<groupId>&id=<pairingId>&code=<8 characters>`.
-     The `pairingId` is 16 random bytes in hex.
-  2. The new device connects. Both send their SPAKE2 message as one JSON message
-     `{ "type": "pake", "message" }`.
-  3. Then come the request and response as in [Pairing](#pairing), with the
-     [LAN pairing](CRYPTO.md#lan-pairing) labels. The response holds `{ "groupId", "keyring",
-     "group" }`.
-  4. The member adds the new device to `additions` and passes the state on.
 
-  One guess per pairing; it lives 5 minutes. A new device without a camera types the code and
-  picks the group from the instances announced with `p=1` (pairing open) in their TXT record.
+### Pairing on the LAN
+
+Adding a device to a local group, with the same one-time code as [Pairing](#pairing) but no
+server in between. There are two devices:
+
+- the **member** (already in the group);
+- the **new device**.
+
+Either one can **show** the code; the other **enters** it (scan or type).
+
+1. **Show.** The showing device:
+   - opens a TCP port for this pairing;
+   - makes the code (8 characters, 40 bits) and a `pairingId` (16 random bytes, hex);
+   - announces itself via mDNS with TXT `p=<pairingId>` and `n=<its device name>`, only while
+     the pairing is open;
+   - shows the code as text `XXXX-XXXX` and as a QR code
+     `opennotes-pair:2?lan=<ip:port>&id=<pairingId>&code=<8 characters>`, with a 5-minute
+     countdown.
+2. **Find.** The entering device:
+   - QR code: connects to the address in it;
+   - typed code: lists the devices announcing an open pairing by name ("Pixel 9", "Laptop"),
+     picks it at once if there is only one, and connects.
+3. **SPAKE2.** Both send `{ "type": "pake", "message" }` (identities member/new as in
+   [CRYPTO.md](CRYPTO.md#lan-pairing)) and derive the session key from the code and the
+   `pairingId`. The code never travels over the network; a wrong guess ends the pairing.
+4. **Request.** The new device sends `{ "type": "request", "request" }`: its public key and
+   device name, sealed with the session key.
+5. **Confirm.** The member opens it. A wrong code fails here, and the pairing ends on both
+   sides. Otherwise the member asks **"Add *name*?"** (after the fingerprint / screen-lock check
+   on Android, as for server pairing).
+6. **Response.** On yes, the member sends `{ "type": "response", "response" }`:
+   `{ "groupId", "keyring", "group" }`, sealed with the session key, after first adding the new
+   device to `additions`.
+7. **Done.** The new device stores keyring and group state and closes the pairing connection. It
+   then connects to the group's devices normally (discovery tag, Noise) and pulls everything.
+   The member passes the new group state to the other peers.
+
+Each pairing allows one try and lives 5 minutes; the TXT entries disappear when it ends. Somebody
+on the same network sees that a pairing is open and the showing device's name, but can't join
+without the code. The member's "Add *name*?" confirmation stops a stranger who races the real
+device and happens to guess the code.
+
+In a server group, devices pair through the server as before; the server is then needed only for
+the device's token.
+
+### Managing a local group
+
 - **Removing a device / regenerating** (administrator only):
   1. The administrator device makes a new passphrase and a new current key (`keyVersion + 1`).
   2. It writes an epoch with the devices that stay, their key boxes and the new administrator
@@ -780,17 +824,79 @@ merge and write + one UI frame ≈ **200 ms**.
   3. It signs a new epoch (same key) with itself as `adminDevice`.
 - **The administrator device can't be removed**, and other devices can't remove each other (see
   the open questions of decision 0021).
-- **Connecting a server:**
-  1. The administrator device registers an account with the group's current keyring. The
-     passphrase is typed again, or regenerated, to wrap it.
-  2. It creates a server device for every other member with `POST /v1/devices`
-     (administrator device only; `{ "publicKey", "deviceName", "keyBox" }` →
-     `{ "deviceId", "token" }`).
-  3. It writes an epoch with `server`: `{ "url", "username", "accountId", "devices":
-     { "<peerKey>": <sealed { deviceId, token }> } }`, each entry sealed to that device's public
-     key like a key box.
-  4. Every member that receives it stores the account and becomes part of a server group. From
-     then on the server's device list and rotation apply, and the group state is no longer used.
+
+### Connecting a server
+
+On the administrator device, "Use a server":
+
+1. It registers an account with the group's **current keyring**, wrapped with the passphrase.
+   The user types the passphrase again, or regenerates it. The registration also sends
+   `adminKey`, which stays the same as long as the passphrase does.
+2. It creates a server device for every other member with `POST /v1/devices`
+   (administrator device only; `{ "publicKey", "deviceName", "keyBox" }` →
+   `{ "deviceId", "token" }`).
+3. It writes an epoch with `server`: `{ "url", "username", "accountId", "devices":
+   { "<peerKey>": <sealed { deviceId, token }> } }`, each entry sealed to that device's public
+   key ([CRYPTO.md](CRYPTO.md#sealed-server-tokens)).
+4. Every member that receives the epoch stores the account and becomes part of the server
+   group.
+   - Records upload once. Copies of the same record from several devices end as identical
+     merges.
+   - Members that are offline at that moment get the epoch from any peer later.
+
+**While a group has a server:**
+- the server's device list, pairing and [key rotation](#key-rotation) apply;
+- the group state is kept but not changed;
+- the account stores the current `adminKey`:
+  - **set** at registration, at regeneration (`POST /v1/account/rotate`) and when the role is
+    taken over (`POST /v1/account/admin/takeover`) – the moments when the passphrase is entered
+    anyway;
+  - **read** by every device from `GET /v1/account`, which caches it.
+
+  Accounts created before this have none; the first takeover or regeneration sets it.
+
+### Leaving the server
+
+Possible for every server group, also one that was created on a server. On the administrator
+device, "Stop using the server":
+
+1. **Fetch every file.** The administrator device downloads all blobs it doesn't have yet
+   (`download_all_blobs`) so no file exists only on the server. Other members get missing files
+   from it over the LAN later.
+2. **Sign the local epoch** with the signing key of the current `adminKey`. If the device
+   doesn't hold it, the user types the passphrase.
+   - `serial` = the last local epoch's + 1 (1 if the group never had one).
+   - `devices` = the account's current devices (public keys and names).
+   - `kdf` = the parameters of the server's wrapped keyring, so the passphrase keeps working
+     for taking over.
+   - `keyVersion` = the current one, `keyBoxes` empty (everyone already has the key), `server`
+     = null.
+3. **Leave.** It sends `POST /v1/account/leave` with `{ "group" }`, the group state sealed as an
+   envelope (`type` `group`, `id` = groupId, current key). The administrator device only. The
+   server then:
+   - deletes all records and blobs at once (the storage is freed);
+   - keeps only the account id, the device tokens and that envelope for **90 days**;
+   - answers every request of the account with `410` `{ "error": "group_left", "group":
+     <envelope> }`.
+4. **Other members** learn of it from that `410`, or from a peer on the LAN (`group`). Each one:
+   - opens the envelope;
+   - checks the signature against the `adminKey` it cached;
+   - drops the account (token, seq, server revisions);
+   - continues as a local group with the same keyring.
+
+   Their notes stay; nothing has to sync again between devices that were already in sync.
+
+After the 90 days the server forgets the account. A device that only comes back later gets `401`
+and still meets the rest of the group on the LAN. Its keyring is unchanged, and the peers send it
+the group state.
+
+**Removed or left?** A `401` normally means "removed from the account" (see
+[Accounts and keys](#accounts-and-keys)), so devices delete their sync data. A device that also
+has a local group state does this instead:
+
+- it keeps the keyring and stops using the server;
+- if a peer on the LAN refuses it (not in the group), it deletes its group data then;
+- if no peer accepts it within 30 days, it deletes its group data too.
 
 ### Platform notes (LAN)
 

@@ -189,9 +189,14 @@ match.
 
 ### Administrator signing key
 
-Local groups only. The recovery passphrase is read and stretched exactly as in
-[Recovery passphrase](#recovery-passphrase), with the salt and parameters from the epoch's
-`kdf`:
+The recovery passphrase is read and stretched exactly as in
+[Recovery passphrase](#recovery-passphrase), so one passphrase gives the wrapping key, the auth
+key and the administrator key. The salt and parameters come from:
+
+- the epoch's `kdf` in a local group;
+- the wrapped keyring in a server group.
+
+The derivation:
 
 ```
 master    = Argon2id(entropy, kdf.salt, kdf.memoryKiB, kdf.passes, kdf.parallelism, 32 bytes)
@@ -199,6 +204,13 @@ adminSeed = HKDF-SHA256(ikm = master, salt = empty, info = "open-notes/lan/admin
 ```
 
 `adminSeed` is the Ed25519 secret key (RFC 8032). `epoch.adminKey` is its public key, Base64.
+
+- **One key per group.** Connecting a server wraps the keyring with the same salt and parameters
+  as the epoch's `kdf`, so the administrator key stays the same.
+- **Server groups:** the account stores the public key (`adminKey`), and devices cache it.
+- **Leaving the server:** the leave epoch ([SYNC.md](SYNC.md#leaving-the-server)) is the first
+  epoch signed under a new chain. Members check it against the cached `adminKey`, not against an
+  older epoch.
 
 ### Epoch signature
 

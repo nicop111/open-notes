@@ -325,7 +325,30 @@ sequenceDiagram
     H-->>C: seq (when something changes on H later)
 ```
 
-**Local groups** have no server: the device list and the current key travel in a group state
+Pairing a new device into a local group (either device can show the code):
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant M as Member (shows the code)
+    participant N as New device
+
+    M->>M: open a port, code K7QM-4XPA, pairingId
+    M-->>N: mDNS: TXT p=<pairingId>, n="Laptop" (only while open)
+    M->>U: QR code (address + id + code) and the 8 characters, 5 min
+    U->>N: scan, or type the code and pick "Laptop"
+    N->>M: TCP connect
+    M->>N: SPAKE2 message
+    N->>M: SPAKE2 message
+    Note over M,N: both derive the session key from the code – it never travels
+    N->>M: request (public key, name) sealed with the session key
+    M->>U: "Add Pixel 9?"
+    U->>M: yes
+    M->>N: response (groupId, keyring, group state) sealed with the session key
+    N->>M: normal LAN connection (Noise), pull everything
+```
+
+**Local groups** are the default and have no server: the device list and the current key travel in a group state
 signed with an administrator key that is derived from the recovery passphrase. Pairing uses the
 same one-time code and SPAKE2 as with a server, over a direct connection. Removing a device
 means a new key and passphrase, handed to the remaining devices in key boxes. Nothing has to be

@@ -159,6 +159,38 @@ transport and local groups").
 - Milestones can ship separately: 1 (server groups over LAN) needs no group management; 2 and 3
   build on it.
 
+## Owner's answers (2026-11-05)
+
+- **Local is the default.** Setting up sync creates a local group; a server is an upgrade
+  ("Use a server"). LAN sync is on in every group. This answers question 3.
+- **Leaving the server is possible** for every server group, also one created on a server
+  (answers question 5):
+  1. The administrator device downloads every file the server has.
+  2. It signs a local epoch with the administrator key. That key comes from the same passphrase
+     and is cached by all devices as the account's `adminKey`.
+  3. It calls `POST /v1/account/leave`.
+  4. The server deletes all data at once and answers `410 group_left` with the signed group
+     state for 90 days.
+
+  The other devices switch to a local group with the same keyring and keep syncing over the
+  LAN. Details: `spec/SYNC.md`, "Leaving the server".
+- **Pairing on the LAN** works like server pairing, with the server taken out:
+  - either device shows the code, and the other scans or types it;
+  - the showing device announces the open pairing via mDNS with its name;
+  - SPAKE2 runs over a direct TCP connection;
+  - the member confirms "Add *name*?".
+
+  Details: `spec/SYNC.md`, "Pairing on the LAN".
+- **Order of the milestones:**
+  1. The LAN engine and transport, tested with server groups.
+  2. Local groups with LAN pairing – the new default.
+  3. Connecting and leaving a server.
+
+  The new server endpoints are:
+  - `POST /v1/devices`;
+  - `POST /v1/account/leave`;
+  - `adminKey` on the account.
+
 ## Open questions for the owner
 
 1. **Removing devices in local groups** needs the administrator (the signing key). With a server,
@@ -166,6 +198,6 @@ transport and local groups").
    without a server? The alternative is a removal request that the administrator confirms later.
 2. **Discovery tag:** a daily tag (proposed) or a stable one? Stable is simpler but lets the
    network follow a group.
-3. **On by default** for server groups (proposed), or opt-in?
+3. ~~On by default~~ – answered: yes, local is the default.
 4. **Manual "host:port"** for networks without multicast: worth the UI?
-5. Should **leaving the server** (a server group going back to local-only) be possible?
+5. ~~Leaving the server~~ – answered: yes.
