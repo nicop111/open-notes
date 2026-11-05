@@ -8,6 +8,8 @@
 //! - [`engine::sync_once`] – one pass: pull + merge, push dirty records (blobs first), download
 //!   missing images; [`engine::download_blob`] fetches any other file on demand (decision 0018).
 //! - [`http::HttpClient`] – the HTTPS API (ureq, rustls).
+//! - [`lan`] – LAN sync: the host side, the encrypted transport and peer connections
+//!   (decision 0021); [`engine::sync_with_peer`] runs a pass against a LAN host.
 //! - [`events::listen`] – the `/v1/events` WebSocket; calls back on every new seq.
 //!
 //! All calls block; clients run them on a worker thread (with their own store connection).
@@ -16,6 +18,7 @@ pub mod account;
 pub mod engine;
 pub mod events;
 pub mod http;
+pub mod lan;
 pub mod pairing;
 
 pub use engine::{
