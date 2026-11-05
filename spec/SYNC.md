@@ -688,6 +688,32 @@ remote:
   Unknown types are ignored; unknown fields too.
 - Reconnect with backoff (1 s up to 60 s) while the peer is still announced.
 
+### Latency
+
+Target: **under 250 ms** from a pause in typing until the other device shows the change, and
+updates every ~200 ms while someone keeps typing. The network takes a few milliseconds on a LAN,
+so only the delays on the devices matter. While at least one peer is connected:
+
+- **Save while typing, not only after it.** The editor saves at most every **150 ms** while text
+  changes (throttled: a first save 150 ms after the first change, then every 150 ms, and one
+  150 ms after the last keystroke). Without a peer, the editors keep their usual delay after the
+  last keystroke (400 ms today).
+- **Push right after a save.** The engine pushes to its hosts as soon as the save is written,
+  waiting at most **20 ms** to bundle several writes. There is no extra wait for further saves.
+  A host announces the write with `seq` at once, and its clients pull at once.
+- **Only the changed record.** In a quick pass, a push and its pull carry only the records
+  written since the last one: one note, usually a few KB.
+- **One pass at a time per peer.** A save during a running pass marks the peer "again", and the
+  next pass starts right after the current one, so a slow device never builds up a queue.
+- **The open note on the other device** is reloaded the way it is after a server sync. The more
+  often both devices exchange changes, the less often they edit the same paragraph at the same
+  time (which gives conflict copies).
+- **Server pushes** keep their own timing (sending a request to the server per keystroke pause
+  would cost the server and mobile data). They run after LAN pushes and don't delay them.
+
+Rough budget after a pause: 150 ms save + 20 ms bundling + ~5 ms network + ~25 ms decrypt,
+merge and write + one UI frame ≈ **200 ms**.
+
 ### Local groups
 
 - **Creating** a local group: the device generates

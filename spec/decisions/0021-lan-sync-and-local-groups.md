@@ -66,6 +66,14 @@ transport and local groups").
     the app is open.
 - **Real time:** the connection stays open while both apps run. The host sends `seq`
   notifications as the server does over the WebSocket, and the client pushes after local saves.
+- **Low latency (owner's wish):** a change should show up on the other device in **under 250 ms**
+  over WiFi, compared with about one second over the server today, which is mostly local delays:
+  - Android: 400 ms save delay, 500 ms waiting for more saves, 150 ms bundling;
+  - desktop: 400 ms save delay, 150 ms bundling.
+
+  While a peer is connected, editors save at most every 150 ms while typing (throttled instead
+  of debounced), and LAN pushes go out within 20 ms of a save. Server pushes keep their slower
+  timing. See `spec/SYNC.md`, "Latency".
 
 ### 3. Server groups (milestone 1)
 
