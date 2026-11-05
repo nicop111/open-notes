@@ -6,7 +6,9 @@
 
 use opennotes_core::records::{Attachment, Clip, Folder, Note, Settings, SmartFolder};
 use opennotes_sync::names::record_type;
-use opennotes_sync::storage::{DirtyRecord, LocalRecord, RecordState, SyncAccount, SyncStorage};
+use opennotes_sync::storage::{
+    ChangedRecord, DirtyRecord, LocalRecord, PeerRecordState, RecordState, SyncAccount, SyncStorage,
+};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -42,7 +44,7 @@ CREATE TABLE sync_unreadable (
 ";
 
 /// Record tables in push order: small, quick records first.
-const TABLES: [(&str, &str); 6] = [
+pub(crate) const TABLES: [(&str, &str); 6] = [
     (record_type::FOLDER, "folders"),
     (record_type::SETTINGS, "settings"),
     (record_type::CLIP, "clips"),
@@ -234,8 +236,8 @@ impl SyncStorage for Store {
     fn delete_account(&mut self) -> opennotes_core::Result<()> {
         self.conn
             .execute("DELETE FROM sync_account", [])
-            .map(|_| ())
-            .map_err(db)
+            .map_err(db)?;
+        self.lan_forget_peers().map_err(core)
     }
 
     fn set_last_seq(&mut self, seq: i64) -> opennotes_core::Result<()> {
@@ -469,6 +471,55 @@ impl SyncStorage for Store {
             )
             .map(|_| ())
             .map_err(db)
+    }
+
+    fn local_seq(&self) -> opennotes_core::Result<i64> {
+        self.lan_local_seq().map_err(core)
+    }
+
+    fn changed_since(&self, after: i64, limit: u32) -> opennotes_core::Result<Vec<ChangedRecord>> {
+        self.lan_changed_since(after, limit).map_err(core)
+    }
+
+    fn peer_last_seq(&self, peer: &str) -> opennotes_core::Result<i64> {
+        self.lan_peer_last_seq(peer).map_err(core)
+    }
+
+    fn set_peer_last_seq(&mut self, peer: &str, seq: i64) -> opennotes_core::Result<()> {
+        self.lan_set_peer_last_seq(peer, seq).map_err(core)
+    }
+
+    fn peer_record_state(
+        &self,
+        peer: &str,
+        record_type_name: &str,
+        id: &str,
+    ) -> opennotes_core::Result<Option<PeerRecordState>> {
+        self.lan_peer_record_state(peer, record_type_name, id)
+            .map_err(core)
+    }
+
+    fn set_peer_record_state(
+        &mut self,
+        peer: &str,
+        record_type_name: &str,
+        id: &str,
+        state: &PeerRecordState,
+    ) -> opennotes_core::Result<()> {
+        self.lan_set_peer_record_state(peer, record_type_name, id, state)
+            .map_err(core)
+    }
+
+    fn peer_dirty_records(
+        &self,
+        peer: &str,
+        limit: u32,
+    ) -> opennotes_core::Result<Vec<DirtyRecord>> {
+        self.lan_peer_dirty_records(peer, limit).map_err(core)
+    }
+
+    fn reset_peer(&mut self, peer: &str) -> opennotes_core::Result<()> {
+        self.lan_reset_peer(peer).map_err(core)
     }
 }
 

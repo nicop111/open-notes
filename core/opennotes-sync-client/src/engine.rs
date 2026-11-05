@@ -93,13 +93,11 @@ impl Track<'_> {
     fn state(&self, store: &dyn SyncStorage, t: &str, id: &str) -> Result<Option<RecordState>> {
         Ok(match self {
             Track::Server => store.record_state(t, id)?,
-            Track::Peer(peer) => store
-                .peer_record_state(peer, t, id)?
-                .map(|s| RecordState {
-                    server_revision: s.host_revision,
-                    base: s.base,
-                    blob_uploaded: s.blob_sent,
-                }),
+            Track::Peer(peer) => store.peer_record_state(peer, t, id)?.map(|s| RecordState {
+                server_revision: s.host_revision,
+                base: s.base,
+                blob_uploaded: s.blob_sent,
+            }),
         })
     }
 
@@ -269,9 +267,15 @@ pub fn sync_with_peer(
     let track = Track::Peer(peer);
     let mut report = SyncReport::default();
     let after = store.peer_last_seq(peer)?;
-    let last_seq = pull_all(store, remote, track, &mut key, after, &mut report, &mut |_| {
-        Ok(false)
-    })?;
+    let last_seq = pull_all(
+        store,
+        remote,
+        track,
+        &mut key,
+        after,
+        &mut report,
+        &mut |_| Ok(false),
+    )?;
     let last_seq = push_all(
         store,
         remote,
@@ -282,9 +286,15 @@ pub fn sync_with_peer(
         &mut |_| Ok(false),
     )?;
     // Writes of other devices interleaved with ours (our own come back and are skipped).
-    pull_all(store, remote, track, &mut key, last_seq, &mut report, &mut |_| {
-        Ok(false)
-    })?;
+    pull_all(
+        store,
+        remote,
+        track,
+        &mut key,
+        last_seq,
+        &mut report,
+        &mut |_| Ok(false),
+    )?;
     download_blobs(store, remote, track, &key, &mut report)?;
     Ok(report)
 }
@@ -643,7 +653,12 @@ fn mark_pushed(
     record: &Outgoing,
     remote_revision: i64,
 ) -> Result<()> {
-    track.mark_synced(store, &record.record_type, &record.id, record.local_revision)?;
+    track.mark_synced(
+        store,
+        &record.record_type,
+        &record.id,
+        record.local_revision,
+    )?;
     if record.record_type == record_type::NOTE
         && !record.deleted
         && store.record(&record.record_type, &record.id)?.is_none()
@@ -683,7 +698,14 @@ pub fn apply_remote(
     server_revision: i64,
     json: &str,
 ) -> Result<bool> {
-    apply_remote_on(store, Track::Server, record_type_name, id, server_revision, json)
+    apply_remote_on(
+        store,
+        Track::Server,
+        record_type_name,
+        id,
+        server_revision,
+        json,
+    )
 }
 
 /// Applies a remote version: equal to the local content → nothing is written, the record only

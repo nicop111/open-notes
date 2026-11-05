@@ -106,7 +106,11 @@ pub fn is_host(own: &[u8; 32], other: &[u8; 32]) -> bool {
 /// A JSON message between peers (spec/SYNC.md, "Connection"). Unknown types read as
 /// [`LanMessage::Unknown`] and are ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LanMessage {
     Hello {
         protocol: u32,
@@ -191,8 +195,7 @@ impl LanMessage {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<LanMessage> {
-        serde_json::from_slice(bytes)
-            .map_err(|e| Error::InvalidData(format!("LAN message: {e}")))
+        serde_json::from_slice(bytes).map_err(|e| Error::InvalidData(format!("LAN message: {e}")))
     }
 }
 

@@ -121,7 +121,9 @@ pub struct ChangedRecord {
 }
 
 fn lan_unsupported<T>() -> Result<T> {
-    Err(Error::Unsupported("LAN sync is not supported by this storage".into()))
+    Err(Error::Unsupported(
+        "LAN sync is not supported by this storage".into(),
+    ))
 }
 
 /// Local storage as the sync engine sees it. Errors are reported as `opennotes_core::Error`

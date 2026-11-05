@@ -31,11 +31,12 @@ pub use opennotes_core;
 pub use opennotes_sync::storage::{SyncAccount, SyncStorage};
 
 mod clips;
+mod lan;
 mod sync;
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// 1: records, tags, FTS; 2: sync tables (`sync.rs`).
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Notes stay in Recently Deleted for this many days.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
@@ -326,19 +327,27 @@ impl Store {
         }
         let upgrade = match version {
             0 => format!(
-                "{SCHEMA} {} {} {}",
+                "{SCHEMA} {} {} {} {}",
                 sync::SCHEMA_V2,
                 clips::SCHEMA_V3,
-                clips::SCHEMA_V4
+                clips::SCHEMA_V4,
+                lan::schema_v5()
             ),
             1 => format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 sync::SCHEMA_V2,
                 clips::SCHEMA_V3,
-                clips::SCHEMA_V4
+                clips::SCHEMA_V4,
+                lan::schema_v5()
             ),
-            2 => format!("{} {}", clips::SCHEMA_V3, clips::SCHEMA_V4),
-            3 => clips::SCHEMA_V4.to_owned(),
+            2 => format!(
+                "{} {} {}",
+                clips::SCHEMA_V3,
+                clips::SCHEMA_V4,
+                lan::schema_v5()
+            ),
+            3 => format!("{} {}", clips::SCHEMA_V4, lan::schema_v5()),
+            4 => lan::schema_v5(),
             _ => String::new(),
         };
         if !upgrade.is_empty() {
@@ -921,8 +930,8 @@ impl Store {
         )
     }
 
-    /// Permanently deletes a note: a tombstone (content wiped) so the deletion can propagate
-    /// once sync exists, or a hard delete if it never left this device. Its images and files
+    /// Permanently deletes a note: a tombstone (content wiped) so the deletion can propagate,
+    /// or a hard delete if it never left this device (never synced, no sync account). Its images and files
     /// go too, unless another note (e.g. a copy) still refers to them.
     pub fn delete_note_permanently(&mut self, id: &str) -> Result<()> {
         self.transaction(|s| {
@@ -937,7 +946,14 @@ impl Store {
                 .optional()?
                 .ok_or(StoreError::NotFound)?;
             let now = s.now();
-            if synced == 0 {
+            // With an account, a LAN peer may have the note although the server never saw it
+            // (spec/SYNC.md, "Tombstones always").
+            let has_account: bool = s.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sync_account)",
+                [],
+                |r| r.get(0),
+            )?;
+            if synced == 0 && !has_account {
                 s.conn.execute("DELETE FROM notes WHERE id = ?1", [id])?;
             } else {
                 let derived = derive(&NoteDocument::default())?;
