@@ -146,6 +146,91 @@ authKey     = HKDF-SHA256(ikm = master, salt = empty, info = "open-notes/passphr
   where `keyring` is the keyring object itself.
 - If either side can't decrypt, the code was wrong (or the server tampered): the pairing ends.
 
+## LAN transport and local groups (proposed)
+
+See [SYNC.md](SYNC.md#lan-sync-and-local-groups-proposed) and
+[decision 0021](decisions/0021-lan-sync-and-local-groups.md). Not built yet; test vectors come
+with the implementation (`test-vectors/sync/lan.json`).
+
+Several items below sign or seal **canonical JSON**: UTF-8, no insignificant whitespace, object
+keys sorted by code point, integers without exponent, strings escaped minimally (as
+`serde_json` writes them). Unknown fields are included, so they are covered too.
+
+### LAN transport
+
+- **Preamble:** the connecting side first sends 19 bytes in the clear:
+  - the ASCII `opennotes-lan/1`;
+  - the `keyVersion` it uses, as 4 bytes big-endian.
+
+  The other side continues only if it has that key version and it is its current one or the one
+  before (see [SYNC.md](SYNC.md#local-groups), regenerating); otherwise it closes the connection.
+- **Handshake:** `Noise_XXpsk3_25519_ChaChaPoly_SHA256` (Noise revision 34):
+  - prologue = the 19 preamble bytes;
+  - static key = the device's X25519 key ([Device keys](#device-keys-and-key-boxes));
+  - `psk = HKDF-SHA256(ikm = accountKey[keyVersion], salt = empty, info = "open-notes/lan/psk/v1", 32 bytes)`.
+
+  A peer without the account key fails at the third handshake message. Each side then checks
+  the other's static key against the group's device list.
+- **Framing:** every Noise message is preceded by its length (2 bytes, big-endian, at most
+  65535). An application message is `length (4 bytes, big-endian) ‖ kind (1 byte: 0 = JSON,
+  1 = binary) ‖ content`, split over as many Noise transport messages as needed.
+- The X25519 device key now serves both key boxes and Noise. The two uses never share derived
+  keys: they use different HKDF labels and protocol names.
+
+### Discovery tag
+
+```
+tag(date) = first 8 bytes of HMAC-SHA256(key = accountKey[current], "open-notes/lan/discovery/v1\n" + date)
+```
+
+`date` is the UTC date `YYYY-MM-DD`. The tag goes into the TXT record as 16 lower-case hex
+characters. A device accepts the tags of today and yesterday, so clocks a few hours apart still
+match.
+
+### Administrator signing key
+
+Local groups only. The recovery passphrase is read and stretched exactly as in
+[Recovery passphrase](#recovery-passphrase), with the salt and parameters from the epoch's
+`kdf`:
+
+```
+master    = Argon2id(entropy, kdf.salt, kdf.memoryKiB, kdf.passes, kdf.parallelism, 32 bytes)
+adminSeed = HKDF-SHA256(ikm = master, salt = empty, info = "open-notes/lan/admin-key/v1", 32 bytes)
+```
+
+`adminSeed` is the Ed25519 secret key (RFC 8032). `epoch.adminKey` is its public key, Base64.
+
+### Epoch signature
+
+```
+signature = Ed25519(signing key of the previous epoch's adminKey,
+                    "open-notes/lan/epoch/v1\n" + groupId + "\n" + canonical JSON of the epoch without "signature")
+```
+
+- Epoch 1 (`serial` 1) is signed with its own `adminKey`.
+- A member accepts an epoch with a higher `serial` only if the signature verifies with the
+  `adminKey` of the epoch it has. Taking over the role with the passphrase signs with the same
+  key, so that check still passes.
+- A device that was offline over several regenerations receives the epochs it missed in order.
+  Every member keeps the epochs since the oldest key version still in its keyring.
+
+### LAN pairing
+
+The [Pairing](#pairing) construction with its own labels:
+
+- SPAKE2 identity A: `open-notes/lan-pairing/v1/member`; identity B: `open-notes/lan-pairing/v1/new`.
+- `sessionKey = HKDF-SHA256(ikm = SPAKE2 key, salt = empty, info = "open-notes/lan-pairing/v1/" + pairingId, 32 bytes)`.
+- Request: the same JSON as for server pairing, `aad = "open-notes/lan-pairing/v1/request"`.
+- Response: `{ "groupId", "keyring", "group" }`, `aad = "open-notes/lan-pairing/v1/response"`.
+
+### Sealed server tokens
+
+When a server is connected to a local group, `epoch.server.devices[peerKey]` is built like a
+[key box](#device-keys-and-key-boxes), sealed to that device's public key. The differences:
+
+- the content is `{ "deviceId", "token" }`;
+- the label for both `info` and `aad` is `open-notes/server-token/v1`.
+
 ## Envelopes and blobs
 
 `nonce || AES-256-GCM(accountKey[keyVersion], payload, associatedData) || tag`; blobs carry
