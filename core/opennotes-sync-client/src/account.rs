@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use opennotes_sync::group::AdminKey;
 use opennotes_sync::keys::{self, DeviceKey, KdfParams, Keyring, Passphrase};
 use opennotes_sync::protocol::{
     AccountResponse, DeviceInfo, KeyBoxBody, LoginRequest, RegisterRequest, ReplaceKeyBoxesRequest,
@@ -64,8 +65,9 @@ pub fn register_with_params(
         device_name: device_name.into(),
         public_key: device.public_base64(),
         key_box: keys::seal_key_box(&keyring, &device.public_base64())?,
+        admin_key: Some(admin_public(&derived)),
     })?;
-    let account = SyncAccount {
+    let mut account = SyncAccount {
         server_url: client.server_url().to_owned(),
         username: normalized(username),
         account_id: session.account_id,
@@ -74,6 +76,7 @@ pub fn register_with_params(
         secrets: SyncAccount::encode_secrets(&keyring, &device),
         last_seq: 0,
     };
+    remember_admin_key(&mut account, &derived, true)?;
     start_syncing(store, &account)?;
     Ok((account, passphrase))
 }
@@ -112,9 +115,9 @@ pub fn login(
         key_box: keys::seal_key_box(&keyring, &device.public_base64())?,
     })?;
     if claim_admin {
-        client.take_over_admin(&derived.auth_key_base64())?;
+        client.take_over_admin(&derived.auth_key_base64(), Some(&admin_public(&derived)))?;
     }
-    let account = SyncAccount {
+    let mut account = SyncAccount {
         server_url: client.server_url().to_owned(),
         username: normalized(username),
         account_id: session.account_id,
@@ -123,8 +126,28 @@ pub fn login(
         secrets: SyncAccount::encode_secrets(&keyring, &device),
         last_seq: 0,
     };
+    remember_admin_key(&mut account, &derived, claim_admin)?;
     start_syncing(store, &account)?;
     Ok(account)
+}
+
+/// The administrator's public key derived from the passphrase (decision 0021).
+pub(crate) fn admin_public(derived: &keys::PassphraseKeys) -> String {
+    AdminKey::from_seed(&derived.admin_seed).public_base64()
+}
+
+/// Caches the account's administrator key; the administrator device also keeps the signing
+/// key (it signs the group state when the group leaves the server).
+pub(crate) fn remember_admin_key(
+    account: &mut SyncAccount,
+    derived: &keys::PassphraseKeys,
+    is_admin: bool,
+) -> Result<()> {
+    account.set_server_admin_key(Some(&admin_public(derived)))?;
+    if is_admin {
+        account.set_admin_key(Some(&AdminKey::from_seed(&derived.admin_seed)))?;
+    }
+    Ok(())
 }
 
 /// Stops syncing on this device and tells the server to revoke the token. Local notes stay. The
@@ -199,7 +222,7 @@ pub fn take_over_admin(store: &dyn SyncStorage, passphrase: &str) -> Result<()> 
     let passphrase = Passphrase::parse(passphrase)?;
     let (account, client) = client(store)?;
     let derived = passphrase.keys_for_login(&client.prelogin(&account.username)?)?;
-    client.take_over_admin(&derived.auth_key_base64())
+    client.take_over_admin(&derived.auth_key_base64(), Some(&admin_public(&derived)))
 }
 
 /// "Regenerate secret" (administrator device only): a new passphrase and a new account key; every device
@@ -238,8 +261,10 @@ pub fn regenerate_with_params(
         keyring: wrapped,
         key_version: rotated.current_version(),
         key_boxes,
+        admin_key: Some(admin_public(&derived)),
     })?;
     account.set_keyring(&rotated)?;
+    remember_admin_key(&mut account, &derived, true)?;
     store.save_account(&account)?;
     Ok(passphrase)
 }

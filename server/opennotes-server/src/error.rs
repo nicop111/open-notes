@@ -10,6 +10,8 @@ pub struct ApiError {
     pub code: &'static str,
     pub message: String,
     pub retry_after: Option<u64>,
+    /// `group_left`: the group state left behind (decision 0021).
+    pub group: Option<opennotes_sync::protocol::Envelope>,
 }
 
 impl ApiError {
@@ -19,6 +21,19 @@ impl ApiError {
             code,
             message: message.into(),
             retry_after: None,
+            group: None,
+        }
+    }
+
+    /// `410`: the account's group stopped using this server (decision 0021).
+    pub fn group_left(group: Option<opennotes_sync::protocol::Envelope>) -> Self {
+        ApiError {
+            group,
+            ..Self::new(
+                StatusCode::GONE,
+                error_code::GROUP_LEFT,
+                "this group stopped using the server",
+            )
         }
     }
 
@@ -84,6 +99,7 @@ impl IntoResponse for ApiError {
         let body = ErrorResponse {
             error: self.code.into(),
             message: self.message,
+            group: self.group,
         };
         let mut response = (self.status, axum::Json(body)).into_response();
         if let Some(seconds) = self.retry_after {

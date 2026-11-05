@@ -22,6 +22,7 @@ pub const PASSPHRASE_WORDS: usize = 12;
 const ENTROPY_BYTES: usize = 16;
 const WRAPPING_INFO: &[u8] = b"open-notes/passphrase/wrapping-key/v2";
 const AUTH_INFO: &[u8] = b"open-notes/passphrase/auth-key/v2";
+const ADMIN_INFO: &[u8] = b"open-notes/lan/admin-key/v1";
 const KEYRING_AAD: &[u8] = b"open-notes/keyring/v2";
 pub const KDF_ARGON2ID: &str = "argon2id";
 
@@ -219,6 +220,7 @@ pub fn split_master_key(master: &[u8; 32]) -> PassphraseKeys {
     PassphraseKeys {
         wrapping_key: hkdf(master, None, WRAPPING_INFO),
         auth_key: hkdf(master, None, AUTH_INFO),
+        admin_seed: hkdf(master, None, ADMIN_INFO),
     }
 }
 
@@ -230,6 +232,8 @@ pub struct PassphraseKeys {
     pub wrapping_key: Zeroizing<[u8; 32]>,
     /// Proves knowledge of the passphrase to the server.
     pub auth_key: Zeroizing<[u8; 32]>,
+    /// The administrator's Ed25519 seed (decision 0021, `group::AdminKey`).
+    pub admin_seed: Zeroizing<[u8; 32]>,
 }
 
 impl PassphraseKeys {

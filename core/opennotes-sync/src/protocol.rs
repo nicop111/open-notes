@@ -81,6 +81,9 @@ pub struct RegisterRequest {
     /// The device's X25519 public key (Base64).
     pub public_key: String,
     pub key_box: KeyBox,
+    /// The administrator's Ed25519 public key derived from the passphrase (decision 0021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_key: Option<String>,
 }
 
 /// Passphrase login of a new device.
@@ -137,6 +140,9 @@ pub struct AccountResponse {
     pub seq: i64,
     #[serde(default)]
     pub devices: Vec<DeviceInfo>,
+    /// The administrator's Ed25519 public key (decision 0021), if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_key: Option<String>,
 }
 
 /// `GET /v1/account/keyring`.
@@ -165,6 +171,9 @@ pub struct SetAdminRequest {
 #[serde(rename_all = "camelCase")]
 pub struct TakeoverRequest {
     pub auth_key: String,
+    /// The administrator's Ed25519 public key (decision 0021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_key: Option<String>,
 }
 
 /// `POST /v1/account/rotate`: new passphrase and new key; devices without a box are removed.
@@ -175,6 +184,35 @@ pub struct RotateRequest {
     pub keyring: WrappedKeyring,
     pub key_version: u32,
     pub key_boxes: BTreeMap<String, KeyBox>,
+    /// The new passphrase's administrator key (decision 0021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_key: Option<String>,
+}
+
+/// `POST /v1/devices` (administrator device, decision 0021): a device of a local group that
+/// connects a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDeviceRequest {
+    pub public_key: String,
+    pub device_name: String,
+    pub key_box: KeyBox,
+    pub key_version: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDeviceResponse {
+    pub device_id: String,
+    pub token: String,
+}
+
+/// `POST /v1/account/leave` (administrator device, decision 0021): the group stops using the
+/// server; `group` is the signed group state sealed as an envelope (type `group`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaveRequest {
+    pub group: Envelope,
 }
 
 /// `PUT /v1/account/key-boxes`: same key version, new boxes for every device (drops old keys
@@ -379,6 +417,9 @@ pub struct ErrorResponse {
     pub error: String,
     #[serde(default)]
     pub message: String,
+    /// `group_left`: the group state the administrator left behind (decision 0021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Envelope>,
 }
 
 /// Error codes of [`ErrorResponse`].
@@ -392,6 +433,8 @@ pub mod error_code {
     pub const INVALID_INVITE: &str = "invalid_invite";
     pub const TOO_LARGE: &str = "too_large";
     pub const RATE_LIMITED: &str = "rate_limited";
+    /// The group stopped using this server (`410`, decision 0021).
+    pub const GROUP_LEFT: &str = "group_left";
     pub const UNSUPPORTED: &str = "unsupported";
     pub const INTERNAL: &str = "internal";
     /// Only the admin device may do this, or the admin device can't be removed.

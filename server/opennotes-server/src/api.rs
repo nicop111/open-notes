@@ -20,7 +20,8 @@ use opennotes_sync::envelope::KIND_SNAPSHOT;
 use opennotes_sync::keys::{self, KDF_ARGON2ID, KeyBox, WrappedKeyring};
 use opennotes_sync::names::{self, record_type};
 use opennotes_sync::protocol::{
-    AccountResponse, ApproveRequest, DeviceInfo, InfoResponse, InviteRequest, InviteResponse,
+    AccountResponse, ApproveRequest, CreateDeviceRequest, CreateDeviceResponse, DeviceInfo,
+    InfoResponse, InviteRequest, InviteResponse, LeaveRequest,
     KeyBoxBody, KeyringResponse, LoginRequest, MAX_ENVELOPE_BYTES, MAX_PULL_LIMIT, MAX_PUSH_BYTES,
     MAX_PUSH_ENVELOPES, MAX_STALE, PAIRING_LIFETIME_MS, PAIRING_TICKET_HEADER, PairingCreated,
     PairingRequestBody, PairingSession, PairingState, PairingUsername, PakeBody, PreloginRequest,
@@ -68,7 +69,9 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/devices/current/key-box",
             get(own_key_box).put(set_own_key_box),
         )
+        .route("/devices", post(create_device))
         .route("/devices/{id}", delete(delete_device))
+        .route("/account/leave", post(leave))
         .route("/invites", post(create_invite))
         .route("/pairings", post(create_pairing))
         .route("/pairings/new", post(create_pairing_new))
@@ -187,9 +190,33 @@ fn bearer_token(parts: &Parts) -> Option<String> {
 async fn authenticate(state: &Arc<AppState>, token: &str) -> ApiResult<Option<Authed>> {
     let hash = auth::sha256(token.trim().as_bytes());
     let now = now_ms();
-    Ok(storage(state, move |s| s.authenticate(&hash, now))
+    let authed = storage(state, move |s| s.authenticate(&hash, now))
         .await?
-        .map(|(account, device)| Authed { account, device }))
+        .map(|(account, device)| Authed { account, device });
+    if let Some(authed) = &authed
+        && authed.account.left_at.is_some()
+    {
+        // The group stopped using this server (decision 0021): every request learns it.
+        let group = authed
+            .account
+            .left_group
+            .as_deref()
+            .and_then(|g| serde_json::from_str(g).ok());
+        return Err(ApiError::group_left(group));
+    }
+    Ok(authed)
+}
+
+/// An optional administrator key (Ed25519 public key, Base64, 32 bytes).
+fn check_admin_key(admin_key: &Option<String>) -> ApiResult<Option<String>> {
+    match admin_key {
+        None => Ok(None),
+        Some(key) => keys::decode_base64(key, "adminKey")
+            .ok()
+            .filter(|b| b.len() == 32)
+            .map(|_| Some(key.trim().to_owned()))
+            .ok_or_else(|| ApiError::bad_request("adminKey must be 32 bytes in Base64")),
+    }
 }
 
 impl FromRequestParts<Arc<AppState>> for Authed {
@@ -366,6 +393,7 @@ async fn register(
     check_key_version(request.key_version)?;
     let public_key = check_public_key(&request.public_key)?;
     let key_box = check_key_box(&request.key_box)?;
+    let admin_key = check_admin_key(&request.admin_key)?;
     let key_version = request.key_version;
     let params = state.config.auth_hash;
     let auth_hash = cpu(move || auth::hash_auth_key(&auth_key, &params)).await?;
@@ -388,6 +416,7 @@ async fn register(
                 token_hash: &token_hash,
             },
             now: now_ms(),
+            admin_key: admin_key.as_deref(),
         })
     })
     .await?;
@@ -497,6 +526,7 @@ async fn account(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<Ac
         key_version: authed.account.key_version,
         admin_device_id: admin.clone(),
         seq: authed.account.seq,
+        admin_key: authed.account.admin_key.clone(),
         devices: devices
             .into_iter()
             .map(|d| DeviceInfo {
@@ -579,8 +609,12 @@ async fn take_over_admin(
     Json(request): Json<TakeoverRequest>,
 ) -> ApiResult<StatusCode> {
     check_credentials(&state, &authed.account.username, &request.auth_key).await?;
+    let admin_key = check_admin_key(&request.admin_key)?;
     let account_id = authed.account.id.clone();
     storage(&state, move |s| {
+        if let Some(key) = &admin_key {
+            s.set_admin_key(&account_id, key)?;
+        }
         s.set_admin_device(&account_id, &authed.device.id)
     })
     .await?;
@@ -618,12 +652,16 @@ async fn rotate(
     let auth_key = auth_key_bytes(&request.auth_key)?;
     let keyring = check_keyring(&state, &request.keyring)?;
     let boxes = check_boxes(request.key_boxes)?;
+    let admin_key = check_admin_key(&request.admin_key)?;
     let params = state.config.auth_hash;
     let auth_hash = cpu(move || auth::hash_auth_key(&auth_key, &params)).await?;
     let account_id = authed.account.id.clone();
     let key_version = request.key_version;
     let seq = storage(&state, move |s| {
         s.rotate(&account_id, &auth_hash, &keyring, key_version, &boxes)?;
+        if let Some(key) = &admin_key {
+            s.set_admin_key(&account_id, key)?;
+        }
         s.account_seq(&account_id)
     })
     .await?;
@@ -690,6 +728,77 @@ async fn stale(State(state): AppStateRef, authed: Authed) -> ApiResult<Json<Stal
     })
     .await?;
     Ok(Json(response))
+}
+
+/// A device of a local group that connects this server (decision 0021): the administrator
+/// device registers the group's other devices with their keys and key boxes.
+async fn create_device(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<CreateDeviceRequest>,
+) -> ApiResult<Json<CreateDeviceResponse>> {
+    authed.require_admin_device()?;
+    let public_key = check_public_key(&request.public_key)?;
+    let key_box = check_key_box(&request.key_box)?;
+    if request.key_version != authed.account.key_version {
+        return Err(ApiError::bad_request(format!(
+            "the key box must hold key version {}",
+            authed.account.key_version
+        )));
+    }
+    let name = device_name(&request.device_name);
+    let (token, token_hash) = auth::new_token();
+    let account_id = authed.account.id.clone();
+    let key_version = request.key_version;
+    let device = storage(&state, move |s| {
+        s.create_device(
+            &account_id,
+            &NewDevice {
+                name: &name,
+                public_key: &public_key,
+                key_box: Some(StoredKeyBox {
+                    key_box,
+                    key_version,
+                }),
+                token_hash: &token_hash,
+            },
+            now_ms(),
+        )
+    })
+    .await?;
+    tracing::info!(account = %authed.account.id, "device of a local group added");
+    state.hub.account_changed(&authed.account.id);
+    Ok(Json(CreateDeviceResponse {
+        device_id: device.id,
+        token,
+    }))
+}
+
+/// The group stops using this server (decision 0021): all data is deleted at once; the
+/// account answers `410` with the group state for the other devices.
+async fn leave(
+    State(state): AppStateRef,
+    authed: Authed,
+    Json(request): Json<LeaveRequest>,
+) -> ApiResult<StatusCode> {
+    authed.require_admin_device()?;
+    if request.group.record_type != "group"
+        || request.group.ciphertext.len() > 1024 * 1024
+        || request.group.ciphertext.is_empty()
+    {
+        return Err(ApiError::bad_request("group must be a group envelope up to 1 MB"));
+    }
+    let group = serde_json::to_string(&request.group).map_err(ApiError::internal)?;
+    let account_id = authed.account.id.clone();
+    let blobs = storage(&state, move |s| s.leave(&account_id, &group, now_ms())).await?;
+    for id in &blobs {
+        if let Err(e) = state.blobs.delete(&authed.account.id, id).await {
+            tracing::warn!("deleting a blob of a group that left: {e}");
+        }
+    }
+    tracing::info!(account = %authed.account.id, blobs = blobs.len(), "group left the server");
+    state.hub.account_changed(&authed.account.id);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_device(

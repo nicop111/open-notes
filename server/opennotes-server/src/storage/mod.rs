@@ -43,6 +43,13 @@ pub struct Account {
     pub server_admin: bool,
     pub seq: i64,
     pub created_at: i64,
+    /// The administrator's Ed25519 public key (decision 0021).
+    pub admin_key: Option<String>,
+    /// When the group stopped using the server (decision 0021); the account then only answers
+    /// `410` with `left_group` until it is swept.
+    pub left_at: Option<i64>,
+    /// The group state envelope (JSON) left behind.
+    pub left_group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +79,7 @@ pub struct NewAccount<'a> {
     pub invite_hash: Option<&'a [u8]>,
     pub device: NewDevice<'a>,
     pub now: i64,
+    pub admin_key: Option<&'a str>,
 }
 
 pub struct NewDevice<'a> {
@@ -169,6 +177,9 @@ pub struct Stats {
     pub blob_bytes: i64,
 }
 
+/// How long an account that left the server answers `410` (decision 0021).
+pub const LEFT_ACCOUNT_DAYS: i64 = 90;
+
 pub trait Storage: Send + Sync + 'static {
     /// Random secret of this installation (for prelogin salts of unknown users).
     fn server_secret(&self) -> StorageResult<Vec<u8>>;
@@ -179,6 +190,13 @@ pub trait Storage: Send + Sync + 'static {
     fn create_account(&self, new: &NewAccount) -> StorageResult<(Account, Device)>;
     fn account_by_username(&self, username: &str) -> StorageResult<Option<Account>>;
     fn account(&self, account_id: &str) -> StorageResult<Option<Account>>;
+    /// Sets the administrator's public key (decision 0021).
+    fn set_admin_key(&self, account_id: &str, admin_key: &str) -> StorageResult<()>;
+    /// The group stops using the server (decision 0021): deletes records, blobs, pairings and
+    /// key boxes, keeps the account, its devices and `group` (an envelope as JSON) until
+    /// [`Storage::sweep_expired`] removes the account after [`LEFT_ACCOUNT_DAYS`]. Returns the
+    /// ids of the blobs whose files must be deleted.
+    fn leave(&self, account_id: &str, group: &str, now: i64) -> StorageResult<Vec<String>>;
 
     /// Adds a device; it becomes the admin device if the account has none.
     fn create_device(

@@ -195,11 +195,12 @@ impl HttpClient {
         )
     }
 
-    pub fn take_over_admin(&self, auth_key: &str) -> Result<()> {
+    pub fn take_over_admin(&self, auth_key: &str, admin_key: Option<&str>) -> Result<()> {
         self.post_empty(
             "/account/admin/takeover",
             &TakeoverRequest {
                 auth_key: auth_key.into(),
+                admin_key: admin_key.map(str::to_owned),
             },
         )
         .map_err(|e| match e {

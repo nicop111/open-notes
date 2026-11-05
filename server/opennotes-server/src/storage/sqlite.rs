@@ -19,7 +19,7 @@ use super::{
 /// can't be used any more: opening one starts empty (see [`SqliteStorage::was_reset`]).
 /// Version 4 adds `accounts.quota_bytes` (decision 0014); a version 3 database is upgraded in
 /// place.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 /// The oldest schema that is upgraded instead of emptied.
 const PROTOCOL_2_SCHEMA: i32 = 3;
 const SCHEMA: &str = "
@@ -37,7 +37,10 @@ CREATE TABLE accounts (
     server_admin INTEGER NOT NULL DEFAULT 0,
     seq INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    quota_bytes INTEGER
+    quota_bytes INTEGER,
+    admin_key TEXT,
+    left_at INTEGER,
+    left_group TEXT
 );
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
@@ -184,11 +187,14 @@ fn account(row: &Row) -> rusqlite::Result<Account> {
         server_admin: row.get(6)?,
         seq: row.get(7)?,
         created_at: row.get(8)?,
+        admin_key: row.get(9)?,
+        left_at: row.get(10)?,
+        left_group: row.get(11)?,
     })
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "id, username, auth_hash, keyring, key_version, admin_device_id, server_admin, seq, created_at";
+const ACCOUNT_COLUMNS: &str = "id, username, auth_hash, keyring, key_version, admin_device_id, \
+     server_admin, seq, created_at, admin_key, left_at, left_group";
 
 fn device(row: &Row) -> rusqlite::Result<Device> {
     Ok(Device {
@@ -250,10 +256,18 @@ impl SqliteStorage {
             ));
         }
         let was_reset = version > 0 && version < PROTOCOL_2_SCHEMA;
-        if version == PROTOCOL_2_SCHEMA {
+        // Version 5 (decision 0021): the administrator key and leaving the server.
+        const V5: &str = "ALTER TABLE accounts ADD COLUMN admin_key TEXT; \
+                          ALTER TABLE accounts ADD COLUMN left_at INTEGER; \
+                          ALTER TABLE accounts ADD COLUMN left_group TEXT;";
+        if version == PROTOCOL_2_SCHEMA || version == 4 {
+            let quota = if version == PROTOCOL_2_SCHEMA {
+                "ALTER TABLE accounts ADD COLUMN quota_bytes INTEGER;"
+            } else {
+                ""
+            };
             conn.execute_batch(&format!(
-                "BEGIN; ALTER TABLE accounts ADD COLUMN quota_bytes INTEGER; \
-                 PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                "BEGIN; {quota} {V5} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .map_err(db)?;
         } else if version < SCHEMA_VERSION {
@@ -377,6 +391,9 @@ impl Storage for SqliteStorage {
                 .map_err(db)?,
             seq: 0,
             created_at: new.now,
+            admin_key: new.admin_key.map(str::to_owned),
+            left_at: None,
+            left_group: None,
         };
         if let Some(invite) = new.invite_hash {
             let used = tx
@@ -392,7 +409,8 @@ impl Storage for SqliteStorage {
         }
         tx.execute(
             &format!(
-                "INSERT INTO accounts ({ACCOUNT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)"
+                "INSERT INTO accounts ({ACCOUNT_COLUMNS}) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, NULL, NULL)"
             ),
             params![
                 account.id,
@@ -402,7 +420,8 @@ impl Storage for SqliteStorage {
                 account.key_version,
                 account.server_admin,
                 account.seq,
-                account.created_at
+                account.created_at,
+                account.admin_key
             ],
         )
         .map_err(db)?;
@@ -431,6 +450,40 @@ impl Storage for SqliteStorage {
                 account,
             )
             .optional()
+        })
+    }
+
+    fn set_admin_key(&self, account_id: &str, admin_key: &str) -> StorageResult<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE accounts SET admin_key = ?2 WHERE id = ?1",
+                params![account_id, admin_key],
+            )
+            .map(|_| ())
+        })
+    }
+
+    fn leave(&self, account_id: &str, group: &str, now: i64) -> StorageResult<Vec<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let blobs = {
+                let mut stmt = tx.prepare("SELECT id FROM blobs WHERE account_id = ?1")?;
+                stmt.query_map([account_id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            tx.execute("DELETE FROM blobs WHERE account_id = ?1", [account_id])?;
+            tx.execute("DELETE FROM records WHERE account_id = ?1", [account_id])?;
+            tx.execute("DELETE FROM pairings WHERE account_id = ?1", [account_id])?;
+            tx.execute(
+                "UPDATE devices SET key_box = NULL, key_box_version = NULL WHERE account_id = ?1",
+                [account_id],
+            )?;
+            tx.execute(
+                "UPDATE accounts SET left_at = ?2, left_group = ?3 WHERE id = ?1",
+                params![account_id, now, group],
+            )?;
+            tx.commit()?;
+            Ok(blobs)
         })
     }
 
@@ -810,6 +863,11 @@ impl Storage for SqliteStorage {
                 "DELETE FROM records WHERE expires_at IS NOT NULL AND expires_at <= ?1",
                 [now],
             )?;
+            // Accounts whose group left the server long enough ago (decision 0021).
+            tx.execute(
+                "DELETE FROM accounts WHERE left_at IS NOT NULL AND left_at <= ?1",
+                [now - super::LEFT_ACCOUNT_DAYS * 24 * 60 * 60 * 1000],
+            )?;
             tx.commit()?;
             Ok(Swept { records, blobs })
         })
@@ -1039,6 +1097,7 @@ mod tests {
             invite_hash: None,
             device: device("laptop", token),
             now: 1,
+            admin_key: None,
         }
     }
 
@@ -1281,7 +1340,10 @@ mod tests {
             s.create_account(&new_account("ann", b"t1")).unwrap();
             s.with(|c| {
                 c.execute_batch(
-                    "ALTER TABLE accounts DROP COLUMN quota_bytes; PRAGMA user_version = 3;",
+                    "ALTER TABLE accounts DROP COLUMN quota_bytes; \
+                     ALTER TABLE accounts DROP COLUMN admin_key; \
+                     ALTER TABLE accounts DROP COLUMN left_at; \
+                     ALTER TABLE accounts DROP COLUMN left_group; PRAGMA user_version = 3;",
                 )
             })
             .unwrap();
