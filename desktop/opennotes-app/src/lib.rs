@@ -171,6 +171,14 @@ pub struct DesktopSettings {
     /// Folders whose subfolders the sidebar shows (folded by default, like on Android).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub expanded_folders: std::collections::BTreeSet<String>,
+    /// Sync directly with the group's devices on the same network (decision 0021, on by
+    /// default).
+    #[serde(default = "default_true")]
+    pub lan_sync: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_theme() -> String {
@@ -188,6 +196,7 @@ impl Default for DesktopSettings {
             theme: default_theme(),
             color_theme: String::new(),
             expanded_folders: Default::default(),
+            lan_sync: true,
         }
     }
 }

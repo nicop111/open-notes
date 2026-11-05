@@ -3,16 +3,28 @@
 //! notification WebSocket open, and pairing a device runs on a third one (it waits for the other
 //! device and for the user's approval). The UI sends commands and receives [`SyncEvent`]s through
 //! a callback (called on those threads – forward it to the UI thread).
+//!
+//! LAN sync (spec/SYNC.md, "LAN sync and local groups", decision 0021): while the device has an
+//! account, a [`LanNode`] listens and mDNS discovery finds the group's other devices. Passes
+//! against LAN hosts run on the worker before the server pass; a save notifies this device's
+//! LAN clients at once.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use opennotes_store::Store;
+use opennotes_sync_client::lan::discovery::Discovery;
+use opennotes_sync_client::lan::{LanConfig, LanEvent, LanNode};
+use opennotes_sync_client::opennotes_sync::keys::public_key_bytes;
 use opennotes_sync_client::opennotes_sync::protocol::StorageResponse;
+use opennotes_sync_client::opennotes_sync::storage::SyncStorage;
 use opennotes_sync_client::pairing::{Cancel, Guest, Host, Shown};
 use opennotes_sync_client::{SyncError, SyncReport, account, events, sync_once};
+
+pub use opennotes_sync_client::lan::{PeerInfo, Role as PeerRole};
 
 pub use opennotes_sync_client::opennotes_sync::pairing::PairingInvite;
 pub use opennotes_sync_client::opennotes_sync::protocol::DeviceInfo;
@@ -24,6 +36,8 @@ use crate::AppPaths;
 const PERIODIC: Duration = Duration::from_secs(5 * 60);
 /// Commands arriving within this time are handled by one pass.
 const COALESCE: Duration = Duration::from_millis(150);
+/// The same while a LAN peer is connected (spec/SYNC.md, "Latency").
+const COALESCE_LAN: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountInfo {
@@ -108,6 +122,8 @@ pub enum SyncEvent {
     },
     /// Answer to [`SyncWorker::download_all_files`]: how many files were downloaded.
     AllFilesDownloaded(Result<usize, String>),
+    /// The devices connected over the local network changed (empty: none, or LAN sync off).
+    Peers(Vec<PeerInfo>),
 }
 
 fn words(passphrase: &opennotes_sync_client::opennotes_sync::keys::Passphrase) -> Vec<String> {
@@ -141,6 +157,12 @@ enum Command {
         id: String,
     },
     DownloadAllFiles,
+    /// A LAN host has changes.
+    LanSync,
+    /// Report the connected LAN peers.
+    ListPeers,
+    /// Turns LAN sync on or off on this device.
+    SetLan(bool),
     Stop,
 }
 
@@ -178,6 +200,10 @@ impl SyncWorker {
             on_event: on_event.clone(),
             listener: None,
             device_name: device_name(),
+            paths: paths.clone(),
+            key: Zeroizing::new(key.to_vec()),
+            lan: None,
+            lan_enabled: true,
         };
         std::thread::Builder::new()
             .name("opennotes-sync".into())
@@ -196,6 +222,11 @@ impl SyncWorker {
     /// Runs a pass soon (e.g. after a local change).
     pub fn sync_now(&self) {
         let _ = self.commands.send(Command::SyncNow);
+    }
+
+    /// Turns sync over the local network on or off (on by default; a device preference).
+    pub fn set_lan_enabled(&self, enabled: bool) {
+        let _ = self.commands.send(Command::SetLan(enabled));
     }
 
     /// Creates an account on `server_url` (this device becomes its admin device) and syncs with
@@ -429,6 +460,18 @@ struct Worker {
     on_event: EventSink,
     listener: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     device_name: String,
+    paths: AppPaths,
+    key: Zeroizing<Vec<u8>>,
+    lan: Option<Lan>,
+    lan_enabled: bool,
+}
+
+/// The running LAN node and discovery.
+struct Lan {
+    node: Arc<LanNode>,
+    _discovery: Option<Discovery>,
+    /// Public keys of the account's devices (from the server); `None` until known.
+    devices: Arc<Mutex<Option<HashSet<[u8; 32]>>>>,
 }
 
 fn now_ms() -> i64 {
@@ -447,6 +490,7 @@ impl Worker {
                     username: account.username,
                 })));
                 self.start_listener();
+                self.start_lan();
                 self.sync();
             }
             _ => (self.on_event)(SyncEvent::Status(SyncStatus::Off)),
@@ -459,8 +503,13 @@ impl Worker {
             };
             match command {
                 Command::SyncNow => {
+                    // Something changed here: LAN clients pull at once.
+                    if let Some(lan) = &self.lan {
+                        lan.node.notify_changed();
+                    }
                     // Coalesce a burst of requests into one pass; keep other commands.
-                    std::thread::sleep(COALESCE);
+                    let lan_peers = self.lan.as_ref().is_some_and(|l| l.node.has_peers());
+                    std::thread::sleep(if lan_peers { COALESCE_LAN } else { COALESCE });
                     let mut later = Vec::new();
                     while let Ok(next) = self.receiver.try_recv() {
                         if !matches!(next, Command::SyncNow) {
@@ -512,6 +561,7 @@ impl Worker {
                     }
                     result => {
                         self.stop_listener();
+                        self.stop_lan();
                         if let Err(e) = result {
                             (self.on_event)(SyncEvent::Status(SyncStatus::Error(e.to_string())));
                         }
@@ -520,6 +570,14 @@ impl Worker {
                     }
                 },
                 Command::ListDevices => self.send_devices(),
+                Command::ListPeers => {
+                    let peers = self
+                        .lan
+                        .as_ref()
+                        .map(|l| l.node.peers())
+                        .unwrap_or_default();
+                    (self.on_event)(SyncEvent::Peers(peers));
+                }
                 Command::Storage => {
                     let usage = account::storage_usage(&self.store).map_err(|e| e.to_string());
                     (self.on_event)(SyncEvent::Storage(usage));
@@ -559,10 +617,28 @@ impl Worker {
                     };
                     (self.on_event)(SyncEvent::AllFilesDownloaded(result));
                 }
+                Command::LanSync => {
+                    let mut later = Vec::new();
+                    while let Ok(next) = self.receiver.try_recv() {
+                        if !matches!(next, Command::LanSync) {
+                            later.push(next);
+                        }
+                    }
+                    self.lan_sync();
+                    for command in later {
+                        let _ = self.commands.send(command);
+                    }
+                }
+                Command::SetLan(enabled) => {
+                    self.lan_enabled = enabled;
+                    self.stop_lan();
+                    self.start_lan();
+                }
                 Command::Stop => break,
             }
         }
         self.stop_listener();
+        self.stop_lan();
     }
 
     /// Answers an account action with the devices, or with why it failed.
@@ -584,6 +660,8 @@ impl Worker {
                 }
                 self.stop_listener();
                 self.start_listener();
+                self.stop_lan();
+                self.start_lan();
                 self.sync();
             }
             Err(e) => (self.on_event)(SyncEvent::AccountFailed(e.to_string())),
@@ -592,18 +670,141 @@ impl Worker {
 
     fn send_devices(&self) {
         let devices = account::devices(&self.store).map_err(|e| e.to_string());
+        if let (Ok(list), Some(lan)) = (&devices, &self.lan) {
+            *lan.devices.lock().unwrap_or_else(|p| p.into_inner()) = Some(
+                list.iter()
+                    .filter_map(|d| public_key_bytes(&d.public_key).ok())
+                    .collect(),
+            );
+        }
         (self.on_event)(SyncEvent::Devices(devices));
+    }
+
+    /// Starts the LAN node and discovery (if LAN sync is on and the device has an account).
+    fn start_lan(&mut self) {
+        if self.lan.is_some() || !self.lan_enabled {
+            return;
+        }
+        let Ok(Some(account)) = self.store.sync_account() else {
+            return;
+        };
+        let Ok(keyring) = account.keyring() else {
+            return;
+        };
+        let devices: Arc<Mutex<Option<HashSet<[u8; 32]>>>> = Arc::default();
+        let allowed = devices.clone();
+        let (dir, key) = (self.paths.data_dir.clone(), self.key.clone());
+        let commands = Mutex::new(self.commands.clone());
+        let on_event = self.on_event.clone();
+        let started = LanNode::start(
+            Box::new(move || {
+                Store::open(&dir, &key)
+                    .map(|s| Box::new(s) as Box<dyn SyncStorage + Send>)
+                    .map_err(|e| SyncError::Core(opennotes_core::Error::Io(e.to_string())))
+            }),
+            LanConfig {
+                device_name: self.device_name.clone(),
+                // Server accounts: the server's device list (a removed device still knows the
+                // key until it is regenerated). Until the list is known, the key alone decides.
+                authorize: Box::new(move |peer| {
+                    allowed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                        .is_none_or(|keys| keys.contains(peer))
+                }),
+                events: Box::new(move |event| {
+                    let commands = commands.lock().unwrap_or_else(|p| p.into_inner());
+                    match event {
+                        LanEvent::HostChanged { .. } => {
+                            let _ = commands.send(Command::LanSync);
+                        }
+                        LanEvent::Written { records } => {
+                            on_event(SyncEvent::Finished(SyncReport {
+                                changed: records,
+                                ..SyncReport::default()
+                            }));
+                            // On to the server (and this device's own hosts).
+                            let _ = commands.send(Command::SyncNow);
+                        }
+                        LanEvent::PeersChanged => {
+                            let _ = commands.send(Command::ListPeers);
+                        }
+                    }
+                }),
+            },
+        );
+        let node = match started {
+            Ok(node) => Arc::new(node),
+            Err(e) => {
+                log::warn!("LAN sync could not start: {e}");
+                return;
+            }
+        };
+        let weak: Weak<LanNode> = Arc::downgrade(&node);
+        let discovery = Discovery::start(keyring, node.port(), move |addr| {
+            if let Some(node) = weak.upgrade() {
+                node.connect(addr);
+            }
+        })
+        .map_err(|e| log::warn!("LAN discovery could not start: {e}"))
+        .ok();
+        self.lan = Some(Lan {
+            node,
+            _discovery: discovery,
+            devices,
+        });
+        if !account.server_url.is_empty() {
+            // Fills the list of allowed devices.
+            let _ = self.commands.send(Command::ListDevices);
+        }
+    }
+
+    fn stop_lan(&mut self) {
+        if let Some(lan) = self.lan.take() {
+            lan.node.stop();
+            (self.on_event)(SyncEvent::Peers(Vec::new()));
+        }
+    }
+
+    /// Runs passes against the LAN hosts.
+    fn lan_sync(&mut self) {
+        let Some(lan) = &self.lan else {
+            return;
+        };
+        let node = lan.node.clone();
+        for (peer, result) in node.sync_hosts(&mut self.store) {
+            match result {
+                Ok(report) => {
+                    for problem in &report.problems {
+                        log::warn!("LAN sync with {peer}: {problem}");
+                    }
+                    if !report.changed.is_empty() {
+                        (self.on_event)(SyncEvent::Finished(report));
+                    }
+                }
+                Err(e) => log::info!("LAN sync with {peer}: {e}"),
+            }
+        }
     }
 
     fn sync(&mut self) {
         if !matches!(self.store.sync_account(), Ok(Some(_))) {
             return;
         }
+        // The LAN first: it is the fast path (spec/SYNC.md, "Latency").
+        self.lan_sync();
         (self.on_event)(SyncEvent::Status(SyncStatus::Syncing));
         let status = match sync_once(&mut self.store) {
             Ok(report) => {
                 for problem in &report.problems {
                     log::warn!("sync: {problem}");
+                }
+                if !report.changed.is_empty()
+                    && let Some(lan) = &self.lan
+                {
+                    // Changes from the server: LAN clients pull them from here at once.
+                    lan.node.notify_changed();
                 }
                 let full = report.storage_full;
                 (self.on_event)(SyncEvent::Finished(report));
@@ -619,6 +820,7 @@ impl Worker {
             }
             Err(SyncError::Removed) => {
                 self.stop_listener();
+                self.stop_lan();
                 (self.on_event)(SyncEvent::Status(SyncStatus::Removed));
                 (self.on_event)(SyncEvent::Account(None));
                 SyncStatus::Removed

@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 opennotes-core = { workspace = true, features = ["fs"] }
 opennotes-store.workspace = true
-opennotes-sync-client.workspace = true
+opennotes-sync-client = { workspace = true, features = ["mdns"] }
 log = "0.4"
 serde.workspace = true
 serde_json.workspace = true

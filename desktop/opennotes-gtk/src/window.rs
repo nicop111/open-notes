@@ -25,6 +25,8 @@ use crate::file_preview::{self, Fetched, FileInfo};
 use crate::images::{ImageLoader, ImageSize, decode_pixbuf};
 
 const SAVE_DELAY_MS: u64 = 400;
+/// Save interval while typing with a LAN peer connected.
+const LAN_SAVE_INTERVAL_MS: u64 = 150;
 
 type WindowAction = Box<dyn Fn(&Rc<Window>)>;
 /// Work that runs once, later (e.g. after every file was downloaded).
@@ -102,6 +104,10 @@ pub struct Window {
     current: RefCell<Option<String>>,
     save_generation: Cell<u32>,
     dirty: Cell<bool>,
+    /// A throttled save is scheduled (while LAN peers are connected).
+    save_pending: Cell<bool>,
+    /// Devices connected over the local network (decision 0021).
+    lan_peers: RefCell<Vec<opennotes_app::sync::PeerInfo>>,
     /// Deleted attachments undo brought back, and their copies (`Store::revive_attachments`).
     revived: RefCell<HashMap<String, String>>,
     /// Whether leftovers were swept this run (once, after the first complete sync pass).
@@ -727,6 +733,8 @@ impl Window {
             current: RefCell::new(None),
             save_generation: Cell::new(0),
             dirty: Cell::new(false),
+            save_pending: Cell::new(false),
+            lan_peers: RefCell::default(),
             revived: RefCell::new(HashMap::new()),
             swept: Cell::new(false),
             pending_files: RefCell::new(HashMap::new()),
@@ -3053,6 +3061,21 @@ impl Window {
     }
 
     /// Changes and saves the preferences.
+    /// Sync over the local network (a device preference, decision 0021).
+    pub fn lan_enabled(&self) -> bool {
+        self.prefs.borrow().lan_sync
+    }
+
+    pub fn set_lan_enabled(&self, enabled: bool) {
+        self.update_prefs(|p| p.lan_sync = enabled);
+        self.with_sync(|s| s.set_lan_enabled(enabled));
+    }
+
+    /// The devices connected over the local network.
+    pub fn lan_peers(&self) -> Vec<opennotes_app::sync::PeerInfo> {
+        self.lan_peers.borrow().clone()
+    }
+
     fn update_prefs(&self, change: impl FnOnce(&mut DesktopSettings)) {
         change(&mut self.prefs.borrow_mut());
         let prefs = self.prefs.borrow().clone();
@@ -3457,6 +3480,24 @@ impl Window {
 
     fn schedule_save(self: &Rc<Self>) {
         self.dirty.set(true);
+        if !self.lan_peers.borrow().is_empty() {
+            // A device on the same network: save (and send) at most every 150 ms while typing
+            // instead of 400 ms after the last keystroke (spec/SYNC.md, "Latency").
+            if self.save_pending.replace(true) {
+                return;
+            }
+            let this = Rc::downgrade(self);
+            glib::timeout_add_local_once(
+                std::time::Duration::from_millis(LAN_SAVE_INTERVAL_MS),
+                move || {
+                    if let Some(this) = this.upgrade() {
+                        this.save_pending.set(false);
+                        this.save_now();
+                    }
+                },
+            );
+            return;
+        }
         let generation = self.save_generation.get().wrapping_add(1);
         self.save_generation.set(generation);
         let this = Rc::downgrade(self);
@@ -4807,7 +4848,12 @@ impl Window {
             let _ = sender.send_blocking(event);
         });
         match worker {
-            Ok(worker) => *self.sync.borrow_mut() = Some(worker),
+            Ok(worker) => {
+                if !self.prefs.borrow().lan_sync {
+                    worker.set_lan_enabled(false);
+                }
+                *self.sync.borrow_mut() = Some(worker);
+            }
             Err(e) => return self.toast(&format!("Sync is unavailable: {e}")),
         }
         let this = Rc::downgrade(self);
@@ -4927,6 +4973,12 @@ impl Window {
                 if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
                     dialog.set_devices(&devices);
                 }
+            }
+            SyncEvent::Peers(peers) => {
+                if let Some(dialog) = self.sync_dialog.borrow().as_ref() {
+                    dialog.set_peers(&peers);
+                }
+                *self.lan_peers.borrow_mut() = peers;
             }
             SyncEvent::Storage(usage) => {
                 if let Some(dialog) = self.sync_dialog.borrow().as_ref() {

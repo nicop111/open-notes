@@ -159,6 +159,9 @@ pub struct SyncDialog {
     status_row: Option<adw::ActionRow>,
     devices: Option<adw::PreferencesGroup>,
     device_rows: RefCell<Vec<adw::ActionRow>>,
+    /// "Local Network": the switch and the devices connected directly (decision 0021).
+    lan: Option<adw::PreferencesGroup>,
+    lan_rows: RefCell<Vec<adw::ActionRow>>,
     /// This device is the admin device (from the last device list).
     admin: Cell<bool>,
     admin_group: Option<adw::PreferencesGroup>,
@@ -329,6 +332,7 @@ impl SyncDialog {
         let mut admin_group = None;
         let mut storage = None;
         let mut fields = None;
+        let mut lan = None;
         if signed_in {
             let account = account.expect("signed in");
             let group = adw::PreferencesGroup::builder()
@@ -360,6 +364,23 @@ impl SyncDialog {
                     .build(),
             );
             content.append(devices.as_ref().unwrap());
+            let group = adw::PreferencesGroup::builder()
+                .title("Local Network")
+                .description("Devices on the same network sync directly with each other – fast, and also without the server. Everything stays end-to-end encrypted.")
+                .build();
+            let switch = adw::SwitchRow::builder()
+                .title("Sync Over the Local Network")
+                .active(window.lan_enabled())
+                .build();
+            let weak_window = Rc::downgrade(window);
+            switch.connect_active_notify(move |row| {
+                if let Some(window) = weak_window.upgrade() {
+                    window.set_lan_enabled(row.is_active());
+                }
+            });
+            group.add(&switch);
+            content.append(&group);
+            lan = Some(group);
             admin_group = Some(adw::PreferencesGroup::builder().title("Security").build());
             storage = Some(
                 adw::PreferencesGroup::builder()
@@ -401,6 +422,8 @@ impl SyncDialog {
             status_row,
             devices,
             device_rows: RefCell::default(),
+            lan,
+            lan_rows: RefCell::default(),
             admin: Cell::new(false),
             admin_group,
             admin_rows: RefCell::default(),
@@ -423,6 +446,7 @@ impl SyncDialog {
         content.append(&buttons);
         this.nav.add(&page("Sync", &content));
         this.set_devices(&Ok(Vec::new()));
+        this.set_peers(&window.lan_peers());
         let weak = Rc::downgrade(&this);
         this.nav.connect_popped(move |_, popped| {
             // Leaving a waiting page cancels its pairing.
@@ -1317,6 +1341,43 @@ impl SyncDialog {
                 child = c.next_sibling();
                 stack.push(c);
             }
+        }
+    }
+
+    /// The devices connected over the local network.
+    pub fn set_peers(&self, peers: &[opennotes_app::sync::PeerInfo]) {
+        let Some(group) = &self.lan else { return };
+        for row in self.lan_rows.borrow_mut().drain(..) {
+            group.remove(&row);
+        }
+        let rows: Vec<adw::ActionRow> = if peers.is_empty() {
+            vec![
+                adw::ActionRow::builder()
+                    .title("No other devices found on this network")
+                    .subtitle("Some networks (hotels, guest WiFi, many offices) don’t let devices see each other – a phone hotspot or the server work there.")
+                    .build(),
+            ]
+        } else {
+            peers
+                .iter()
+                .map(|peer| {
+                    let row = adw::ActionRow::builder()
+                        .title(&peer.name)
+                        .subtitle("Connected – syncing directly")
+                        .build();
+                    let icon = if peer.name.starts_with("Open Notes on") {
+                        "computer-symbolic"
+                    } else {
+                        "phone-symbolic"
+                    };
+                    row.add_prefix(&gtk::Image::from_icon_name(icon));
+                    row
+                })
+                .collect()
+        };
+        for row in rows {
+            group.add(&row);
+            self.lan_rows.borrow_mut().push(row);
         }
     }
 
