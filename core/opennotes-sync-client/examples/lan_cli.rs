@@ -4,6 +4,7 @@
 //! ```text
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> join "<QR payload>" [host:port]
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> add "Title\nline 2"
+//! cargo run -p opennotes-sync-client --example lan_cli -- <dir> image <file.png> "Title"
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> sync <host:port> [seconds]
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> serve <seconds>
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> list | devices
@@ -16,6 +17,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use opennotes_core::model::AttachmentBlock;
 use opennotes_core::{NoteDocument, crypto};
 use opennotes_store::{NoteFilter, Store, SyncStorage};
 use opennotes_sync::pairing::LanInvite;
@@ -69,6 +71,30 @@ fn main() {
             store
                 .create_note(None, &NoteDocument::from_plain_text(&text))
                 .unwrap();
+        }
+        "image" => {
+            // A note with one image (PNG or JPEG), like inserting a picture.
+            let bytes = std::fs::read(&args[2]).unwrap();
+            let mime = if args[2].ends_with(".png") {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            let title = args.get(3).cloned().unwrap_or_else(|| "Image".into());
+            let note = store
+                .create_note(None, &NoteDocument::from_plain_text(&title))
+                .unwrap();
+            let attachment = store
+                .add_attachment(&note, &bytes, mime, &args[2], None, None)
+                .unwrap();
+            let mut document = store.document(&note).unwrap();
+            document
+                .blocks
+                .push(opennotes_core::Block::Attachment(AttachmentBlock::new(
+                    attachment.id.clone(),
+                )));
+            store.save_document(&note, &document).unwrap();
+            println!("note {note}, image {}", attachment.id);
         }
         "devices" => {
             for d in group::devices(&store).unwrap() {

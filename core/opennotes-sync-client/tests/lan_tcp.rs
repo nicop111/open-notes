@@ -176,6 +176,29 @@ fn devices_sync_over_tcp_with_notifications() {
     let latency = start.elapsed();
     assert_eq!(texts(&client.store, &on_host), ["From the phone"]);
     assert!(latency < Duration::from_millis(500), "took {latency:?}");
+
+    // Host → client: an image (the client downloads it in its pass).
+    let photo = host
+        .store
+        .add_attachment(
+            &on_host,
+            &vec![9u8; 5 * 1024 * 1024 + 17],
+            "image/jpeg",
+            "photo.jpg",
+            Some(4),
+            Some(3),
+        )
+        .unwrap();
+    host.node.notify_changed();
+    sync(&mut client);
+    assert_eq!(
+        client
+            .store
+            .attachment_bytes(&photo.id)
+            .unwrap()
+            .map(|b| b.len()),
+        Some(5 * 1024 * 1024 + 17)
+    );
     let _ = (&client.dir, &client.data_key, &host.dir, &host.data_key);
 }
 
