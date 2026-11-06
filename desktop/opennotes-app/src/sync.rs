@@ -239,6 +239,7 @@ impl SyncWorker {
             key: Zeroizing::new(key.to_vec()),
             lan: None,
             lan_enabled: true,
+            retry_at: None,
         };
         std::thread::Builder::new()
             .name("opennotes-sync".into())
@@ -689,6 +690,8 @@ struct Worker {
     key: Zeroizing<Vec<u8>>,
     lan: Option<Lan>,
     lan_enabled: bool,
+    /// Changes from nearby devices wait before going to the server: a pass at this time.
+    retry_at: Option<std::time::Instant>,
 }
 
 /// The running LAN node and discovery.
@@ -718,9 +721,17 @@ impl Worker {
             _ => (self.on_event)(SyncEvent::Status(SyncStatus::Off)),
         }
         loop {
-            let command = match self.receiver.recv_timeout(PERIODIC) {
+            let timeout = self.retry_at.map_or(PERIODIC, |at| {
+                at.saturating_duration_since(std::time::Instant::now())
+                    .min(PERIODIC)
+            });
+            let command = match self.receiver.recv_timeout(timeout) {
                 Ok(c) => c,
-                Err(mpsc::RecvTimeoutError::Timeout) => Command::SyncNow,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // The pass sets a new retry time if changes still wait.
+                    self.retry_at = None;
+                    Command::SyncNow
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             match command {
@@ -1137,6 +1148,11 @@ impl Worker {
         (self.on_event)(SyncEvent::Status(SyncStatus::Syncing));
         let status = match sync_once(&mut self.store) {
             Ok(report) => {
+                // Changes from nearby devices that wait for their own device's upload.
+                self.retry_at = report.retry_in_ms.map(|ms| {
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis(ms.max(0) as u64 + 50)
+                });
                 for problem in &report.problems {
                     log::warn!("sync: {problem}");
                 }
