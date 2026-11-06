@@ -198,17 +198,41 @@ fun SyncScreen(onBack: () -> Unit) {
         toMain(e.friendly())
     }
 
-    /** The action waiting for the local network permission. */
+    /** The action waiting for the local network permission; [pendingLan]: for LAN sync, not a server. */
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingLan by remember { mutableStateOf(false) }
     val localNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val action = pendingAction
         pendingAction = null
         if (granted) {
+            // The LAN session may have started without it: announce and connect again.
+            sync.restartLanSession()
             action?.invoke()
         } else {
-            error = "Open Notes needs the “Nearby devices” permission to reach a server on your local network. " +
-                "Allow it in the app's settings, or use a server on the internet."
+            error = if (pendingLan) {
+                "Open Notes needs the “Nearby devices” permission to sync with your devices on this network. " +
+                    "Allow it in the app's settings."
+            } else {
+                "Open Notes needs the “Nearby devices” permission to reach a server on your local network. " +
+                    "Allow it in the app's settings, or use a server on the internet."
+            }
         }
+    }
+
+    // In a group without the permission (fresh install, revoked): ask when the screen opens.
+    LaunchedEffect(account != null) {
+        if (account != null && needsLocalNetworkPermission(context)) {
+            pendingLan = true
+            localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+    }
+
+    /** Runs [action] after the local network permission (Android 17), needed for LAN sync and pairing. */
+    fun withLocalNetwork(action: () -> Unit) {
+        if (!needsLocalNetworkPermission(context)) return action()
+        pendingLan = true
+        pendingAction = action
+        localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
     }
 
     /** Runs [action] with server and username filled in, after the local network permission. */
@@ -224,6 +248,7 @@ fun SyncScreen(onBack: () -> Unit) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
             PackageManager.PERMISSION_GRANTED
         if (!needed) return action(s, u)
+        pendingLan = false
         pendingAction = { action(s, u) }
         localNetwork.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
     }
@@ -259,7 +284,7 @@ fun SyncScreen(onBack: () -> Unit) {
     }
 
     /** Member of a local group adds a device over the LAN. */
-    fun lanMemberPairing(start: suspend () -> LanPairingMember) {
+    fun lanMemberPairing(start: suspend () -> LanPairingMember): Unit = withLocalNetwork {
         page = SyncPage.Pairing("Add a device")
         waitingFor = "Waiting for the new device on this network…"
         job = scope.launch {
@@ -273,7 +298,7 @@ fun SyncScreen(onBack: () -> Unit) {
     }
 
     /** New phone joins a local group nearby. */
-    fun lanJoinPairing(start: suspend () -> Unit) {
+    fun lanJoinPairing(start: suspend () -> Unit): Unit = withLocalNetwork {
         page = SyncPage.Pairing("Join")
         waitingFor = "Waiting for the other device…"
         job = scope.launch {
@@ -386,6 +411,9 @@ fun SyncScreen(onBack: () -> Unit) {
                         onUseServer = { error = null; page = SyncPage.ConnectServer },
                         onLeaveServer = { error = null; page = SyncPage.LeaveServer },
                         onNewPassphrase = { page = SyncPage.NewPassphrase(it, regenerated = true) },
+                        onLanEnabled = { on ->
+                            if (on) withLocalNetwork { scope.launch { sync.setLanEnabled(true) } } else scope.launch { sync.setLanEnabled(false) }
+                        },
                         onTakeOver = { error = null; page = SyncPage.Passphrase(takeover = true) },
                         onHandOver = { error = null; page = SyncPage.HandOver(it) },
                         onRegenerate = {
@@ -414,12 +442,14 @@ fun SyncScreen(onBack: () -> Unit) {
                         onPassphrase = { withServer { _, _ -> page = SyncPage.Passphrase(takeover = false) } },
                         onCreate = { withServer { _, _ -> page = SyncPage.Create } },
                         onCreateLocal = {
-                            busy = true
-                            scope.launch {
-                                runCatching { sync.createLocalGroup() }
-                                    .onSuccess { page = SyncPage.NewPassphrase(it, regenerated = false) }
-                                    .onFailure { error = it.friendly() }
-                                busy = false
+                            withLocalNetwork {
+                                busy = true
+                                scope.launch {
+                                    runCatching { sync.createLocalGroup() }
+                                        .onSuccess { page = SyncPage.NewPassphrase(it, regenerated = false) }
+                                        .onFailure { error = it.friendly() }
+                                    busy = false
+                                }
                             }
                         },
                         onLanEnter = { error = null; page = SyncPage.EnterCode(signedIn = false, lan = true) },
@@ -611,6 +641,11 @@ private fun Throwable.friendly(): String = when (this) {
     is SyncException.PairingGone -> "The code was cancelled or has expired."
     else -> message ?: toString()
 }
+
+/** Android 17 asks before apps reach devices on the local network: LAN sync and pairing need it. */
+internal fun needsLocalNetworkPermission(context: android.content.Context): Boolean =
+    Build.VERSION.SDK_INT >= 37 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 
 /**
  * Whether [server] is on the local network (private or link-local address, `.local`/`.lan`
@@ -942,6 +977,7 @@ private fun AccountSection(
     onUseServer: () -> Unit,
     onLeaveServer: () -> Unit,
     onNewPassphrase: (List<String>) -> Unit,
+    onLanEnabled: (Boolean) -> Unit,
 ) {
     val local = account.local
     val peers by sync.peers.collectAsStateWithLifecycle()
@@ -1064,7 +1100,7 @@ private fun AccountSection(
         if (!local) {
             Row(
                 Modifier.fillMaxWidth()
-                    .toggleable(deviceSettings?.lanSync != false, onValueChange = { on -> scope.launch { sync.setLanEnabled(on) } }, role = Role.Switch)
+                    .toggleable(deviceSettings?.lanSync != false, onValueChange = onLanEnabled, role = Role.Switch)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

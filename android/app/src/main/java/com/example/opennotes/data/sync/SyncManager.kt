@@ -279,6 +279,9 @@ class SyncManager(
         }
     }
 
+    /** Starts the LAN session again, e.g. after the local network permission was granted. */
+    fun restartLanSession() = restartLan()
+
     private fun restartLan() {
         scope.launch(Dispatchers.IO) {
             lan.stop()
