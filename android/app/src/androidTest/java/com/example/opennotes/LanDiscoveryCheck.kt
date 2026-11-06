@@ -82,4 +82,24 @@ class LanDiscoveryCheck {
         withContext(Dispatchers.IO) { lan.stop() }
         relay.close()
     }
+
+    /** A device showing a pairing code is found by the typed-code search, with a LAN address. */
+    @Test
+    fun findsAnOpenPairingNearby(): Unit = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("lan") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as OpenNotesApp
+        app.startState.first { it is StartState.Ready }
+        val lan = app.container.sync.lan
+        val port = ServerSocket(0)
+        lan.announcePairing(port.localPort, "00112233445566778899aabbccddeeff", "Laptop showing a code")
+        val found = withContext(Dispatchers.IO) { lan.findPairings(6000) }
+        lan.stopAnnouncingPairing()
+        port.close()
+        println("open pairings: $found")
+        val pairing = found.single { it.pairingId == "00112233445566778899aabbccddeeff" }
+        assertTrue(pairing.name == "Laptop showing a code" && pairing.port == port.localPort)
+        assertTrue("a LAN address, not loopback: ${pairing.host}", !pairing.host.startsWith("127."))
+    }
 }
