@@ -203,17 +203,22 @@ pub fn find_pairings(wait: Duration) -> Result<Vec<FoundPairing>> {
         ) else {
             continue;
         };
-        // A LAN address first: loopback only reaches a device on this very machine.
+        // A LAN address first: loopback only reaches a device on this very machine. Later
+        // resolutions may bring more addresses.
         let mut addresses: Vec<_> = service.get_addresses_v4().into_iter().collect();
         addresses.sort_by_key(|ip| ip.is_loopback());
-        if let Some(ip) = addresses.into_iter().next()
-            && !found.iter().any(|f| f.pairing_id == id)
-        {
-            found.push(FoundPairing {
+        let Some(ip) = addresses.into_iter().next() else {
+            continue;
+        };
+        let addr = SocketAddr::new(IpAddr::V4(ip), service.port);
+        match found.iter_mut().find(|f| f.pairing_id == id) {
+            Some(known) if known.addr.ip().is_loopback() && !ip.is_loopback() => known.addr = addr,
+            Some(_) => {}
+            None => found.push(FoundPairing {
                 name: name.to_owned(),
                 pairing_id: id.to_owned(),
-                addr: SocketAddr::new(IpAddr::V4(ip), service.port),
-            });
+                addr,
+            }),
         }
     }
     let _ = daemon.shutdown();

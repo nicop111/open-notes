@@ -134,6 +134,14 @@ Not yet: editing smart folders, image captions.
   dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
       target/debug/examples/sync_tour <screenshot dir>
   ```
+- LAN sync in the real window (decision 0021): it starts a local group and shows a code, a
+  headless second device finds the pairing by mDNS on this machine's network, joins, and both
+  sync notes in both directions without a server:
+
+  ```bash
+  dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 -- \
+      target/debug/examples/lan_tour <screenshot dir>
+  ```
 - Visual smoke test of the real window in a headless compositor (no system keyring used):
 
   ```bash

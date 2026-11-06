@@ -88,6 +88,9 @@ struct Inner {
     links: Mutex<HashMap<String, Link>>,
     /// Addresses this node connected to, by the peer's key (to skip them while connected).
     dialed: Mutex<HashMap<SocketAddr, String>>,
+    /// Peers this node is dialing right now (discovery reports a peer under several
+    /// addresses: one connection per peer, never a second from the same side).
+    dialing: Mutex<std::collections::HashSet<String>>,
     /// A storage connection for notifications.
     notify_store: Mutex<Option<Box<dyn SyncStorage + Send>>>,
     stop: AtomicBool,
@@ -129,6 +132,7 @@ impl LanNode {
             config,
             links: Mutex::new(HashMap::new()),
             dialed: Mutex::new(HashMap::new()),
+            dialing: Mutex::default(),
             notify_store: Mutex::new(Some(store)),
             stop: AtomicBool::new(false),
             port,
@@ -361,8 +365,20 @@ fn dial(inner: &Arc<Inner>, addr: SocketAddr) -> Result<()> {
         .dialed
         .lock()
         .expect("not poisoned")
-        .insert(addr, peer);
-    established(inner, conn, true)
+        .insert(addr, peer.clone());
+    {
+        // Already connected or connecting to this peer (another of its addresses): drop this
+        // one before `hello`, so the other side never takes it.
+        let links = inner.links.lock().expect("not poisoned");
+        let mut dialing = inner.dialing.lock().expect("not poisoned");
+        if links.contains_key(&peer) || !dialing.insert(peer.clone()) {
+            conn.close();
+            return Ok(());
+        }
+    }
+    let result = established(inner, conn, true);
+    inner.dialing.lock().expect("not poisoned").remove(&peer);
+    result
 }
 
 fn answer(inner: &Arc<Inner>, stream: TcpStream) -> Result<()> {

@@ -175,6 +175,8 @@ pub struct SyncDialog {
     others: RefCell<Vec<DeviceInfo>>,
     /// The page showing a pairing code, while one runs.
     pairing: RefCell<Option<PairingPage>>,
+    /// The open "Add …?" question, closed when the pairing ends another way.
+    confirm: RefCell<Option<adw::AlertDialog>>,
     /// A passphrase is on screen: the dialog must not close until it was confirmed.
     showing_passphrase: Cell<bool>,
     /// Server and username typed on the first page (not signed in).
@@ -447,6 +449,7 @@ impl SyncDialog {
             storage_rows: RefCell::default(),
             others: RefCell::default(),
             pairing: RefCell::default(),
+            confirm: RefCell::default(),
             showing_passphrase: Cell::new(false),
             fields,
             last_code: RefCell::default(),
@@ -1277,8 +1280,12 @@ impl SyncDialog {
                     }
                 });
                 confirm.present(Some(&self.dialog));
+                *self.confirm.borrow_mut() = Some(confirm);
             }
             PairingEvent::Done => {
+                if let Some(confirm) = self.confirm.borrow_mut().take() {
+                    confirm.force_close();
+                }
                 self.pairing.borrow_mut().take();
                 self.set_busy(false);
                 // The new side closes with the account event; the signed-in side goes back.
@@ -1288,6 +1295,9 @@ impl SyncDialog {
                 self.toast("The device was added");
             }
             PairingEvent::Failed(message) => {
+                if let Some(confirm) = self.confirm.borrow_mut().take() {
+                    confirm.force_close();
+                }
                 self.pairing.borrow_mut().take();
                 while self.nav.navigation_stack().n_items() > 1 {
                     self.nav.pop();

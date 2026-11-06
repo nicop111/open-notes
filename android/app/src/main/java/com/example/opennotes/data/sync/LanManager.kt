@@ -187,7 +187,7 @@ class LanManager(
                 val tag = resolved.attributes["g"]?.toString(Charsets.UTF_8) ?: return
                 if (!lanTagMatches(store, tag)) return
                 val port = resolved.port
-                resolved.hostAddresses.filterIsInstance<Inet4Address>().forEach { address ->
+                resolved.hostAddresses.filterIsInstance<Inet4Address>().sortedBy { it.isLoopbackAddress }.forEach { address ->
                     session?.connect(address.hostAddress ?: return@forEach, port.toUShort())
                 }
             }
@@ -250,8 +250,9 @@ class LanManager(
                     override fun onServiceUpdated(resolved: NsdServiceInfo) {
                         val id = resolved.attributes["p"]?.toString(Charsets.UTF_8) ?: return
                         val name = resolved.attributes["n"]?.toString(Charsets.UTF_8) ?: return
+                        // A LAN address first: loopback only reaches this phone itself.
                         val host = resolved.hostAddresses.filterIsInstance<Inet4Address>()
-                            .firstOrNull()?.hostAddress ?: return
+                            .sortedBy { it.isLoopbackAddress }.firstOrNull()?.hostAddress ?: return
                         found[id] = OpenPairing(name, id, host, resolved.port)
                     }
                 }
