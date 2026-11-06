@@ -56,7 +56,9 @@ pub enum SyncError {
 impl From<client::SyncError> for SyncError {
     fn from(e: client::SyncError) -> Self {
         match e {
-            client::SyncError::Network(details) => SyncError::Network { details },
+            client::SyncError::Network(details) | client::SyncError::Lan(details) => {
+                SyncError::Network { details }
+            }
             client::SyncError::Unauthorized => SyncError::Unauthorized,
             client::SyncError::WrongCredentials => SyncError::WrongCredentials,
             e @ client::SyncError::AdminDevice(_) => SyncError::AdminDevice {

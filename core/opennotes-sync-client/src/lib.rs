@@ -38,6 +38,8 @@ pub use opennotes_sync;
 pub enum SyncError {
     /// No connection to the server (offline, DNS, TLS, timeout).
     Network(String),
+    /// LAN pairing: the other device can't be reached or isn't found (shown as it is).
+    Lan(String),
     /// The token is invalid or was revoked: log in again.
     Unauthorized,
     /// Wrong username or passphrase (login, admin takeover).
@@ -71,6 +73,7 @@ impl std::fmt::Display for SyncError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SyncError::Network(e) => write!(f, "cannot reach the server: {e}"),
+            SyncError::Lan(e) => write!(f, "{e}"),
             SyncError::Unauthorized => write!(f, "this device was logged out, please log in again"),
             SyncError::WrongCredentials => write!(f, "wrong username or passphrase"),
             SyncError::AdminDevice(message) if message.is_empty() => {

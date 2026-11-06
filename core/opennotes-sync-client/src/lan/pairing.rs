@@ -188,7 +188,7 @@ pub fn unreachable(addr: SocketAddr, e: std::io::Error) -> String {
 /// Connects to the device showing the code.
 pub fn connect(addr: SocketAddr) -> Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| net(unreachable(addr, e)))?;
+        .map_err(|e| SyncError::Lan(unreachable(addr, e)))?;
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(net)?;

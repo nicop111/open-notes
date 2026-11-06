@@ -655,11 +655,11 @@ fn only_pairing()
 -> opennotes_sync_client::Result<opennotes_sync_client::lan::discovery::FoundPairing> {
     let mut found = find_pairings(Duration::from_secs(3))?;
     match found.len() {
-        0 => Err(SyncError::Network(
+        0 => Err(SyncError::Lan(
             "no device nearby shows a code – are both on the same network?".into(),
         )),
         1 => Ok(found.remove(0)),
-        _ => Err(SyncError::Network(
+        _ => Err(SyncError::Lan(
             "several devices nearby show a code – scan the QR code instead".into(),
         )),
     }
