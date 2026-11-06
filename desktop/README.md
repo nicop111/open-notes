@@ -105,6 +105,14 @@ on the same network find each other via mDNS and sync directly, end-to-end encry
 later ("Use a Server") and a server group can stop using it again. Server accounts sync over the
 local network too (Local Network switch, on by default).
 
+*Firewall:* LAN sync uses TCP ports 47820 (sync) and 47821 (pairing) and UDP 5353 (mDNS). If a
+firewall drops incoming connections (e.g. ufw on Ubuntu), other devices can't reach this
+computer; allow Open Notes once – it holds on every network: `sudo ufw allow "Open Notes"`
+(firewalld: `sudo firewall-cmd --permanent --add-service=open-notes && sudo firewall-cmd
+--reload`). The `.deb` installs both profiles; nothing is opened automatically. Without the
+package: `sudo ufw allow 47820:47821/tcp && sudo ufw allow 5353/udp`. The pairing page shows the
+command when nobody connects within 15 s.
+
 **Sync** (Settings → Sync): create an account on an Open Notes server
 ([server/README.md](../server/README.md)) – you get a recovery passphrase of 12 words, shown
 once – or add this computer to an account: type the code a synced device shows, show a code
