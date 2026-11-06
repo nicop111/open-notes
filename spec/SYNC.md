@@ -654,6 +654,15 @@ remote:
 - Server and peer passes run independently on the same storage. Compare-and-swap on local
   revisions (`write_record` with the expected revision) keeps them and the UI safe from each
   other, as today.
+- **Uploads of changes from nearby devices wait.** A change that arrived from a peer and was
+  written unchanged (not merged with edits of this device) is still dirty for the server, but
+  a server pass skips it for a while: the device that made it uploads it itself, and the next
+  pull then marks it synced here – no second upload, which matters for files. The wait is
+  **2 s, plus 1 s per 2 MB** of the record's file (attachments, file clips), **at most 20 s**.
+  After it, the change goes out like any other (its device may have gone offline). An edit on
+  this device ends the wait at once. The engine reports the earliest end of a wait
+  (`retryInMs`), and the app runs a pass then. Clients may keep the waits in memory: after a
+  restart, a waiting change goes out at once (only costs traffic).
 
 ### Connection
 

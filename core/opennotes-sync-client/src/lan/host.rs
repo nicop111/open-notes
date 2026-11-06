@@ -180,6 +180,8 @@ fn push_one(store: &mut dyn SyncStorage, key: &Keyring, envelope: &Envelope) -> 
         // Changed locally in between.
         return conflict(store, key, t, id);
     }
+    // The client uploads its change to the server itself; this device waits a moment.
+    crate::upload_wait::received(store, t, id, envelope.revision, &value, now())?;
     Ok(PushResult::Ok {
         revision: envelope.revision,
         server_seq: store.local_seq()?,

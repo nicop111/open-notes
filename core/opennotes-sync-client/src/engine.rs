@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::account;
 use crate::http::HttpClient;
+use crate::upload_wait;
 use crate::{Result, SyncError};
 
 /// What a pass did. `changed` lists records written from the remote (for refreshing the UI).
@@ -47,6 +48,9 @@ pub struct SyncReport {
     pub storage_full: bool,
     /// The group stopped using the server (decision 0021): this device is in a local group now.
     pub left_server: bool,
+    /// Changes from nearby devices that wait before going to the server
+    /// ([`crate::upload_wait`]): run another pass after this many milliseconds.
+    pub retry_in_ms: Option<i64>,
 }
 
 impl SyncReport {
@@ -630,6 +634,16 @@ fn outgoing(
         let Some(local) = store.record(&dirty.record_type, &dirty.id)? else {
             continue;
         };
+        if track == Track::Server
+            && let Some(until) =
+                upload_wait::until(store, &dirty.record_type, &dirty.id, local.revision, now())?
+        {
+            // A nearby device's change: it uploads it itself, usually within the wait.
+            let wait = until - now();
+            report.retry_in_ms = Some(report.retry_in_ms.map_or(wait, |w| w.min(wait)));
+            refused.insert((dirty.record_type, dirty.id));
+            continue;
+        }
         let value = normalize(&dirty.record_type, &dirty.id, &parse(&local.json)?)?;
         let deleted = is_deleted(&value);
         let expires = expires_at(&value);
@@ -826,6 +840,17 @@ pub fn apply_remote_on(
         if written {
             if clean {
                 track.mark_synced(store, record_type_name, id, new_revision)?;
+                if matches!(track, Track::Peer(_)) {
+                    // The nearby device's version as it is: it uploads it to the server itself.
+                    upload_wait::received(
+                        store,
+                        record_type_name,
+                        id,
+                        new_revision,
+                        &remote,
+                        now(),
+                    )?;
+                }
             }
             track.set_state(store, record_type_name, id, &new_state)?;
             return Ok(true);

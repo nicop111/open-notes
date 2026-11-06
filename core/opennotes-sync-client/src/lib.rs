@@ -26,6 +26,7 @@ pub mod http;
 pub mod lan;
 pub mod pairing;
 pub mod server_link;
+pub mod upload_wait;
 
 pub use engine::{
     Remote, SyncReport, Track, download_all_blobs, download_blob, download_blob_from_peer,

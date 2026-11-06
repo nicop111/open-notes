@@ -447,4 +447,82 @@ mod with_server {
         assert_eq!(b.store.dirty_count().unwrap(), 0);
         assert_eq!(texts(&a.store, &note).len(), 2, "no conflict copies");
     }
+
+    #[test]
+    fn a_photo_from_a_nearby_device_is_uploaded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = TestServer::start(testing::config(dir.path()));
+        let (mut a, passphrase) = server_device(&server, None, "laptop");
+        let (mut b, _) = server_device(&server, Some(&passphrase), "phone");
+        server_pass(&mut a);
+        server_pass(&mut b);
+
+        let note = a
+            .store
+            .create_note(None, &NoteDocument::from_plain_text("Photo"))
+            .unwrap();
+        let photo = a
+            .store
+            .add_attachment(
+                &note,
+                &vec![5u8; 7 * 1024 * 1024],
+                "image/jpeg",
+                "p.jpg",
+                None,
+                None,
+            )
+            .unwrap();
+        lan(&mut a, &mut b);
+        assert!(b.store.has_attachment_bytes(&photo.id).unwrap());
+
+        // The phone got it from the laptop: the photo waits (2 s + 1 s per 2 MB, here 5.5 s)
+        // instead of going to the server a second time. (The note's 2 s may already be over:
+        // the 7 MB took a while in a debug build.)
+        let r = server_pass(&mut b);
+        assert_eq!(r.blobs_uploaded, 0, "{r:?}");
+        assert!(r.retry_in_ms.is_some_and(|w| w <= 5_500), "{r:?}");
+
+        // The laptop uploads; the phone's next pass only learns that it is there.
+        let r = server_pass(&mut a);
+        assert_eq!(r.blobs_uploaded, 1, "{r:?}");
+        let r = server_pass(&mut b);
+        assert_eq!((r.blobs_uploaded, r.conflicts), (0, 0), "{r:?}");
+        assert_eq!(r.retry_in_ms, None);
+        assert_eq!(b.store.dirty_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_change_from_a_nearby_device_goes_out_after_the_wait_if_its_device_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = TestServer::start(testing::config(dir.path()));
+        let (mut a, passphrase) = server_device(&server, None, "laptop");
+        let (mut b, _) = server_device(&server, Some(&passphrase), "phone");
+        server_pass(&mut a);
+        server_pass(&mut b);
+
+        let note = a
+            .store
+            .create_note(None, &NoteDocument::from_plain_text("Written offline"))
+            .unwrap();
+        lan(&mut a, &mut b);
+        // The laptop never reaches the server.
+        let r = server_pass(&mut b);
+        assert_eq!(r.pushed, 0, "{r:?}");
+        std::thread::sleep(std::time::Duration::from_millis(
+            r.retry_in_ms.unwrap() as u64 + 50,
+        ));
+        let r = server_pass(&mut b);
+        assert!(r.pushed >= 1, "{r:?}");
+
+        // Edited on the phone meanwhile: its own change goes out at once.
+        let other = a
+            .store
+            .create_note(None, &NoteDocument::from_plain_text("Shared"))
+            .unwrap();
+        lan(&mut a, &mut b);
+        set_text(&mut b.store, &other, 0, "Shared, edited on the phone");
+        let r = server_pass(&mut b);
+        assert!(r.pushed >= 1 && r.retry_in_ms.is_none(), "{r:?}");
+        let _ = note;
+    }
 }

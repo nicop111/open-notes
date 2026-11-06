@@ -590,6 +590,9 @@ pub struct SyncReport {
     pub storage_full: bool,
     /// The group stopped using the server: this device is in a local group now.
     pub left_server: bool,
+    /// Changes from nearby devices wait before going to the server: sync again after this
+    /// many milliseconds.
+    pub retry_in_ms: Option<i64>,
 }
 
 impl From<client::SyncReport> for SyncReport {
@@ -608,6 +611,7 @@ impl From<client::SyncReport> for SyncReport {
             problems: r.problems,
             storage_full: r.storage_full,
             left_server: r.left_server,
+            retry_in_ms: r.retry_in_ms,
         }
     }
 }

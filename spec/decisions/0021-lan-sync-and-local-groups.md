@@ -205,6 +205,12 @@ transport and local groups").
   ship a firewall profile ("Open Notes": 47820–47821/tcp, 5353/udp for mDNS), and the apps say
   when the other device could not be reached.
 
+- **Changes from nearby devices wait before going to the server** (owner's choice): the
+  device that made a change uploads it; the others wait 2 s plus 1 s per 2 MB of its file, at
+  most 20 s, and upload it only if it hasn't arrived on the server by then. Without the wait,
+  a photo went to the server once per device. Details: `spec/SYNC.md`, "Rules for every
+  engine".
+
 ## Open questions for the owner
 
 1. ~~Removing devices in local groups~~ – answered: administrator only.
