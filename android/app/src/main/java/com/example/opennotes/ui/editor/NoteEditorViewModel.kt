@@ -54,6 +54,7 @@ class NoteEditorViewModel(
     val attachments = object : AttachmentResolver {
         override suspend fun metadata(id: String): AttachmentEntity? = attachmentStore.get(id)
         override suspend fun imageModel(id: String): Any? = attachmentStore.imageModel(id)
+        override fun imageModels(id: String) = attachmentStore.imageModels(id)
         override fun isOnDevice(id: String): Boolean = attachmentStore.exists(id)
         override suspend fun shareableFile(id: String): File? {
             val meta = attachmentStore.get(id) ?: return null

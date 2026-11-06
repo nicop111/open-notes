@@ -18,8 +18,9 @@ fun AttachmentImage(
     contentDescription: String? = null,
 ) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
+    // Shown as soon as the bytes are here (a synced note can arrive before its images).
     val model by produceState<Any?>(null, attachmentId) {
-        value = runCatching { app.container.attachments.imageModel(attachmentId) }.getOrNull()
+        runCatching { app.container.attachments.imageModels(attachmentId).collect { value = it } }
     }
     AsyncImage(model = model, contentDescription = contentDescription, contentScale = contentScale, modifier = modifier)
 }

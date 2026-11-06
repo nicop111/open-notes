@@ -118,6 +118,10 @@ interface AttachmentResolver {
     /** What the image loader should display: a [File], or decrypted bytes for locked notes. */
     suspend fun imageModel(id: String): Any?
 
+    /** [imageModel], again once the bytes arrive (sync downloads images after the note). */
+    fun imageModels(id: String): kotlinx.coroutines.flow.Flow<Any?> =
+        kotlinx.coroutines.flow.flow { emit(imageModel(id)) }
+
     /** A file other apps can read (decrypted copy for attachments of locked notes). */
     suspend fun shareableFile(id: String): File?
 
@@ -665,7 +669,7 @@ private fun AttachmentView(
     var model by remember(block.attachmentId) { mutableStateOf<Any?>(null) }
     LaunchedEffect(block.attachmentId) {
         meta = resolver.metadata(block.attachmentId)
-        model = resolver.imageModel(block.attachmentId)
+        resolver.imageModels(block.attachmentId).collect { model = it }
     }
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme

@@ -9,6 +9,11 @@ import com.example.opennotes.data.db.AttachmentDao
 import com.example.opennotes.data.db.AttachmentEntity
 import com.example.opennotes.ffi.maxFileBytes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -49,11 +54,30 @@ class AttachmentStore(
     /** What the image loader should display: the file itself, or decrypted bytes when encrypted. */
     suspend fun imageModel(id: String): Any? = if (key == null) file(id).takeIf { it.exists() } else readBytes(id)
 
+    /** Ids whose bytes were just written (sync downloads them after the record arrived). */
+    private val written = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /**
+     * [imageModel], and once more when the bytes arrive later: sync writes a note and its
+     * attachment records first and downloads the images afterwards.
+     */
+    fun imageModels(id: String): Flow<Any?> = flow {
+        val first = imageModel(id)
+        emit(first)
+        if (first == null) {
+            written.onSubscription { if (exists(id)) emit(id) }.first { it == id }
+            emit(imageModel(id))
+        }
+    }
+
     /** Writes plain [bytes] for [id], encrypting them when encryption is on (atomic replace). */
-    suspend fun writeBytes(id: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
-        val tmp = File(dir, "$id.tmp")
-        tmp.writeBytes(if (key == null) bytes else Aead.encrypt(key, bytes))
-        check(tmp.renameTo(file(id))) { "Could not write attachment $id" }
+    suspend fun writeBytes(id: String, bytes: ByteArray) {
+        withContext(Dispatchers.IO) {
+            val tmp = File(dir, "$id.tmp")
+            tmp.writeBytes(if (key == null) bytes else Aead.encrypt(key, bytes))
+            check(tmp.renameTo(file(id))) { "Could not write attachment $id" }
+        }
+        written.tryEmit(id)
     }
 
     /**
