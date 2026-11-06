@@ -5,6 +5,7 @@
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> join "<QR payload>" [host:port]
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> add "Title\nline 2"
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> sync <host:port> [seconds]
+//! cargo run -p opennotes-sync-client --example lan_cli -- <dir> serve <seconds>
 //! cargo run -p opennotes-sync-client --example lan_cli -- <dir> list | devices
 //! ```
 //!
@@ -75,6 +76,36 @@ fn main() {
             }
         }
         "list" => list(&store),
+        "serve" => {
+            // Listens (printing the port) and syncs with whoever connects.
+            let (path, factory_key) = (dir.clone(), data_key.clone());
+            let node = LanNode::start(
+                Box::new(move || {
+                    Ok(Box::new(Store::open(&path, &factory_key).unwrap())
+                        as Box<dyn SyncStorage + Send>)
+                }),
+                LanConfig {
+                    device_name: "laptop (lan_cli)".into(),
+                    authorize: Box::new(|_| true),
+                    events: Box::new(|e| println!("event: {e:?}")),
+                },
+            )
+            .unwrap();
+            println!("port {}", node.port());
+            let seconds: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
+            let end = Instant::now() + Duration::from_secs(seconds);
+            while Instant::now() < end {
+                for (peer, result) in node.sync_hosts(&mut store) {
+                    if let Err(e) = result {
+                        println!("pass with {peer}: {e}");
+                    }
+                }
+                node.notify_changed();
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            println!("peers: {:?}", node.peers());
+            list(&store);
+        }
         "sync" => {
             let (path, factory_key) = (dir.clone(), data_key.clone());
             let node = LanNode::start(

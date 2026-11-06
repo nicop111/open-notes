@@ -116,6 +116,9 @@ class LanManager(
 
     fun hasPeers(): Boolean = session?.hasPeers() == true
 
+    /** Today's discovery tag of this device's group (what it announces), null without sync. */
+    fun discoveryTag(): String? = runCatching { lanDiscoveryTag(store) }.getOrNull()
+
     /** Downloads a file from a connected host (blocking); false if none has it. */
     fun downloadFile(recordType: String, id: String): Boolean =
         session?.downloadFile(store, recordType, id) == true
