@@ -118,6 +118,16 @@ Environment variables, set in `.env` for Docker Compose:
 | Metrics (Prometheus) | `docker compose exec caddy wget -qO- http://opennotes:8080/metrics` |
 | Update | Option A: load the new image, set `OPENNOTES_VERSION` in `.env`, `docker compose up -d`; Option B: `git pull && OPENNOTES_VERSION=$(../scripts/version.sh) docker compose up -d --build` |
 
+- **Backups:** a backup is a consistent copy of the database plus the blobs, and it is end-to-end
+  encrypted. Nobody can read it without the users' devices or recovery passphrases, so it can be
+  stored anywhere. Restore by stopping the server and putting `opennotes.db` and `blobs/` back
+  into `data/`. Devices notice that the server went back in time and upload what is missing.
+- **Forgotten passphrase:** the server can't reset it; it never knew it. The admin device
+  regenerates it (new passphrase and new key) as long as it is logged in.
+- **Upgrading from protocol 1** (before decision 0011): the server can't use the old accounts. It
+  starts empty and says so in the log, and every device sets up sync again; their notes are all
+  stored locally.
+
 ### Server commands
 
 All commands of the `opennotes-server` binary. In Docker, prefix them with
@@ -149,16 +159,6 @@ $ docker compose exec opennotes /opennotes-server quota ann 10G
 ann: limit 10.0 GiB
 used 315.2 MiB – text 2.1 MiB (812 records, 240 of them notes), images and files 313.1 MiB (96 blobs)
 ```
-
-- **Backups:** a backup is a consistent copy of the database plus the blobs, and it is end-to-end
-  encrypted. Nobody can read it without the users' devices or recovery passphrases, so it can be
-  stored anywhere. Restore by stopping the server and putting `opennotes.db` and `blobs/` back
-  into `data/`. Devices notice that the server went back in time and upload what is missing.
-- **Forgotten passphrase:** the server can't reset it; it never knew it. The admin device
-  regenerates it (new passphrase and new key) as long as it is logged in.
-- **Upgrading from protocol 1** (before decision 0011): the server can't use the old accounts. It
-  starts empty and says so in the log, and every device sets up sync again; their notes are all
-  stored locally.
 
 ## How it works
 
