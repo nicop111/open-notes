@@ -228,6 +228,20 @@ class SyncManager(
         requests.trySend(Unit)
     }
 
+    private var retry: kotlinx.coroutines.Job? = null
+
+    /**
+     * Changes from nearby devices wait before going to the server (their own device uploads
+     * them, spec/SYNC.md): one more pass when the wait is over.
+     */
+    private fun scheduleRetry(millis: Long) {
+        retry?.cancel()
+        retry = scope.launch {
+            delay(millis + 50)
+            requestSync()
+        }
+    }
+
     /**
      * Runs a pass now and waits for it (used by [SyncWorker]). In the background the LAN session
      * is opened for a short window too, so devices on the same network sync without a server
@@ -336,6 +350,7 @@ class SyncManager(
         _status.value = try {
             val report = syncOnce(store)
             report.problems.forEach { Log.w(TAG, it) }
+            report.retryInMs?.let { scheduleRetry(it) }
             if (report.changed.isNotEmpty()) lan.notifyChanged()
             if (report.leftServer) {
                 // The group stopped using the server: a local group now.
