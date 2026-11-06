@@ -198,6 +198,13 @@ transport and local groups").
 - **Discovery tag changes daily** (answers question 2): HMAC of the account key and the UTC
   date; today's and yesterday's tags are accepted.
 
+- **Fixed ports** (after the first test with a desktop firewall that drops incoming
+  connections): LAN sync listens on TCP **47820**, an open pairing on **47821**, each falling
+  back to a free port if taken (discovery and the QR code carry the actual port). Random ports
+  could only be allowed with a rule for the whole network, per network. The desktop packages
+  ship a firewall profile ("Open Notes": 47820–47821/tcp, 5353/udp for mDNS), and the apps say
+  when the other device could not be reached.
+
 ## Open questions for the owner
 
 1. ~~Removing devices in local groups~~ – answered: administrator only.

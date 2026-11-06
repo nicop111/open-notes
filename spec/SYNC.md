@@ -658,7 +658,10 @@ remote:
 ### Connection
 
 - **Discovery:** mDNS / DNS-SD service `_opennotes._tcp.local`. The instance name is random per
-  app start (never the device name), the port random. TXT record:
+  app start (never the device name). The port is **47820** (TCP); if it is taken, any free port
+  (the announcement carries the actual port). A fixed port lets users allow the app in a
+  firewall once for every network (desktop packages ship a firewall profile "Open Notes" with
+  47820/tcp, 47821/tcp and 5353/udp). TXT record:
   - `v=1` – LAN protocol version;
   - `g=<tag>` – today's [discovery tag](CRYPTO.md#discovery-tag) in lower-case hex, 16
     characters.
@@ -776,7 +779,7 @@ server in between. There are two devices:
 Either one can **show** the code; the other **enters** it (scan or type).
 
 1. **Show.** The showing device:
-   - opens a TCP port for this pairing;
+   - opens a TCP port for this pairing: **47821**, or any free port if it is taken;
    - makes the code (8 characters, 40 bits) and a `pairingId` (16 random bytes, hex);
    - announces itself via mDNS with TXT `p=<pairingId>` and `n=<its device name>`, only while
      the pairing is open;

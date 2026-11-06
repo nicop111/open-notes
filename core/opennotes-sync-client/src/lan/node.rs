@@ -110,14 +110,13 @@ fn keyring(store: &dyn SyncStorage) -> Result<Keyring> {
 }
 
 impl LanNode {
-    /// Starts listening on a random port (all IPv4 interfaces). The device key comes from the
-    /// stored account.
+    /// Starts listening on [`lan::SYNC_PORT`], or a free port if it is taken (all IPv4
+    /// interfaces). The device key comes from the stored account.
     pub fn start(factory: Box<StoreFactory>, config: LanConfig) -> Result<LanNode> {
         let store = factory()?;
         let account = store.account()?.ok_or(SyncError::NotConfigured)?;
         let device = account.device_key()?;
-        let listener =
-            TcpListener::bind("0.0.0.0:0").map_err(|e| SyncError::Network(e.to_string()))?;
+        let listener = crate::lan::listen(opennotes_sync::lan::SYNC_PORT)?;
         listener
             .set_nonblocking(true)
             .map_err(|e| SyncError::Network(e.to_string()))?;

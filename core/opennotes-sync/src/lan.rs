@@ -16,6 +16,10 @@ use crate::{Error, Result};
 pub const LAN_PROTOCOL: u32 = 1;
 /// mDNS / DNS-SD service type.
 pub const SERVICE_TYPE: &str = "_opennotes._tcp.local.";
+/// TCP port of LAN sync; a device uses any free port if it is taken (spec/SYNC.md, "Connection").
+pub const SYNC_PORT: u16 = 47820;
+/// TCP port of an open LAN pairing, with the same fallback.
+pub const PAIRING_PORT: u16 = 47821;
 /// The Noise protocol name (Noise revision 34).
 pub const NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 /// First bytes of every connection, followed by the key version (4 bytes, big-endian).

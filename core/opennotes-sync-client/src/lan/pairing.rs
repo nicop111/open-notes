@@ -115,7 +115,7 @@ pub struct Listening {
 
 impl Listening {
     pub fn open() -> Result<Listening> {
-        let listener = TcpListener::bind("0.0.0.0:0").map_err(net)?;
+        let listener = crate::lan::listen(opennotes_sync::lan::PAIRING_PORT)?;
         listener.set_nonblocking(true).map_err(net)?;
         Ok(Listening {
             listener,
@@ -173,9 +173,22 @@ impl Listening {
     }
 }
 
+/// What to say when the other device does not answer: usually a firewall on it, or another
+/// network (spec/SYNC.md, "Connection").
+pub fn unreachable(addr: SocketAddr, e: std::io::Error) -> String {
+    format!(
+        "could not reach the other device at {} ({e}). Are both on the same network? A firewall \
+         on it may block Open Notes: allow TCP ports {}–{} (on Linux: sudo ufw allow \"Open Notes\")",
+        addr.ip(),
+        opennotes_sync::lan::SYNC_PORT,
+        opennotes_sync::lan::PAIRING_PORT,
+    )
+}
+
 /// Connects to the device showing the code.
 pub fn connect(addr: SocketAddr) -> Result<TcpStream> {
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(net)?;
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| net(unreachable(addr, e)))?;
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(net)?;
