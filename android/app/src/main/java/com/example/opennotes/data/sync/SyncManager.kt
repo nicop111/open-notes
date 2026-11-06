@@ -482,11 +482,19 @@ class SyncManager(
     /** New phone enters a member's code (typed or scanned) and joins its group. */
     suspend fun lanJoin(codeOrQr: String) = scope.async(Dispatchers.IO) {
         val (host, port, id, code) = lanTarget(codeOrQr)
-        lanPairingJoin(store, host, port.toUShort(), id, code, deviceName())
+        try {
+            lanPairingJoin(store, host, port.toUShort(), id, code, deviceName())
+        } catch (e: SyncException.Network) {
+            // The core says why (e.g. a firewall on the other device); no server is involved.
+            throw LanException(e.details.replaceFirstChar { it.uppercase() })
+        }
         joined()
     }.await()
 
     fun stopLanPairingAnnouncement() = lan.stopAnnouncingPairing()
+
+    /** A problem on the local network, shown as it is (not as "Cannot reach the server"). */
+    class LanException(message: String) : Exception(message)
 
     private data class LanTarget(val host: String, val port: Int, val pairingId: String, val code: String)
 
@@ -495,9 +503,9 @@ class SyncManager(
         parseLanPairingQr(codeOrQr)?.let { return LanTarget(it.host, it.port.toInt(), it.pairingId, it.code) }
         val found = lan.findPairings()
         return when (found.size) {
-            0 -> throw SyncException.Network("No device nearby shows a code – are both on the same network?")
+            0 -> throw LanException("No device nearby shows a code – are both on the same network?")
             1 -> found[0].let { LanTarget(it.host, it.port, it.pairingId, codeOrQr) }
-            else -> throw SyncException.Network("Several devices nearby show a code – scan the QR code instead.")
+            else -> throw LanException("Several devices nearby show a code – scan the QR code instead.")
         }
     }
 
