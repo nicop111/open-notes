@@ -10,9 +10,9 @@ use opennotes_sync::protocol::{PullResponse, PushResult, StaleResponse, error_co
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::{
-    StorageResponseParts,
     Account, Device, IncomingEnvelope, NewAccount, NewDevice, Pairing, PairingField, PairingSide,
-    Stats, Storage, StorageError, StorageResult, StoredKeyBox, Swept, envelope_from_row,
+    Stats, Storage, StorageError, StorageResponseParts, StorageResult, StoredKeyBox, Swept,
+    envelope_from_row,
 };
 
 /// Version 3 = protocol 2 (decision 0011). Older databases hold protocol 1 accounts, which
@@ -440,6 +440,20 @@ impl Storage for SqliteStorage {
             )
             .optional()
         })
+    }
+
+    fn accounts(&self) -> StorageResult<Vec<Account>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY username"
+            ))?;
+            stmt.query_map([], account)?.collect()
+        })
+    }
+
+    fn delete_account(&self, account_id: &str) -> StorageResult<bool> {
+        // Devices, records, blobs and pairings go with it (ON DELETE CASCADE).
+        self.with(|c| Ok(c.execute("DELETE FROM accounts WHERE id = ?1", [account_id])? > 0))
     }
 
     fn account(&self, account_id: &str) -> StorageResult<Option<Account>> {
@@ -1181,7 +1195,8 @@ mod tests {
                 &a.id,
                 vec![envelope("n1", 0), envelope("n1", 1), envelope("zz", 3)],
                 2,
-             None,)
+                None,
+            )
             .unwrap();
         assert_eq!(seq, 3);
         let PushResult::Conflict {
@@ -1211,6 +1226,38 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_account_removes_everything_of_it() {
+        let s = SqliteStorage::open_in_memory().unwrap();
+        let (a, d) = s.create_account(&new_account("ann", b"t1")).unwrap();
+        let (b, _) = s.create_account(&new_account("bob", b"t2")).unwrap();
+        s.push(&a.id, vec![envelope("n", 0)], 1, None).unwrap();
+        s.add_blob(&a.id, "img", 10, 1, 1).unwrap();
+        assert_eq!(
+            s.accounts()
+                .unwrap()
+                .iter()
+                .map(|x| x.username.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+
+        assert!(s.delete_account(&a.id).unwrap());
+        assert!(!s.delete_account(&a.id).unwrap());
+        assert!(s.account(&a.id).unwrap().is_none());
+        assert!(s.devices(&a.id).unwrap().is_empty());
+        assert!(
+            s.authenticate(b"t1", 2).unwrap().is_none(),
+            "{} logged out",
+            d.name
+        );
+        assert_eq!(s.usage(&a.id).unwrap().bytes.total(), 0);
+        assert_eq!(s.accounts().unwrap().len(), 1);
+        assert!(s.account(&b.id).unwrap().is_some(), "other accounts stay");
+        // The username is free again.
+        s.create_account(&new_account("ann", b"t3")).unwrap();
+    }
+
+    #[test]
     fn expired_records_vanish() {
         let s = SqliteStorage::open_in_memory().unwrap();
         let (a, _) = s.create_account(&new_account("ann", b"t1")).unwrap();
@@ -1226,7 +1273,8 @@ mod tests {
             &a.id,
             vec![clip("c1", 0, 100), clip("c2", 0, 200), envelope("n", 0)],
             1,
-         None,)
+            None,
+        )
         .unwrap();
         let ids = |now| -> Vec<String> {
             s.pull(&a.id, 0, 500, now)
@@ -1361,13 +1409,17 @@ mod tests {
         assert!(!s.set_quota("nobody", None).unwrap());
 
         // Growth beyond the limit is refused, the same size passes.
-        let (results, _) = s.push(&a.id, vec![envelope("n1", 0)], 1, Some(10_000)).unwrap();
+        let (results, _) = s
+            .push(&a.id, vec![envelope("n1", 0)], 1, Some(10_000))
+            .unwrap();
         assert!(matches!(results[0], PushResult::Ok { .. }));
         let used = s.usage(&a.id).unwrap();
         assert_eq!(used.count.records, 1);
         let full = Some(used.bytes.total());
         let (results, _) = s.push(&a.id, vec![envelope("n2", 0)], 2, full).unwrap();
-        assert!(matches!(&results[0], PushResult::Rejected { error, .. } if error == "quota_exceeded"));
+        assert!(
+            matches!(&results[0], PushResult::Rejected { error, .. } if error == "quota_exceeded")
+        );
         let (results, _) = s.push(&a.id, vec![envelope("n1", 1)], 3, full).unwrap();
         assert!(matches!(results[0], PushResult::Ok { .. }));
         let _ = std::fs::remove_dir_all(&dir);

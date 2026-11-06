@@ -190,6 +190,11 @@ pub trait Storage: Send + Sync + 'static {
     fn create_account(&self, new: &NewAccount) -> StorageResult<(Account, Device)>;
     fn account_by_username(&self, username: &str) -> StorageResult<Option<Account>>;
     fn account(&self, account_id: &str) -> StorageResult<Option<Account>>;
+    /// All accounts, by username (the `accounts` command).
+    fn accounts(&self) -> StorageResult<Vec<Account>>;
+    /// Deletes the account with its devices, records, blob entries and pairings (the
+    /// `delete-account` command); its blob files are the caller's. `false` if it doesn't exist.
+    fn delete_account(&self, account_id: &str) -> StorageResult<bool>;
     /// Sets the administrator's public key (decision 0021).
     fn set_admin_key(&self, account_id: &str, admin_key: &str) -> StorageResult<()>;
     /// The group stops using the server (decision 0021): deletes records, blobs, pairings and

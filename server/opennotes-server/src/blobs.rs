@@ -120,6 +120,17 @@ impl FileBlobStore {
         }
     }
 
+    /// Deletes all blobs of an account (the `delete-account` command).
+    pub fn delete_account(&self, account_id: &str) -> std::io::Result<()> {
+        if account_id.is_empty() || account_id.contains(['/', '\\', '.']) {
+            return Err(std::io::Error::other("invalid account id"));
+        }
+        match std::fs::remove_dir_all(self.root.join(account_id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Deletes every blob (the database was reset, see `SqliteStorage::was_reset`).
     pub fn delete_all(&self) -> std::io::Result<()> {
         for entry in std::fs::read_dir(&self.root)? {
