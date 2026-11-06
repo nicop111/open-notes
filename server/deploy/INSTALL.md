@@ -104,6 +104,12 @@ missing; nothing typed since the backup is lost.
 
 After changing `.env`: `docker compose up -d`.
 
+Accounts: `docker compose exec opennotes /opennotes-server accounts` lists every account with
+storage used / limit (e.g. `315 MiB / 5 GiB (6%)`), devices and last activity;
+`docker compose exec opennotes /opennotes-server delete-account <username>` deletes one with its
+devices, notes and files on the server (it asks you to type the username; the devices keep
+their notes and stop syncing).
+
 ## Troubleshooting
 
 - **No certificate / the browser warns:** check the DNS record (`dig notes.example.org`) and

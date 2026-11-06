@@ -110,6 +110,8 @@ Environment variables, set in `.env` for Docker Compose:
 | --- | --- |
 | New invite code (7 days) | `docker compose exec opennotes /opennotes-server invite [--days 30]` |
 | Storage of an account | `docker compose exec opennotes /opennotes-server quota <username> [10G \| none \| default]` – without a size: shows limit and usage (text / images and files) |
+| All accounts with storage used / limit, devices, last activity | `docker compose exec opennotes /opennotes-server accounts` |
+| Delete an account (devices, notes, files on the server; asks for the username) | `docker compose exec opennotes /opennotes-server delete-account <username> [--yes]` – the devices keep their notes and stop syncing; the username is free again |
 | Backup | `docker compose exec opennotes /opennotes-server backup /data/backup-$(date +%F)` |
 | Logs | `docker compose logs -f opennotes` |
 | Health | `curl https://notes.example.org/healthz` → `ok` |
