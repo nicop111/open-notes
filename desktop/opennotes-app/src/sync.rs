@@ -1119,7 +1119,7 @@ impl Worker {
                         (self.on_event)(SyncEvent::Finished(report));
                     }
                 }
-                Err(e) => log::info!("LAN sync with {peer}: {e}"),
+                Err(e) => log::warn!("LAN sync with {peer}: {e}"),
             }
         }
     }

@@ -16,6 +16,7 @@ name = "open-notes"
 path = "src/main.rs"
 
 [dependencies]
+log = "0.4"
 opennotes-version.workspace = true
 opennotes-app.workspace = true
 opennotes-math.workspace = true

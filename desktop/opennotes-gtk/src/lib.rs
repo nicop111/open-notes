@@ -221,7 +221,35 @@ thread_local! {
 }
 
 /// Runs the application.
+/// Writes `log` records of Open Notes to stderr (the journal when started from GNOME):
+/// warnings, plus info with `OPENNOTES_LOG=info`. Sync problems show up here.
+struct StderrLogger(log::LevelFilter);
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= self.0 && metadata.target().starts_with("opennotes")
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("open-notes {}: {}", record.level(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn init_logging() {
+    let level = match std::env::var("OPENNOTES_LOG").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        Ok("info") => log::LevelFilter::Info,
+        _ => log::LevelFilter::Warn,
+    };
+    if log::set_logger(Box::leak(Box::new(StderrLogger(level)))).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
 pub fn run() -> glib::ExitCode {
+    init_logging();
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::empty())
