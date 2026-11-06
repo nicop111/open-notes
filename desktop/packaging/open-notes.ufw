@@ -1,0 +1,4 @@
+[Open Notes]
+title=Open Notes
+description=Sync and pairing between your devices on the local network (TCP 47820-47821), mDNS to find them (UDP 5353)
+ports=47820:47821/tcp|5353/udp

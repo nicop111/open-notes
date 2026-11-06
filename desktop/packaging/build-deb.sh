@@ -23,6 +23,10 @@ install -Dm755 target/release/open-notes "$PKG/usr/bin/open-notes"
 strip "$PKG/usr/bin/open-notes"
 install -Dm644 "$HERE/$APP_ID.desktop" "$PKG/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "$HERE/$APP_ID.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+# Firewall profiles for LAN sync (spec/SYNC.md, "Connection"): `sudo ufw allow "Open Notes"`,
+# `sudo firewall-cmd --permanent --add-service=open-notes`. Nothing is opened automatically.
+install -Dm644 "$HERE/open-notes.ufw" "$PKG/etc/ufw/applications.d/open-notes"
+install -Dm644 "$HERE/open-notes.firewalld.xml" "$PKG/usr/lib/firewalld/services/open-notes.xml"
 
 # Runtime dependencies from the linked libraries (dpkg-shlibdeps wants a debian/control).
 WORK=$(mktemp -d)
@@ -47,5 +51,7 @@ Description: Encrypted, offline-first notes (GTK 4 / libadwaita)
  Open Notes keeps notes, folders and attachments encrypted on disk and syncs
  them end to end encrypted with a self-hosted Open Notes server.
 CONTROL
+
+echo /etc/ufw/applications.d/open-notes > "$PKG/DEBIAN/conffiles"
 
 dpkg-deb --root-owner-group --build "$PKG" "$OUT/open-notes-${VERSION}-${ARCH}.deb"

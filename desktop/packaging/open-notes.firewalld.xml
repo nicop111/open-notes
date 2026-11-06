@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>Open Notes</short>
+  <description>Sync and pairing between your devices on the local network (TCP 47820-47821), mDNS to find them (UDP 5353).</description>
+  <port protocol="tcp" port="47820-47821"/>
+  <port protocol="udp" port="5353"/>
+</service>

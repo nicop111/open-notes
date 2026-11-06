@@ -48,7 +48,11 @@ fn size(bytes: u64) -> String {
 
 /// "1 file", "37 files".
 fn count(n: u64, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
 }
 
 /// "12 notes · 27 other entries (…)" for the Text row. The server counts every record: also
@@ -101,7 +105,13 @@ fn color_dot(color: StorageColor) -> gtk::Widget {
     dot.set_draw_func(move |_, cr, w, h| {
         let c = color.rgba();
         cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), 1.0);
-        cr.arc(w as f64 / 2.0, h as f64 / 2.0, 6.0, 0.0, std::f64::consts::TAU);
+        cr.arc(
+            w as f64 / 2.0,
+            h as f64 / 2.0,
+            6.0,
+            0.0,
+            std::f64::consts::TAU,
+        );
         let _ = cr.fill();
     });
     dot.upcast()
@@ -124,8 +134,20 @@ fn storage_bar(usage: &StorageResponse) -> gtk::Widget {
         let r = h / 2.0;
         // Rounded track; the parts are clipped to it.
         cr.new_sub_path();
-        cr.arc(w - r, r, r, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
-        cr.arc(r, r, r, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
+        cr.arc(
+            w - r,
+            r,
+            r,
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            r,
+            r,
+            r,
+            std::f64::consts::FRAC_PI_2,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
         cr.close_path();
         cr.clip();
         let fill = |cr: &gtk::cairo::Context, color: StorageColor, x: f64, width: f64| {
@@ -135,7 +157,13 @@ fn storage_bar(usage: &StorageResponse) -> gtk::Widget {
             let _ = cr.fill();
         };
         fill(cr, StorageColor::Free, 0.0, w);
-        let part = |bytes: f64| if bytes > 0.0 { (bytes / whole * w).max(3.0) } else { 0.0 };
+        let part = |bytes: f64| {
+            if bytes > 0.0 {
+                (bytes / whole * w).max(3.0)
+            } else {
+                0.0
+            }
+        };
         let text_w = part(text).min(w);
         fill(cr, StorageColor::Text, 0.0, text_w);
         fill(cr, StorageColor::Files, text_w, part(files).min(w - text_w));
@@ -187,6 +215,87 @@ pub struct SyncDialog {
     this: RefCell<Weak<SyncDialog>>,
 }
 
+/// How long a LAN code is shown without anyone connecting before the firewall hint appears.
+const FIREWALL_HINT_AFTER_MS: i64 = 15_000;
+
+/// The command that allows Open Notes in ufw: the package's profile if installed, else the
+/// ports (spec/SYNC.md, "Connection").
+fn ufw_command() -> String {
+    if std::path::Path::new("/etc/ufw/applications.d/open-notes").exists() {
+        "sudo ufw allow \"Open Notes\"".into()
+    } else {
+        format!(
+            "sudo ufw allow {}:{}/tcp && sudo ufw allow 5353/udp",
+            opennotes_app::opennotes_sync_client::opennotes_sync::lan::SYNC_PORT,
+            opennotes_app::opennotes_sync_client::opennotes_sync::lan::PAIRING_PORT
+        )
+    }
+}
+
+/// Whether ufw is switched on (its config is readable without root).
+fn ufw_enabled() -> bool {
+    std::fs::read_to_string("/etc/ufw/ufw.conf")
+        .is_ok_and(|c| c.lines().any(|l| l.trim() == "ENABLED=yes"))
+}
+
+/// "Nothing happens?": the other device can't reach this one, usually because of a firewall.
+fn firewall_hint() -> gtk::Box {
+    let hint = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .visible(false)
+        .margin_top(12)
+        .build();
+    let ports = format!(
+        "TCP {} and {}",
+        opennotes_app::opennotes_sync_client::opennotes_sync::lan::SYNC_PORT,
+        opennotes_app::opennotes_sync_client::opennotes_sync::lan::PAIRING_PORT
+    );
+    let text = if ufw_enabled() {
+        "Nothing happening? The firewall on this computer (ufw) blocks the other device. Allow \
+         Open Notes once – it works on every network:"
+            .to_owned()
+    } else {
+        format!(
+            "Nothing happening? Check that both devices are on the same network, and that no \
+             firewall on this computer blocks Open Notes ({ports}, and UDP 5353 for finding \
+             devices)."
+        )
+    };
+    hint.append(
+        &gtk::Label::builder()
+            .label(&text)
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .build(),
+    );
+    if ufw_enabled() {
+        let command = ufw_command();
+        let row = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .build();
+        row.append(
+            &gtk::Label::builder()
+                .label(&command)
+                .selectable(true)
+                .wrap(true)
+                .css_classes(["monospace"])
+                .build(),
+        );
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        copy.connect_clicked(move |button| button.clipboard().set_text(&command));
+        row.append(&copy);
+        hint.append(&row);
+    }
+    hint
+}
+
 /// A page waiting for the other device, with the code (if this device shows one).
 struct PairingPage {
     page: adw::NavigationPage,
@@ -194,6 +303,8 @@ struct PairingPage {
     countdown: gtk::Label,
     code_box: gtk::Box,
     timer: Option<glib::SourceId>,
+    /// LAN codes: shown when nobody connected after a while (a firewall is the usual cause).
+    firewall_hint: Option<gtk::Box>,
 }
 
 impl Drop for PairingPage {
@@ -690,7 +801,11 @@ impl SyncDialog {
             }
         });
         let logout = gtk::Button::builder()
-            .label(if self.local.get() { "_Leave Group" } else { "_Log Out" })
+            .label(if self.local.get() {
+                "_Leave Group"
+            } else {
+                "_Log Out"
+            })
             .use_underline(true)
             .css_classes(["destructive-action"])
             .build();
@@ -1012,7 +1127,11 @@ impl SyncDialog {
         };
         content.append(&go);
         self.nav.push(&page(
-            if connect { "Use a Server" } else { "Stop Using the Server" },
+            if connect {
+                "Use a Server"
+            } else {
+                "Stop Using the Server"
+            },
             &content,
         ));
         let weak = self.weak();
@@ -1201,6 +1320,7 @@ impl SyncDialog {
             countdown,
             code_box,
             timer: None,
+            firewall_hint: None,
         });
     }
 
@@ -1227,13 +1347,26 @@ impl SyncDialog {
                 .css_classes(["dim-label"])
                 .build(),
         );
+        let hint = code.qr_payload.contains("lan=").then(firewall_hint);
+        if let Some(hint) = &hint {
+            page.code_box.append(hint);
+        }
+        page.firewall_hint = hint.clone();
         page.code_box.set_visible(true);
         page.countdown.set_visible(true);
         let expires = code.expires_at;
         let (countdown, status) = (page.countdown.clone(), page.status.clone());
         let weak = self.weak();
+        let shown_at = glib::real_time() / 1000;
+        let initial_status = status.label();
         let tick = move || {
             countdown.set_label(&format!("Valid for {}", time_left(expires)));
+            if let Some(hint) = &hint
+                && glib::real_time() / 1000 - shown_at > FIREWALL_HINT_AFTER_MS
+                && status.label() == initial_status
+            {
+                hint.set_visible(true);
+            }
             if glib::real_time() / 1000 >= expires {
                 countdown.set_label("The code has expired.");
                 status.set_label("Go back and start again for a new code.");
@@ -1258,6 +1391,9 @@ impl SyncDialog {
             PairingEvent::Request(name) => {
                 if let Some(page) = self.pairing.borrow().as_ref() {
                     page.status.set_label(&format!("“{name}” asks to join…"));
+                    if let Some(hint) = &page.firewall_hint {
+                        hint.set_visible(false);
+                    }
                 }
                 let confirm = adw::AlertDialog::new(
                     Some(&format!("Add “{name}”?")),
