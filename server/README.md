@@ -118,6 +118,38 @@ Environment variables, set in `.env` for Docker Compose:
 | Metrics (Prometheus) | `docker compose exec caddy wget -qO- http://opennotes:8080/metrics` |
 | Update | Option A: load the new image, set `OPENNOTES_VERSION` in `.env`, `docker compose up -d`; Option B: `git pull && OPENNOTES_VERSION=$(../scripts/version.sh) docker compose up -d --build` |
 
+### Server commands
+
+All commands of the `opennotes-server` binary. In Docker, prefix them with
+`docker compose exec opennotes /opennotes-server`; `--help` after any command explains it.
+
+| Command | What it does |
+| --- | --- |
+| `serve` | Runs the server (the default without a command). |
+| `invite [--days N]` | Prints a new invite code for one account (default 7 days). |
+| `accounts` | Lists every account: storage used / limit, number of devices, last activity, server admin, left the server. |
+| `quota <username>` | Shows an account's limit and usage (text / images and files, counts). |
+| `quota <username> <size>` | Sets its own limit: `500M`, `5G`, `1.5GiB` (binary units). |
+| `quota <username> none` | No limit for this account. |
+| `quota <username> default` | Back to the server's default (`OPENNOTES_DEFAULT_QUOTA`). |
+| `delete-account <username> [--yes]` | Deletes the account with its devices, notes and files on the server. Shows what will be deleted and asks you to type the username (`--yes` skips that). The devices keep their notes and stop syncing; the username is free again. |
+| `backup <dir>` | Writes a consistent copy of the database and all blobs into a new directory. |
+| `healthcheck` | Exits with 0 if the local server answers `/healthz` (used by the container). |
+
+Example:
+
+```
+$ docker compose exec opennotes /opennotes-server accounts
+USERNAME  USED / LIMIT              DEVICES  LAST SEEN
+ann       315 MiB / 5 GiB (6%)      3        today      server admin
+bob       1.2 GiB / no limit        2        3 days ago
+2 accounts, 1.5 GiB in total
+
+$ docker compose exec opennotes /opennotes-server quota ann 10G
+ann: limit 10.0 GiB
+used 315.2 MiB – text 2.1 MiB (812 records, 240 of them notes), images and files 313.1 MiB (96 blobs)
+```
+
 - **Backups:** a backup is a consistent copy of the database plus the blobs, and it is end-to-end
   encrypted. Nobody can read it without the users' devices or recovery passphrases, so it can be
   stored anywhere. Restore by stopping the server and putting `opennotes.db` and `blobs/` back
