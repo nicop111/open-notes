@@ -1,0 +1,4 @@
+# Strip machine-specific paths (home directory, user name) from all build outputs.
+# See scripts/rustc-remap.sh. An explicit RUSTC_WRAPPER (e.g. sccache) overrides this.
+[build]
+rustc-wrapper = "scripts/rustc-remap.sh"
