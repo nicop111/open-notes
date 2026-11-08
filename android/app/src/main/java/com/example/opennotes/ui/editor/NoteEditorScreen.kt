@@ -45,6 +45,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
@@ -374,10 +377,12 @@ fun NoteEditorScreen(
             Column(
                 Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { state.viewportInRoot = it.boundsInRoot() }
                     .verticalScroll(scrollState),
             ) {
                 NoteEditor(
                     state = state,
+                    scrollState = scrollState,
                     attachments = vm.attachments,
                     onOpenAttachment = { id ->
                         scope.launch {
@@ -637,6 +642,7 @@ private fun FindBar(state: EditorState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SelectionBar(state: EditorState, onCopy: () -> Unit) {
+    val hasSelection = state.selectedIds.isNotEmpty()
     TopAppBar(
         navigationIcon = { IconButton(onClick = state::endSelection) { Icon(Icons.Filled.Close, "Done selecting") } },
         title = {
@@ -645,8 +651,11 @@ private fun SelectionBar(state: EditorState, onCopy: () -> Unit) {
         },
         actions = {
             IconButton(onClick = state::selectAll) { Icon(Icons.Outlined.SelectAll, "Select all") }
-            IconButton(onClick = onCopy, enabled = state.selectedIds.isNotEmpty()) { Icon(Icons.Outlined.ContentCopy, "Copy") }
-            IconButton(onClick = state::deleteSelected, enabled = state.selectedIds.isNotEmpty()) { Icon(Icons.Outlined.Delete, "Delete") }
+            IconButton(onClick = { onCopy(); state.deleteSelected() }, enabled = hasSelection) {
+                Icon(Icons.Outlined.ContentCut, "Cut")
+            }
+            IconButton(onClick = onCopy, enabled = hasSelection) { Icon(Icons.Outlined.ContentCopy, "Copy") }
+            IconButton(onClick = state::deleteSelected, enabled = hasSelection) { Icon(Icons.Outlined.Delete, "Delete") }
         },
     )
 }

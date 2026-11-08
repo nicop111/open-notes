@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.OffsetMapping
@@ -552,6 +553,46 @@ class EditorState(
             }?.id
     }
 
+    /** The text paragraph whose area contains [y] (no nearest-paragraph fallback, unlike [paragraphAt]). */
+    internal fun textParagraphAt(y: Float): String? =
+        textBlocks.firstOrNull { b -> paragraphBounds[b.id]?.let { y in it } == true }?.id
+
+    /** Bounds of the editor's visible area in root coordinates (for scrolling while a handle is dragged). */
+    internal var viewportInRoot: Rect? = null
+
+    /** The caret of [position] in editor column coordinates: x, and the top and bottom of its line. */
+    internal fun caretAt(position: TextPosition): Rect? {
+        val layout = textLayouts[position.blockId] ?: return null
+        val origin = fieldOrigins[position.blockId] ?: return null
+        val mapping = offsetMappings[position.blockId] ?: OffsetMapping.Identity
+        val displayed = mapping.originalToTransformed(position.offset + 1) // plus the sentinel
+            .coerceIn(0, layout.layoutInput.text.length)
+        return layout.getCursorRect(displayed).translate(origin - columnOrigin)
+    }
+
+    /** Start and end of the selected text, in document order. */
+    fun orderedTextRange(): Pair<TextPosition, TextPosition>? {
+        val range = textRange ?: return null
+        val texts = textBlocks
+        val ia = texts.indexOfFirst { it.id == range.first.blockId }
+        val ib = texts.indexOfFirst { it.id == range.second.blockId }
+        return if (ia < ib || (ia == ib && range.first.offset <= range.second.offset)) range else range.second to range.first
+    }
+
+    /** Dragging a selection handle: [fixed] is the other end of the selection, which stays. */
+    fun startHandleDrag(fixed: TextPosition) {
+        dragAnchor = fixed
+        dragWord = null
+    }
+
+    /** A tap while text is selected ends the selection and puts the cursor where the finger was. */
+    fun endSelectionAt(point: Offset) {
+        val position = textParagraphAt(point.y)?.let { hitTest(point) }
+        endSelection()
+        val block = position?.let { p -> textBlocks.firstOrNull { it.id == p.blockId } } ?: return
+        requestFocus(block.field, TextRange(position.offset))
+    }
+
     /** Text position under [point] (in editor column coordinates). */
     private fun hitTest(point: Offset): TextPosition? {
         val id = paragraphAt(point.y) ?: return null
@@ -575,8 +616,12 @@ class EditorState(
         while (start > 0 && text[start - 1].isLetterOrDigit()) start--
         while (end < text.length && text[end].isLetterOrDigit()) end++
         dragAnchor = TextPosition(position.blockId, start)
+        dragWord = Triple(position.blockId, start, end)
         selectText(TextPosition(position.blockId, start), TextPosition(position.blockId, end))
     }
+
+    /** The long-pressed word (paragraph, start, end): a drag that starts on it keeps it selected. */
+    private var dragWord: Triple<String, Int, Int>? = null
 
     /**
      * A long-press drag that started while typing left its paragraph: switch to selection mode
@@ -593,7 +638,22 @@ class EditorState(
     fun dragSelectionTo(point: Offset) {
         val anchor = dragAnchor ?: return
         val focus = hitTest(point) ?: return
-        selectText(anchor, focus)
+        val word = dragWord
+        if (word == null) {
+            selectText(anchor, focus)
+            return
+        }
+        val (id, start, end) = word
+        val texts = textBlocks
+        val wordIndex = texts.indexOfFirst { it.id == id }
+        val focusIndex = texts.indexOfFirst { it.id == focus.blockId }
+        val before = focusIndex < wordIndex || (focusIndex == wordIndex && focus.offset < start)
+        val after = focusIndex > wordIndex || (focusIndex == wordIndex && focus.offset > end)
+        when {
+            before -> selectText(TextPosition(id, end), focus)
+            after -> selectText(TextPosition(id, start), focus)
+            else -> selectText(TextPosition(id, start), TextPosition(id, end))
+        }
     }
 
     fun selectedPlainText(): String = selectedRanges().joinToString("\n") { (block, range) ->

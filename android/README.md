@@ -41,9 +41,11 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
     onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
     multiple pages per scan
-  - **Selection across lines**: long-press a word and drag beyond its line to select text spanning
-    several paragraphs (mid-line to mid-line), then format, copy or delete it; in *Select* mode you
-    can also tap paragraphs to select them whole
+  - **Selection across lines**: long-press a word to select it, then drag on or move its two
+    handles over any number of lines – paragraphs, list items and checklists alike; the note
+    scrolls while a handle is held at the top or bottom edge. Format, cut, copy or delete the
+    selection; a tap puts the cursor back. In *Select* mode you can also tap paragraphs to select
+    them whole
   - Divider lines (button in the formatting panel), undo/redo, autosave
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
   **find in note** with match navigation
@@ -52,7 +54,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
 - **@mentions** of contacts (type `@`), **links between notes** (type `>>`) and **collapsible sections** under headings
 - Pin notes, move between folders, duplicate, swipe to pin/delete (with undo)
 - Note list grouped by date (Today, Yesterday, Previous 7 Days…) or sorted by title/created,
-  list and gallery layouts
+  list and gallery layouts; optionally the app opens in *All Notes* instead of the folders
+  (Settings → *Start in All Notes*, off by default)
 - Share notes as plain text, Markdown, or as an **Open Notes file** (`.opennote`) that another
   Open Notes user can open to get a full copy with formatting, tables and attachments; share text/images *into* the app to create notes;
   "New note" launcher shortcut

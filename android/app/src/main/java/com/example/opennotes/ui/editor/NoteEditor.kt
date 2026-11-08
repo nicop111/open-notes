@@ -2,6 +2,12 @@ package com.example.opennotes.ui.editor
 
 import com.example.opennotes.core.model.AttachmentBlock
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -138,6 +144,8 @@ fun NoteEditor(
     onDrawOnImage: (AttachmentEditorBlock) -> Unit,
     onShareAttachment: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** The scroll state of the container, so dragging a selection handle to an edge scrolls on. */
+    scrollState: ScrollState? = null,
     header: @Composable () -> Unit = {},
 ) {
     val blocks = state.blocks
@@ -165,50 +173,122 @@ fun NoteEditor(
             textToolbar.hide()
         }
     }
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val handleRadius = with(density) { 11.dp.toPx() }
+    val handleTouch = with(density) { 28.dp.toPx() }
+    val scrollEdge = with(density) { 56.dp.toPx() }
+    val handleColor = MaterialTheme.colorScheme.primary
     Column(
         modifier.pointerInput(state) {
-            // One gesture handler for both modes, so a drag that switches into selection mode
-            // keeps going. Long press + drag:
-            //  - in selection mode: selects text from the pressed word to the finger,
-            //  - while typing: the text field handles it, until the finger leaves the paragraph;
-            //    then it continues as a selection across paragraphs.
+            // One gesture handler for both modes (each line is its own text field, and a field's
+            // own selection handles can't leave it):
+            //  - long press on text selects the word under the finger in selection mode (across
+            //    paragraphs); dragging on extends the selection,
+            //  - the two handles of a selected text range can be dragged over every line; the
+            //    note scrolls while a handle is near its top or bottom edge,
+            //  - a tap while text is selected ends the selection and puts the cursor there.
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val startParagraph = state.paragraphAt(down.position.y)
+                val startText = state.textParagraphAt(down.position.y)
                 var active = false
+                // Where the finger touches relative to the point it drags (a handle hangs below its line).
+                var grab = Offset.Zero
+                val handle = if (state.selectionMode) {
+                    state.orderedTextRange()?.let { (start, end) ->
+                        listOf(start to end, end to start).firstNotNullOfOrNull { (moved, fixed) ->
+                            val caret = state.caretAt(moved) ?: return@firstNotNullOfOrNull null
+                            val isStart = moved === start
+                            val center = Offset(caret.left + if (isStart) -handleRadius else handleRadius, caret.bottom + handleRadius)
+                            if ((down.position - center).getDistance() <= handleTouch) Triple(fixed, caret, center) else null
+                        }
+                    }
+                } else {
+                    null
+                }
+                if (handle != null) {
+                    active = true
+                    state.startHandleDrag(handle.first)
+                    grab = Offset(handle.second.left, handle.second.center.y) - down.position
+                    down.consume()
+                }
                 // A finger that moves before the long-press timeout scrolls: even a slow scroll
                 // across paragraphs must never turn into a selection.
                 var scrolling = false
+                var fingerInRoot = down.position + state.columnOrigin
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val waitMillis = when {
+                        active -> 16L // keeps scrolling while the finger rests near an edge
+                        scrolling || startText == null -> Long.MAX_VALUE
+                        // A little before the text field's own long press, which would select in its line only.
+                        else -> (viewConfiguration.longPressTimeoutMillis - 40 - (currentEvent.changes.first().uptimeMillis - down.uptimeMillis))
+                            .coerceAtLeast(1)
+                    }
+                    val event = if (waitMillis == Long.MAX_VALUE) awaitPointerEvent(PointerEventPass.Initial)
+                    else withTimeoutOrNull(waitMillis) { awaitPointerEvent(PointerEventPass.Initial) }
+                    if (event == null) {
+                        if (!active) {
+                            active = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (state.selectionMode) {
+                                state.startDragSelection(down.position)
+                            } else {
+                                focusManager.clearFocus()
+                                textToolbar.hide()
+                                state.beginSelectionFromTyping(down.position, down.position)
+                            }
+                        } else {
+                            val viewport = state.viewportInRoot
+                            val delta = when {
+                                viewport == null -> 0f
+                                fingerInRoot.y < viewport.top + scrollEdge -> -(viewport.top + scrollEdge - fingerInRoot.y) / 4
+                                fingerInRoot.y > viewport.bottom - scrollEdge -> (fingerInRoot.y - viewport.bottom + scrollEdge) / 4
+                                else -> 0f
+                            }
+                            if (delta != 0f && scrollState != null && scrollState.dispatchRawDelta(delta) != 0f) {
+                                state.dragSelectionTo(fingerInRoot - state.columnOrigin + grab)
+                            }
+                        }
+                        continue
+                    }
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
-                        // Don't let the paragraph react to the release (it would show its popup).
-                        if (active) change.consume()
+                        if (active) {
+                            // Don't let the paragraph react to the release (it would show its popup).
+                            change.consume()
+                        } else if (!scrolling && state.selectionMode && state.textRange != null) {
+                            change.consume()
+                            state.endSelectionAt(down.position)
+                        }
                         break
                     }
-                    val held = change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
-                    if (!active && !held && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                    if (!active && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
                         scrolling = true
                     }
-                    if (!active && !scrolling && held) {
-                        if (state.selectionMode) {
-                            active = true
-                            state.startDragSelection(down.position)
-                        } else if (startParagraph != null && state.paragraphAt(change.position.y) != startParagraph) {
-                            active = true
-                            focusManager.clearFocus()
-                            textToolbar.hide()
-                            state.beginSelectionFromTyping(down.position, change.position)
-                        }
-                    }
                     if (active) {
-                        state.dragSelectionTo(change.position)
+                        fingerInRoot = change.position + state.columnOrigin
+                        state.dragSelectionTo(change.position + grab)
                         change.consume()
                     }
                 }
             }
-        }.onGloballyPositioned { state.columnOrigin = it.positionInRoot() },
+        }.onGloballyPositioned { state.columnOrigin = it.positionInRoot() }
+            .drawWithContent {
+                drawContent()
+                // The selection handles: a drop below each end, its point at the caret.
+                val (start, end) = state.orderedTextRange() ?: return@drawWithContent
+                if (!state.selectionMode) return@drawWithContent
+                for ((position, isStart) in listOf(start to true, end to false)) {
+                    val caret = state.caretAt(position) ?: continue
+                    val center = Offset(caret.left + if (isStart) -handleRadius else handleRadius, caret.bottom + handleRadius)
+                    drawCircle(handleColor, handleRadius, center)
+                    drawRect(
+                        handleColor,
+                        topLeft = Offset(if (isStart) center.x else caret.left, caret.bottom),
+                        size = Size(handleRadius, handleRadius),
+                    )
+                }
+            },
     ) {
         // While selecting across paragraphs, the fields must not show their own copy/paste popup.
         CompositionLocalProvider(LocalTextToolbar provides if (state.selectionMode) NoTextToolbar else textToolbar) {
