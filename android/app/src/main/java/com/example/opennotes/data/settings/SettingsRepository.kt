@@ -37,6 +37,8 @@ data class Settings(
     val clipboardEnabled: Boolean = true,
     /** Sync directly with the group's devices on the same network (decision 0021). */
     val lanSync: Boolean = true,
+    /** Open "All Notes" instead of the folders when the app starts (Back still leads to the folders). */
+    val startInAllNotes: Boolean = false,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -51,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val saveCapturesToGallery = booleanPreferencesKey("save_captures_to_gallery")
         val clipboardEnabled = booleanPreferencesKey("clipboard_enabled")
         val lanSync = booleanPreferencesKey("lan_sync")
+        val startInAllNotes = booleanPreferencesKey("start_in_all_notes")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -66,6 +69,7 @@ class SettingsRepository(private val context: Context) {
             saveCapturesToGallery = this[Keys.saveCapturesToGallery] ?: defaults.saveCapturesToGallery,
             clipboardEnabled = this[Keys.clipboardEnabled] ?: defaults.clipboardEnabled,
             lanSync = this[Keys.lanSync] ?: defaults.lanSync,
+            startInAllNotes = this[Keys.startInAllNotes] ?: defaults.startInAllNotes,
         )
     }
 
@@ -73,6 +77,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setColorTheme(id: String) = context.dataStore.edit { it[Keys.colorTheme] = id }
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
+    suspend fun setStartInAllNotes(value: Boolean) = context.dataStore.edit { it[Keys.startInAllNotes] = value }
     suspend fun setLanSync(value: Boolean) = context.dataStore.edit { it[Keys.lanSync] = value }
     suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }
 

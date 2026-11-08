@@ -1,6 +1,12 @@
 package com.example.opennotes.ui
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -46,6 +52,7 @@ import com.example.opennotes.ui.search.SearchScreen
 import com.example.opennotes.ui.settings.SettingsScreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -130,6 +137,22 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
             }
         }
 
+        // "Start in All Notes": once per app start (not after rotation), on top of the folders so
+        // Back leads there, without the usual fade. A note opened by an intent meanwhile wins.
+        var startHandled by rememberSaveable { mutableStateOf(false) }
+        var instantEntryId by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            if (startHandled) return@LaunchedEffect
+            startHandled = true
+            if (!app.settings.settings.first().startInAllNotes) return@LaunchedEffect
+            if (nav.currentBackStackEntry?.destination?.hasRoute<FoldersRoute>() != true) return@LaunchedEffect
+            nav.navigate(NotesRoute.of(NoteFilter.All))
+            instantEntryId = nav.currentBackStackEntry?.id
+            // The transition is set up in the next frames; later moves to this list fade again.
+            repeat(2) { withFrameNanos { } }
+            instantEntryId = null
+        }
+
         LaunchedEffect(openNoteRequests) {
             openNoteRequests.collect { id -> openNote(id, isNew = true) }
         }
@@ -145,7 +168,17 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
         Surface(color = MaterialTheme.colorScheme.surface) {
             Row(Modifier.fillMaxSize()) {
                 Box(if (twoPane) Modifier.width(listPaneWidth) else Modifier.weight(1f)) {
-                    NavHost(navController = nav, startDestination = FoldersRoute) {
+                    NavHost(
+                        navController = nav,
+                        startDestination = FoldersRoute,
+                        // Navigation's default fade, except for the jump to All Notes at start.
+                        enterTransition = {
+                            if (targetState.id == instantEntryId) EnterTransition.None else fadeIn(tween(700))
+                        },
+                        exitTransition = {
+                            if (targetState.id == instantEntryId) ExitTransition.None else fadeOut(tween(700))
+                        },
+                    ) {
                         composable<FoldersRoute> {
                             FoldersScreen(
                                 onOpenFilter = { nav.navigate(NotesRoute.of(it)) },

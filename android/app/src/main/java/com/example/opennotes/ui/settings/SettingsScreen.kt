@@ -207,6 +207,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                 SwitchRow("Show notes of subfolders", "A folder also lists the notes of its subfolders", synced.showSubfolderNotes) {
                     scope.launch { syncedRepo.setShowSubfolderNotes(it) }
                 }
+                SwitchRow("Start in All Notes", "Open all notes instead of the folders when the app starts", settings.startInAllNotes) {
+                    scope.launch { repo.setStartInAllNotes(it) }
+                }
                 SwitchRow(
                     "Save new photos to gallery",
                     "Photos and scans taken in Open Notes are also saved, unencrypted, to Pictures/Open Notes",
