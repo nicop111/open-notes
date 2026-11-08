@@ -1,9 +1,31 @@
 #!/bin/sh
 # Refuses commits that add secrets, using gitleaks (https://github.com/gitleaks/gitleaks) with
-# the rules in .gitleaks.toml. Checks only what is staged.
+# the rules in .gitleaks.toml; commits that add absolute home-directory paths (they leak the user
+# name and machine layout); and commits whose author or committer email is a personal address instead of a GitHub
+# noreply address (git config user.email <id>+<login>@users.noreply.github.com).
 # Enable once per clone:  git config core.hooksPath .githooks
 # Bypass (only for a false positive you checked):  git commit --no-verify
 set -eu
+
+for who in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    case $(git var "$who") in
+        *"@users.noreply.github.com>"*) ;;
+        *)
+            echo "pre-commit: commit refused, $who uses a personal email: $(git var "$who" | sed 's/>.*/>/')" >&2
+            echo "  Use the GitHub noreply address: git config user.email <id>+<login>@users.noreply.github.com" >&2
+            exit 1
+            ;;
+    esac
+done
+
+home_paths=$(git diff --cached -U0 --no-color --no-ext-diff | grep -E '^\+' | grep -v '^+++ ' \
+    | grep -E '(/home/|/Users/)[A-Za-z0-9._-]+/' || true)
+if [ -n "$home_paths" ]; then
+    echo "pre-commit: commit refused, staged lines contain absolute home-directory paths:" >&2
+    echo "$home_paths" | head -20 >&2
+    echo "  Use paths relative to the repo, \$HOME or ~ instead." >&2
+    exit 1
+fi
 
 if ! command -v gitleaks >/dev/null 2>&1; then
     echo "pre-commit: gitleaks is not installed, so the secret check cannot run." >&2
