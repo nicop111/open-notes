@@ -561,3 +561,75 @@ fn removed_images_are_deleted_at_once_but_their_bytes_stay_for_undo() {
     assert!(s.attachment(&held).unwrap().deleted_at.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A backup made on one device restores the folder tree, notes in their folders and smart
+/// folders on another device (its own data key), plain or encrypted, and everything it brings
+/// is queued for sync there.
+#[test]
+fn backup_moves_folders_to_another_device() {
+    use opennotes_store::SyncStorage;
+
+    let key = crypto::generate_data_key();
+    let source_dir = temp_dir("folders-source");
+    let mut source = Store::open(&source_dir, &key).unwrap();
+    let work = source.create_folder("Work", None).unwrap();
+    let projects = source.create_folder("Projects", Some(&work.id)).unwrap();
+    let alpha = source.create_folder("Alpha", Some(&projects.id)).unwrap();
+    let empty = source.create_folder("Empty", None).unwrap();
+    let in_alpha = source
+        .create_note(Some(&alpha.id), &NoteDocument::from_plain_text("Plan\n#weekend"))
+        .unwrap();
+    let in_default = source
+        .create_note(None, &NoteDocument::from_plain_text("Groceries"))
+        .unwrap();
+    let filter = SmartFilter {
+        tags: vec!["weekend".into()],
+        ..Default::default()
+    };
+    let smart = source.save_smart_folder(None, "Weekend", &filter).unwrap();
+    let wrapped = crypto::wrap_key_with_password(&key, "pw", 1000, None).unwrap();
+
+    for (name, password) in [("plain", None), ("encrypted", Some("pw"))] {
+        let file = source_dir.join(format!("{name}.backup"));
+        source
+            .export_backup(&file, "test", password.map(|_| &wrapped))
+            .unwrap();
+        let dir = temp_dir(&format!("folders-target-{name}"));
+        let mut target = Store::open(&dir, &crypto::generate_data_key()).unwrap();
+        let result = target.import_backup(&file, password, &dir).unwrap();
+        assert_eq!((result.notes_added, result.folders), (2, 4), "{name}");
+
+        let tree: Vec<(String, Option<String>)> = target
+            .folders()
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.folder.name, f.folder.parent_id))
+            .collect();
+        for (folder, parent) in [
+            (&work, None),
+            (&projects, Some(&work.id)),
+            (&alpha, Some(&projects.id)),
+            (&empty, None),
+        ] {
+            assert_eq!(target.folder(&folder.id).unwrap(), source.folder(&folder.id).unwrap());
+            assert!(tree.contains(&(folder.name.clone(), parent.cloned())), "{name}: {tree:?}");
+        }
+        assert_eq!(
+            target.note_summary(&in_alpha).unwrap().folder_id.as_deref(),
+            Some(alpha.id.as_str())
+        );
+        assert_eq!(target.note_summary(&in_default).unwrap().folder_id, None);
+        assert_eq!(titles(&target, &NoteFilter::Folder(Some(work.id.clone()))), vec!["Plan"]);
+        assert_eq!(
+            titles(&target, &NoteFilter::FolderOnly(work.id.clone())),
+            Vec::<String>::new(),
+            "{name}: notes stay in their own folder"
+        );
+        assert_eq!(target.smart_folder(&smart).unwrap(), source.smart_folder(&smart).unwrap());
+        assert_eq!(titles(&target, &NoteFilter::Smart(smart.clone())), vec!["Plan"]);
+        // 4 folders, 2 notes, 1 smart folder – all uploaded by the next sync on this device.
+        assert_eq!(target.dirty_count().unwrap(), 7, "{name}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let _ = std::fs::remove_dir_all(source_dir);
+}
