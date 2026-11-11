@@ -182,7 +182,7 @@ server-package platform="linux/amd64":
 
 # Publish the current commit on GitHub: tag v<date>-<hash>, push, and a release with the APK, the
 # .deb and the server package (needs a clean tree on master, docker and gh after `gh auth login`)
-release:
+release notes="":
     #!/usr/bin/env bash
     set -euo pipefail
     v=$(scripts/version.sh)
@@ -199,7 +199,9 @@ release:
     ls "$deb" "$apk" "$server" >/dev/null
     git rev-parse -q --verify "refs/tags/$v" >/dev/null || git tag -a "$v" -m "Open Notes $v"
     git push origin master "$v"
-    gh release create "$v" --title "Open Notes $v" --generate-notes "$deb" "$apk" "$server"
+    # With a notes file (Markdown) as the description, else GitHub's list of commits.
+    if [ -n "{{notes}}" ]; then notes=(--notes-file "{{notes}}"); else notes=(--generate-notes); fi
+    gh release create "$v" --title "Open Notes $v" "${notes[@]}" "$deb" "$apk" "$server"
 
 # ── Housekeeping ─────────────────────────────────────────────────────────────
 
