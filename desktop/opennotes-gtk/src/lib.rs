@@ -383,6 +383,7 @@ pub fn install_resources() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         gtk::IconTheme::for_display(&display).add_resource_path("/com/example/OpenNotes/icons");
+        load_design_overrides(&display);
     }
     // Installed by the .deb (desktop/packaging); X11 window managers show it on the window.
     gtk::Window::set_default_icon_name(APP_ID);
@@ -491,4 +492,42 @@ fn show_about(app: &adw::Application) {
         .developer_name("Open Notes contributors")
         .build();
     about.present(app.active_window().as_ref());
+}
+
+/// Design experiments without changing the app: `$OPENNOTES_EXTRA_CSS` (a path prefix:
+/// `<prefix>-light.css` / `<prefix>-dark.css` are loaded above the app's own stylesheet,
+/// following the light/dark style) and `$OPENNOTES_ICON_THEME` + `$OPENNOTES_ICON_PATH` (an icon
+/// theme in that directory, used instead of the system's for this process).
+fn load_design_overrides(display: &gdk::Display) {
+    if let Some(prefix) = std::env::var_os("OPENNOTES_EXTRA_CSS") {
+        let extra = gtk::CssProvider::new();
+        let load = {
+            let extra = extra.clone();
+            move || {
+                let dark = adw::StyleManager::default().is_dark();
+                let mut path = prefix.clone();
+                path.push(if dark { "-dark.css" } else { "-light.css" });
+                extra.load_from_path(&path);
+            }
+        };
+        load();
+        palette::connect_changed(load);
+        gtk::style_context_add_provider_for_display(
+            display,
+            &extra,
+            gtk::STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
+    if let (Ok(name), Some(dir)) = (
+        std::env::var("OPENNOTES_ICON_THEME"),
+        std::env::var_os("OPENNOTES_ICON_PATH"),
+    ) {
+        let theme = gtk::IconTheme::for_display(display);
+        let mut paths = vec![std::path::PathBuf::from(dir)];
+        paths.extend(theme.search_path());
+        let paths: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+        theme.set_search_path(&paths);
+        // The display's theme follows GtkSettings (the desktop's icon theme), so set it there.
+        gtk::Settings::for_display(display).set_gtk_icon_theme_name(Some(&name));
+    }
 }

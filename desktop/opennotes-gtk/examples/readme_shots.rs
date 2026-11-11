@@ -250,26 +250,51 @@ fn main() -> glib::ExitCode {
         window.window.set_default_size(1400, 860);
         window.window.present();
 
-        let steps: Vec<Step> = vec![
-            // Same themes as the desktop panels in scripts/collage.py.
-            (
-                "desktop-light",
-                Box::new(|w| {
-                    w.test_action_with("theme", "light");
-                    w.test_action_with("color-theme", "amber");
-                    w.test_open_note("Trip to Lisbon");
-                }),
-            ),
-            (
-                "desktop-dark",
-                Box::new(|w| {
-                    w.test_action_with("theme", "dark");
-                    w.test_action_with("color-theme", "lavender");
-                    w.test_select_sidebar("All Notes");
-                    w.test_open_note("Physics revision");
-                }),
-            ),
-        ];
+        // `$OPENNOTES_SHOTS_COLOR` (design experiments): that color theme, light and dark.
+        let only = std::env::var("OPENNOTES_SHOTS_COLOR").ok();
+        let steps: Vec<Step> = if let Some(color) = only {
+            let (light, dark) = (color.clone(), color);
+            vec![
+                (
+                    "desktop-light",
+                    Box::new(move |w| {
+                        w.test_action_with("theme", "light");
+                        w.test_action_with("color-theme", &light);
+                        w.test_open_note("Trip to Lisbon");
+                    }),
+                ),
+                (
+                    "desktop-dark",
+                    Box::new(move |w| {
+                        w.test_action_with("theme", "dark");
+                        w.test_action_with("color-theme", &dark);
+                        w.test_select_sidebar("All Notes");
+                        w.test_open_note("Physics revision");
+                    }),
+                ),
+            ]
+        } else {
+            vec![
+                // Same themes as the desktop panels in scripts/collage.py.
+                (
+                    "desktop-light",
+                    Box::new(|w| {
+                        w.test_action_with("theme", "light");
+                        w.test_action_with("color-theme", "amber");
+                        w.test_open_note("Trip to Lisbon");
+                    }),
+                ),
+                (
+                    "desktop-dark",
+                    Box::new(|w| {
+                        w.test_action_with("theme", "dark");
+                        w.test_action_with("color-theme", "lavender");
+                        w.test_select_sidebar("All Notes");
+                        w.test_open_note("Physics revision");
+                    }),
+                ),
+            ]
+        };
         let index = Rc::new(Cell::new(0usize));
         let app = app.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(1500), {
