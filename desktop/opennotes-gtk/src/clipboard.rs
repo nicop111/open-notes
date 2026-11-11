@@ -443,7 +443,9 @@ impl ClipboardPage {
                 }
                 return;
             }
-            if formats.contains_type(gdk::Texture::static_type()) && !formats.contains_type(glib::Type::STRING) {
+            if formats.contains_type(gdk::Texture::static_type())
+                && !formats.contains_type(glib::Type::STRING)
+            {
                 let texture = clipboard.read_texture_future().await;
                 if let (Some(this), Ok(Some(texture))) = (this.upgrade(), texture)
                     && let Some(add) = this.callbacks.borrow().add_image.as_ref()
@@ -469,9 +471,9 @@ impl ClipboardPage {
     /// Ctrl+V would paste into the field instead of pinning).
     pub fn leave_entry(&self) {
         if let Some(root) = self.widget.root()
-            && root
-                .focus()
-                .is_some_and(|f| f.is_ancestor(&self.entry) || f == *self.entry.upcast_ref::<gtk::Widget>())
+            && root.focus().is_some_and(|f| {
+                f.is_ancestor(&self.entry) || f == *self.entry.upcast_ref::<gtk::Widget>()
+            })
         {
             root.set_focus(gtk::Widget::NONE);
         }
@@ -558,7 +560,12 @@ impl ClipboardPage {
     }
 
     /// Adds a card with `content` and the countdown footer; returns the countdown label.
-    fn append_card(&self, clip: &Clip, content: impl IsA<gtk::Widget>, tooltip: &str) -> gtk::Label {
+    fn append_card(
+        &self,
+        clip: &Clip,
+        content: impl IsA<gtk::Widget>,
+        tooltip: &str,
+    ) -> gtk::Label {
         let time = gtk::Label::builder()
             .css_classes(["caption", "dim-label", "numeric"])
             .build();

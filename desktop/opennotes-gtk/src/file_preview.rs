@@ -45,7 +45,10 @@ pub fn details(info: &FileInfo) -> String {
         .map(|d| d.to_string())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "File".into());
-    let mut parts = vec![kind, glib::format_size(info.byte_size.max(0) as u64).to_string()];
+    let mut parts = vec![
+        kind,
+        glib::format_size(info.byte_size.max(0) as u64).to_string(),
+    ];
     if let Ok(date) = glib::DateTime::from_unix_local(info.added_at / 1000)
         && let Ok(text) = date.format("Added %e %b %Y, %H:%M")
     {

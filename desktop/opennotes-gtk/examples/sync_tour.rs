@@ -185,8 +185,14 @@ fn main() -> glib::ExitCode {
                             None,
                         )
                         .unwrap();
-                        p.add_file_clip(b"%PDF-1.7 fake", "application/pdf", "Ticket.pdf", None, None)
-                            .unwrap();
+                        p.add_file_clip(
+                            b"%PDF-1.7 fake",
+                            "application/pdf",
+                            "Ticket.pdf",
+                            None,
+                            None,
+                        )
+                        .unwrap();
                         sync_once(p).unwrap();
                     });
                 }),

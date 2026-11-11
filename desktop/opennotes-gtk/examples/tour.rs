@@ -482,6 +482,29 @@ fn main() -> glib::ExitCode {
                 Box::new(|w| w.test_action("toggle-expand")),
             ),
             ("05-search", Box::new(|w| w.test_search("milk"))),
+            (
+                "05-search-open-note",
+                Box::new(|w| {
+                    w.test_search("");
+                    w.test_search("milk one");
+                    w.test_open_note("Desktop test");
+                }),
+            ),
+            (
+                "05-search-clips",
+                Box::new(|w| {
+                    w.test_search("");
+                    w.test_search("boarding");
+                }),
+            ),
+            (
+                "05-search-shortcut",
+                Box::new(|w| {
+                    w.test_search("");
+                    w.test_show_clipboard();
+                    w.test_action("search-all");
+                }),
+            ),
             ("05b-settings", Box::new(|w| w.test_action("settings"))),
             (
                 "05b2-settings-encryption",

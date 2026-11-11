@@ -234,7 +234,10 @@ fn open_pad(
     let shown = background.as_ref().map(|(image, _)| {
         let (w, h) = (image.width() as f64, image.height() as f64);
         let scale = (CANVAS.0 as f64 / w).min(CANVAS.1 as f64 / h).min(1.0);
-        let (sw, sh) = (((w * scale).round() as i32).max(1), ((h * scale).round() as i32).max(1));
+        let (sw, sh) = (
+            ((w * scale).round() as i32).max(1),
+            ((h * scale).round() as i32).max(1),
+        );
         let preview = image
             .scale_simple(sw, sh, gtk::gdk_pixbuf::InterpType::Bilinear)
             .unwrap_or_else(|| image.clone());
@@ -300,13 +303,21 @@ fn open_pad(
     area.add_controller(drag);
 
     let dialog = adw::Dialog::builder()
-        .title(if background.is_some() { "Draw on Image" } else { "Drawing" })
+        .title(if background.is_some() {
+            "Draw on Image"
+        } else {
+            "Drawing"
+        })
         .content_width(CANVAS.0 + 48)
         .content_height(CANVAS.1 + 160)
         .build();
     let header = adw::HeaderBar::new();
     let insert = gtk::Button::builder()
-        .label(if background.is_some() { "_Save" } else { "_Insert" })
+        .label(if background.is_some() {
+            "_Save"
+        } else {
+            "_Insert"
+        })
         .use_underline(true)
         .css_classes(["suggested-action"])
         .build();
@@ -488,7 +499,13 @@ pub fn test_render_on_image(image: &Pixbuf, jpeg: bool) -> Vec<u8> {
             width: 6.0,
         },
         Stroke {
-            points: vec![(600.0, 480.0), (440.0, 320.0), (440.0, 380.0), (440.0, 320.0), (500.0, 320.0)],
+            points: vec![
+                (600.0, 480.0),
+                (440.0, 320.0),
+                (440.0, 380.0),
+                (440.0, 320.0),
+                (500.0, 320.0),
+            ],
             color: INK_COLORS[1],
             width: 6.0,
         },

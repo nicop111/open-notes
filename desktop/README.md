@@ -89,7 +89,11 @@ The page shows the sync icon too, so uploads are visible.
 
 Select several notes with Ctrl/Shift-click to pin, move (also by dragging them onto a folder)
 or delete them together (right click or the Delete key). Find in note with Ctrl+F or the search
-button in the bottom bar. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
+button in the bottom bar. Search all notes with Ctrl+Shift+F from anywhere (or Ctrl+F outside a
+note): a rounded field floats over the notes list; results show how often each note matches
+("3 matches"), matching clipboard clips follow under "Clipboard" (click copies the text or
+previews the file), and a note opened from the results has every hit highlighted, the first one
+scrolled into view, with find in note ready to step through them. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
 **Settings** (gear button above the folders, Ctrl+comma) are laid out like on Android: style (system,

@@ -168,7 +168,8 @@ impl ImageLoader {
         cache.retain(|(cached, _), (image, _)| {
             let keep = cached != id;
             if !keep {
-                self.cache_bytes.set(self.cache_bytes.get() - texture_bytes(&image.texture));
+                self.cache_bytes
+                    .set(self.cache_bytes.get() - texture_bytes(&image.texture));
             }
             keep
         });

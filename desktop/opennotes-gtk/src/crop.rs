@@ -6,8 +6,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::prelude::*;
 use gtk::gdk;
+use gtk::prelude::*;
 use opennotes_app::opennotes_core::imaging::{self, Corners};
 
 /// Margin around the image, so handles at its edges stay reachable.
@@ -28,9 +28,8 @@ impl CropView {
     /// `texture` shows the image (possibly scaled down) whose upright size is `natural`.
     pub fn new(texture: &gdk::Texture, natural: (i32, i32), corners: Option<Corners>) -> Rc<Self> {
         let natural = (natural.0.max(1) as f64, natural.1.max(1) as f64);
-        let corners = corners.unwrap_or_else(|| {
-            imaging::full_corners(natural.0 as u32, natural.1 as u32)
-        });
+        let corners =
+            corners.unwrap_or_else(|| imaging::full_corners(natural.0 as u32, natural.1 as u32));
         let picture = gtk::Picture::builder()
             .paintable(texture)
             .can_shrink(true)
@@ -99,7 +98,10 @@ impl CropView {
 
     /// The corners as stored (rounded); `None` if they don't make a usable crop.
     pub fn corners(&self) -> Option<Corners> {
-        let corners = self.corners.borrow().map(|[x, y]| [x.round() as i64, y.round() as i64]);
+        let corners = self
+            .corners
+            .borrow()
+            .map(|[x, y]| [x.round() as i64, y.round() as i64]);
         imaging::valid_corners(&corners).then_some(corners)
     }
 
@@ -115,7 +117,8 @@ impl CropView {
             let c = *self.corners.borrow();
             let (left, right) = (c[0][0].min(c[3][0]), c[1][0].max(c[2][0]));
             let (top, bottom) = (c[0][1].min(c[1][1]), c[2][1].max(c[3][1]));
-            *self.corners.borrow_mut() = [[left, top], [right, top], [right, bottom], [left, bottom]];
+            *self.corners.borrow_mut() =
+                [[left, top], [right, top], [right, bottom], [left, bottom]];
             self.area.queue_draw();
         }
     }

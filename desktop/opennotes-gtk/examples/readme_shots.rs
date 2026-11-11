@@ -242,7 +242,9 @@ fn main() -> glib::ExitCode {
         };
         seed(&mut session);
         if let Some(backup) = &backup {
-            session.export_backup(backup, None).expect("export demo backup");
+            session
+                .export_backup(backup, None)
+                .expect("export demo backup");
         }
         let window = Window::new(app, session);
         window.window.set_default_size(1400, 860);

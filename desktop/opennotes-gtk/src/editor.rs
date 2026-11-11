@@ -365,6 +365,7 @@ impl Editor {
             let (hit, current, on_current) = find_colors();
             if let Some(tag) = buffer.tag_table().lookup("find") {
                 tag.set_background_rgba(Some(&hit));
+                tag.set_underline_rgba(Some(&current));
             }
             if let Some(tag) = buffer.tag_table().lookup("find-current") {
                 tag.set_background_rgba(Some(&current));
@@ -481,12 +482,13 @@ impl Editor {
     /// A change happened: record it once editing pauses (like Android's 800 ms).
     fn schedule_record(&self) {
         let this = self.this.borrow().clone();
-        let source = glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
-            if let Some(this) = this.upgrade() {
-                this.history.borrow_mut().pending = None;
-                this.record();
-            }
-        });
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                if let Some(this) = this.upgrade() {
+                    this.history.borrow_mut().pending = None;
+                    this.record();
+                }
+            });
         if let Some(old) = self.history.borrow_mut().pending.replace(source) {
             old.remove();
         }
@@ -502,7 +504,10 @@ impl Editor {
     fn update_undo_buttons(&self) {
         let (can_undo, can_redo) = {
             let h = self.history.borrow();
-            (!h.past.is_empty() || h.pending.is_some(), !h.future.is_empty())
+            (
+                !h.past.is_empty() || h.pending.is_some(),
+                !h.future.is_empty(),
+            )
         };
         if let Some((undo, redo)) = self.undo_buttons.borrow().as_ref() {
             undo.set_sensitive(can_undo);
@@ -565,7 +570,10 @@ impl Editor {
     fn size_image(&self, image: &NoteImage) {
         let (width, height) = image.natural.get();
         let (width, height) = (width.max(1) as f64, height.max(1) as f64);
-        let shown = match self.attachment_block(&image.anchor).and_then(|a| a.display_width()) {
+        let shown = match self
+            .attachment_block(&image.anchor)
+            .and_then(|a| a.display_width())
+        {
             Some(percent) => self.text_width() as f64 * percent as f64 / 100.0,
             None => width.min(self.image_width() as f64),
         };
@@ -644,11 +652,54 @@ impl Editor {
                 hits.push((s.offset(), e.offset()));
                 from = e;
             }
+            // Several words that don't occur together (a query from the notes search): every
+            // word that starts with one of them, as the notes search matches.
+            if hits.is_empty()
+                && opennotes_app::opennotes_core::search::query_terms(query).len() > 1
+            {
+                hits = self.term_hits(query);
+            }
         }
         let cursor = self.cursor_offset();
         let current = hits.iter().position(|(s, _)| *s >= cursor).unwrap_or(0);
         *self.find.borrow_mut() = (hits, current);
         self.show_find(false)
+    }
+
+    /// Character offsets of the words matching a term of `query` (core `search::match_ranges`).
+    fn term_hits(&self, query: &str) -> Vec<(i32, i32)> {
+        let (s, e) = self.buffer.bounds();
+        // With the anchors' U+FFFC, so character positions are buffer offsets.
+        let text = self.buffer.slice(&s, &e, true);
+        let ranges = opennotes_app::opennotes_core::search::match_ranges(&text, query);
+        let mut hits = Vec::with_capacity(ranges.len());
+        let (mut byte, mut chars) = (0, 0i32);
+        for r in ranges {
+            chars += text[byte..r.start].chars().count() as i32;
+            let start = chars;
+            chars += text[r.start..r.end].chars().count() as i32;
+            byte = r.end;
+            hits.push((start, chars));
+        }
+        hits
+    }
+
+    /// Scrolls the current hit to the upper third of the view (after opening a note from the
+    /// notes search; GTK scrolls to a mark once the new text is laid out).
+    pub fn reveal_find(&self) {
+        let (hits, current) = self.find.borrow().clone();
+        let Some((s, _)) = hits.get(current) else {
+            return;
+        };
+        let iter = self.buffer.iter_at_offset(*s);
+        let mark = self.buffer.create_mark(None, &iter, true);
+        self.view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.3);
+        let buffer = self.buffer.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            if !mark.is_deleted() {
+                buffer.delete_mark(&mark);
+            }
+        });
     }
 
     /// Moves to the next (`delta` 1) or previous (-1) hit.
@@ -772,6 +823,8 @@ impl Editor {
             &gtk::TextTag::builder()
                 .name("find")
                 .background_rgba(&hit)
+                .underline(pango::Underline::Single)
+                .underline_rgba(&current)
                 .build(),
         );
         table.add(
@@ -779,6 +832,7 @@ impl Editor {
                 .name("find-current")
                 .background_rgba(&current)
                 .foreground_rgba(&on_current)
+                .weight(700)
                 .build(),
         );
         // Code and formula lines (FORMAT.md, "Code lines and formula lines"); the boxes of code
@@ -1451,7 +1505,10 @@ impl Editor {
     /// the server. A click opens the preview (decision 0018).
     fn attachment_widget(&self, a: &AttachmentBlock) -> gtk::Widget {
         let record = self.host.attachment_record(&a.attachment_id);
-        let card = gtk::Box::builder().spacing(10).css_classes(["card"]).build();
+        let card = gtk::Box::builder()
+            .spacing(10)
+            .css_classes(["card"])
+            .build();
         let icon = gtk::Image::from_gicon(&crate::file_preview::icon(
             record.as_ref().map_or("", |r| r.mime_type.as_str()),
         ));
@@ -1479,12 +1536,18 @@ impl Editor {
         if let Some(r) = &record {
             labels.append(
                 &gtk::Label::builder()
-                    .label(crate::file_preview::details(&crate::file_preview::FileInfo {
-                        name: r.file_name.clone(),
-                        mime_type: r.mime_type.clone(),
-                        byte_size: r.byte_size,
-                        added_at: r.created_at,
-                    }).split(" · ").take(2).collect::<Vec<_>>().join(" · "))
+                    .label(
+                        crate::file_preview::details(&crate::file_preview::FileInfo {
+                            name: r.file_name.clone(),
+                            mime_type: r.mime_type.clone(),
+                            byte_size: r.byte_size,
+                            added_at: r.created_at,
+                        })
+                        .split(" · ")
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    )
                     .xalign(0.0)
                     .css_classes(["caption", "dim-label"])
                     .build(),
@@ -1540,9 +1603,7 @@ impl Editor {
     fn image_widget(self: &Rc<Self>, anchor: &gtk::TextChildAnchor) -> gtk::Widget {
         let block = self.attachment_block(anchor).unwrap_or_default();
         let record = self.host.attachment_record(&block.attachment_id);
-        let natural = record
-            .and_then(|r| r.width.zip(r.height))
-            .unwrap_or((4, 3));
+        let natural = record.and_then(|r| r.width.zip(r.height)).unwrap_or((4, 3));
         let picture = gtk::Picture::builder()
             .can_shrink(true)
             .css_classes(["note-image"])
@@ -1584,7 +1645,10 @@ impl Editor {
 
     /// Shows the block's current attachment in the picture once it is decoded.
     fn load_image(self: &Rc<Self>, image: &Rc<NoteImage>) {
-        let Some(id) = self.attachment_block(&image.anchor).map(|a| a.attachment_id) else {
+        let Some(id) = self
+            .attachment_block(&image.anchor)
+            .map(|a| a.attachment_id)
+        else {
             return;
         };
         let Some(loader) = self.host.images() else {
@@ -1599,12 +1663,17 @@ impl Editor {
             ImageSize::Note,
             move || host.attachment(&fetch_id).map(|(bytes, _, _)| bytes),
             move |loaded| {
-                let (Some(this), Some(image), Some(loaded)) = (this.upgrade(), weak.upgrade(), loaded)
+                let (Some(this), Some(image), Some(loaded)) =
+                    (this.upgrade(), weak.upgrade(), loaded)
                 else {
                     return;
                 };
                 // The block may show another image by now (a crop was applied meanwhile).
-                if this.attachment_block(&image.anchor).map(|a| a.attachment_id) != Some(id) {
+                if this
+                    .attachment_block(&image.anchor)
+                    .map(|a| a.attachment_id)
+                    != Some(id)
+                {
                     return;
                 }
                 image.picture.set_paintable(Some(&loaded.texture));
@@ -1664,9 +1733,11 @@ impl Editor {
         let this = Rc::downgrade(self);
         let weak = Rc::downgrade(image);
         size.connect_activate(move |action, value| {
-            let (Some(this), Some(image), Some(value)) =
-                (this.upgrade(), weak.upgrade(), value.and_then(|v| v.get::<String>()))
-            else {
+            let (Some(this), Some(image), Some(value)) = (
+                this.upgrade(),
+                weak.upgrade(),
+                value.and_then(|v| v.get::<String>()),
+            ) else {
                 return;
             };
             action.set_state(&value.to_variant());
@@ -1781,8 +1852,11 @@ impl Editor {
         // away under the pointer, so they stay while the pointer is over the table.
         let hover = gtk::EventControllerMotion::new();
         let hide = {
-            let (container, focus, hover) =
-                (container.downgrade(), controller.downgrade(), hover.downgrade());
+            let (container, focus, hover) = (
+                container.downgrade(),
+                controller.downgrade(),
+                hover.downgrade(),
+            );
             move || {
                 let (Some(container), Some(focus), Some(hover)) =
                     (container.upgrade(), focus.upgrade(), hover.upgrade())
@@ -2517,8 +2591,7 @@ impl Editor {
             let (y, height) = self.view.line_yrange(&last);
             let (top, bottom) = (top + CODE_GAP, y + height - CODE_GAP);
             if bottom > visible.y() && top < visible.y() + visible.height() {
-                let rect =
-                    gtk::graphene::Rect::new(left, top as f32, width, (bottom - top) as f32);
+                let rect = gtk::graphene::Rect::new(left, top as f32, width, (bottom - top) as f32);
                 snapshot.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(rect, 6.0));
                 snapshot.append_color(&code_background(), &rect);
                 snapshot.pop();

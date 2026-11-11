@@ -175,6 +175,20 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 .folder-sidebar row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
 .folder-sidebar row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.8; }
 
+/* The notes search floats over the list: a rounded field with a shadow; the list makes room
+   for it while it shows (`searching`). */
+.floating-search {
+  margin: 6px 10px;
+  border-radius: 999px;
+  background-color: var(--card-bg-color);
+  box-shadow: 0 1px 3px alpha(black, 0.12), 0 4px 14px alpha(black, 0.14), 0 0 0 1px alpha(currentColor, 0.07);
+}
+.floating-search entry { background: none; box-shadow: none; border-radius: 999px; min-height: 38px; padding: 0 12px; }
+.floating-search entry:focus-within { box-shadow: inset 0 0 0 2px alpha(var(--accent-color), 0.6); }
+.note-list.searching { padding-top: 56px; }
+/* How often a search result matches in its note. */
+.match-count { border-radius: 999px; padding: 0 7px; background-color: alpha(var(--accent-color), 0.16); color: var(--accent-color); font-weight: bold; }
+.note-list row:selected .match-count { background-color: alpha(currentColor, 0.18); color: inherit; }
 /* Notes as separate cards. */
 .note-list { background: none; padding: 4px 0 12px; }
 .note-list row {

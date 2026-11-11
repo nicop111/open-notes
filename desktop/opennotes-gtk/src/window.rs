@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
 use opennotes_app::opennotes_core::files;
 use opennotes_app::opennotes_core::imaging::{self, Corners};
-use opennotes_app::opennotes_core::records::{Attachment, ListSort, ListView, Settings};
+use opennotes_app::opennotes_core::records::{Attachment, Clip, ListSort, ListView, Settings};
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
@@ -84,8 +84,10 @@ pub struct Window {
     /// The row a Shift+click range starts from (the last plain or Ctrl click).
     select_anchor: RefCell<Option<String>>,
     list_title: adw::WindowTitle,
-    search_bar: gtk::SearchBar,
+    search_bar: FloatingSearch,
     search_entry: gtk::SearchEntry,
+    /// Clipboard clips matching the search, shown after the notes (rows past `list_items`).
+    search_clips: RefCell<Vec<Clip>>,
     editor: Rc<Editor>,
     editor_page: adw::NavigationPage,
     editor_stack: gtk::Stack,
@@ -132,11 +134,49 @@ pub struct Window {
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
     settings_dialog: RefCell<Option<Rc<crate::settings::SettingsDialog>>>,
     find: FindBar,
+    /// Opening find in note without taking the focus (showing the hits of the notes search).
+    find_quietly: Cell<bool>,
     zoom_action: gio::SimpleAction,
     /// Notes a context menu acts on (the selected ones when right-clicking a selected row).
     context_notes: RefCell<Vec<String>>,
     /// Notes of the last bulk delete, for its "Undo" toast.
     last_trashed: RefCell<Vec<String>>,
+}
+
+/// The notes search: a rounded field floating over the top of the notes list.
+struct FloatingSearch {
+    revealer: gtk::Revealer,
+    entry: gtk::SearchEntry,
+}
+
+impl FloatingSearch {
+    fn new(entry: &gtk::SearchEntry) -> Self {
+        let field = gtk::Box::builder().css_classes(["floating-search"]).build();
+        field.append(entry);
+        let revealer = gtk::Revealer::builder()
+            .child(&field)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(160)
+            .valign(gtk::Align::Start)
+            .build();
+        FloatingSearch {
+            revealer,
+            entry: entry.clone(),
+        }
+    }
+
+    /// Shows the field with the focus in it (its text selected), or hides it.
+    fn set_search_mode(&self, on: bool) {
+        self.revealer.set_reveal_child(on);
+        if on {
+            self.entry.grab_focus();
+            self.entry.select_region(0, -1);
+        }
+    }
+
+    fn is_search_mode(&self) -> bool {
+        self.revealer.reveals_child()
+    }
 }
 
 /// Find in note: the search row above the bottom bar and its toggle in the bar.
@@ -260,7 +300,9 @@ fn read_user_file(path: &Path) -> Result<(Vec<u8>, String, String), String> {
         .map_err(|_| format!("Could not read {name}"))?
         .len();
     if !files::is_allowed_size(size) {
-        return Err(format!("{name} is too large – files can have at most 100 MB"));
+        return Err(format!(
+            "{name} is too large – files can have at most 100 MB"
+        ));
     }
     let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
     let guessed = gio::content_type_guess(Some(path), Some(bytes.as_slice())).0;
@@ -452,17 +494,11 @@ impl Window {
             .placeholder_text("Search notes")
             .hexpand(true)
             .build();
-        let search_bar = gtk::SearchBar::builder()
-            .child(
-                &adw::Clamp::builder()
-                    .child(&search_entry)
-                    .maximum_size(400)
-                    .build(),
-            )
-            .build();
-        search_bar.connect_entry(&search_entry);
+        search_button.set_tooltip_text(Some("Search All Notes (Ctrl+Shift+F)"));
+        let search_bar = FloatingSearch::new(&search_entry);
         search_bar
-            .bind_property("search-mode-enabled", &search_button, "active")
+            .revealer
+            .bind_property("reveal-child", &search_button, "active")
             .bidirectional()
             .sync_create()
             .build();
@@ -480,17 +516,18 @@ impl Window {
             Some("list"),
         );
         list_stack.add_named(&empty_list, Some("empty"));
+        let list_overlay = gtk::Overlay::builder().child(&list_stack).build();
+        list_overlay.add_overlay(&search_bar.revealer);
         let list_view = adw::ToolbarView::new();
         list_view.add_css_class("notes-pane");
         list_view.add_top_bar(&list_header);
-        list_view.add_top_bar(&search_bar);
         let storage_banner = adw::Banner::builder()
             .title("Cloud storage is full – some changes aren't synced")
             .button_label("Details")
             .action_name("win.sync")
             .build();
         list_view.add_top_bar(&storage_banner);
-        list_view.set_content(Some(&list_stack));
+        list_view.set_content(Some(&list_overlay));
         let show_sidebar = icon_button("sidebar-show-symbolic", "Show Folders");
         show_sidebar.set_halign(gtk::Align::Start);
         show_sidebar.set_margin_start(6);
@@ -716,6 +753,7 @@ impl Window {
             list_title,
             search_bar,
             search_entry,
+            search_clips: RefCell::new(Vec::new()),
             editor,
             editor_page,
             editor_stack,
@@ -750,6 +788,7 @@ impl Window {
             sync_dialog: RefCell::new(None),
             settings_dialog: RefCell::new(None),
             find,
+            find_quietly: Cell::new(false),
             zoom_action,
             context_notes: RefCell::new(Vec::new()),
             last_trashed: RefCell::new(Vec::new()),
@@ -1107,24 +1146,27 @@ impl Window {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            let id = this
-                .list_items
-                .borrow()
-                .get(row.index() as usize)
-                .map(|n| n.id.clone());
+            let index = row.index() as usize;
+            let id = this.list_items.borrow().get(index).map(|n| n.id.clone());
             if let Some(id) = id {
                 this.open_note(&id);
                 this.inner.set_show_content(true);
+                return;
             }
+            this.activate_search_clip(index);
         });
         let this = Rc::downgrade(self);
         self.list.set_header_func(move |row, before| {
             let Some(this) = this.upgrade() else { return };
             let items = this.list_items.borrow();
+            let clips = !this.search_clips.borrow().is_empty();
             let group = |i: i32| -> Option<String> {
-                let note = items.get(i as usize)?;
+                let Some(note) = items.get(i as usize) else {
+                    // Clips after the notes in search results.
+                    return clips.then(|| "Clipboard".into());
+                };
                 if note.snippet.is_some() {
-                    return None;
+                    return clips.then(|| "Notes".into());
                 }
                 if note.pinned && note.trashed_at.is_none() {
                     return Some("Pinned".into());
@@ -1175,13 +1217,23 @@ impl Window {
         });
         let this = Rc::downgrade(self);
         self.search_bar
-            .connect_search_mode_enabled_notify(move |bar| {
+            .revealer
+            .connect_reveal_child_notify(move |bar| {
                 let Some(this) = this.upgrade() else { return };
-                if !bar.is_search_mode() {
+                if bar.reveals_child() {
+                    this.list.add_css_class("searching");
+                } else {
+                    this.list.remove_css_class("searching");
                     this.search_entry.set_text("");
                     this.refresh_list();
                 }
             });
+        let this = Rc::downgrade(self);
+        self.search_entry.connect_stop_search(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.search_bar.set_search_mode(false);
+            }
+        });
 
         let this = Rc::downgrade(self);
         self.editor.connect_changed(move || {
@@ -1324,6 +1376,9 @@ impl Window {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let state = gesture.current_event_state();
             match this.list.row_at_y(y as i32) {
+                Some(row) if row.index() as usize >= this.list_items.borrow().len() => {
+                    this.activate_search_clip(row.index() as usize)
+                }
                 Some(row) => this.click_note_row(
                     &row,
                     state.contains(gdk::ModifierType::CONTROL_MASK),
@@ -1451,9 +1506,14 @@ impl Window {
                         w.find.toggle.set_active(true);
                     }
                 } else {
-                    w.search_bar.set_search_mode(true);
+                    w.open_search();
                 }
             }),
+        );
+        add(
+            "search-all",
+            &["<Ctrl><Shift>f"],
+            Box::new(|w| w.open_search()),
         );
         add(
             "zoom-in",
@@ -2431,6 +2491,7 @@ impl Window {
             self.show_search(&self.search_entry.text());
             return;
         }
+        self.search_clips.borrow_mut().clear();
         let filter = match self.filter.borrow().clone() {
             NoteFilter::Folder(Some(id)) if !self.settings.borrow().show_subfolder_notes() => {
                 NoteFilter::FolderOnly(id)
@@ -2456,13 +2517,120 @@ impl Window {
         });
     }
 
+    /// Search results: matching notes, then matching clipboard clips.
     fn show_search(self: &Rc<Self>, query: &str) {
-        let results = self.session.borrow().store.search(query);
-        match results {
-            Ok(results) => self.fill_list(results),
-            Err(e) => self.toast(&e.to_string()),
+        let (results, clips) = {
+            let session = self.session.borrow();
+            (
+                session.store.search(query),
+                session.store.search_clips(query).unwrap_or_default(),
+            )
+        };
+        let clip_count = clips.len();
+        *self.search_clips.borrow_mut() = clips.iter().map(|(c, _)| c.clone()).collect();
+        let note_count = match results {
+            Ok(results) => {
+                let count = results.len();
+                self.fill_list(results);
+                count
+            }
+            Err(e) => {
+                self.toast(&e.to_string());
+                0
+            }
+        };
+        self.append_clip_results(&clips);
+        self.list_title
+            .set_subtitle(&search_subtitle(note_count, clip_count));
+    }
+
+    /// A clip among the search results (list row `index`): copies its text or previews its file,
+    /// as on the clipboard page.
+    fn activate_search_clip(self: &Rc<Self>, index: usize) {
+        let notes = self.list_items.borrow().len();
+        let clip = index
+            .checked_sub(notes)
+            .and_then(|i| self.search_clips.borrow().get(i).cloned());
+        if let Some(clip) = clip {
+            if clip.file.is_some() {
+                self.preview_clip(&clip.id);
+            } else {
+                self.window.clipboard().set_text(&clip.text);
+                self.toast("Copied");
+            }
         }
-        self.list_title.set_subtitle("Search");
+    }
+
+    /// Rows for clips matching the search, after the notes (activating one copies its text or
+    /// previews its file).
+    fn append_clip_results(
+        &self,
+        clips: &[(Clip, opennotes_app::opennotes_core::search::TextMatch)],
+    ) {
+        for (clip, found) in clips {
+            let row_box = gtk::Box::builder()
+                .spacing(10)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(4)
+                .margin_end(4)
+                .build();
+            let icon = match &clip.file {
+                Some(file) => gio::content_type_get_symbolic_icon(
+                    &gio::content_type_from_mime_type(&file.mime_type)
+                        .unwrap_or_else(|| "application/octet-stream".into()),
+                ),
+                None => gio::ThemedIcon::new("edit-paste-symbolic").upcast(),
+            };
+            row_box.append(
+                &gtk::Image::builder()
+                    .gicon(&icon)
+                    .pixel_size(20)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            let text = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .hexpand(true)
+                .build();
+            let line = gtk::Box::builder().spacing(8).build();
+            line.append(
+                &gtk::Label::builder()
+                    .label(marked_snippet(&found.snippet))
+                    .use_markup(true)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
+            if found.count > 1 {
+                line.append(&match_count_label(found.count));
+            }
+            text.append(&line);
+            text.append(
+                &gtk::Label::builder()
+                    .label(if clip.file.is_some() {
+                        "Clipboard · file – click to preview"
+                    } else {
+                        "Clipboard – click to copy"
+                    })
+                    .xalign(0.0)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+            row_box.append(&text);
+            let row = gtk::ListBoxRow::builder()
+                .child(&row_box)
+                .selectable(false)
+                .build();
+            self.list.append(&row);
+        }
+        if !clips.is_empty() {
+            self.list_stack.set_visible_child_name("list");
+            self.list.invalidate_headers();
+        }
     }
 
     fn folder_label(&self, folder_id: Option<&str>) -> String {
@@ -2820,15 +2988,10 @@ impl Window {
             text.append(&title_row);
             let detail = gtk::Box::builder().spacing(8).build();
             let preview = match &note.snippet {
-                Some(snippet) => {
-                    let escaped = glib::markup_escape_text(snippet)
-                        .replace('⟦', "<b>")
-                        .replace('⟧', "</b>");
-                    gtk::Label::builder()
-                        .label(escaped)
-                        .use_markup(true)
-                        .build()
-                }
+                Some(snippet) => gtk::Label::builder()
+                    .label(marked_snippet(snippet))
+                    .use_markup(true)
+                    .build(),
                 None => gtk::Label::builder()
                     .label(if note.preview.is_empty() {
                         "No additional text"
@@ -2843,6 +3006,9 @@ impl Window {
             preview.add_css_class("caption");
             preview.add_css_class("dim-label");
             detail.append(&preview);
+            if note.snippet.is_some() && note.match_count > 1 {
+                detail.append(&match_count_label(note.match_count));
+            }
             text.append(&detail);
             if show_folder {
                 let folder = gtk::Box::builder().spacing(4).build();
@@ -2920,11 +3086,47 @@ impl Window {
     // region Current note
 
     fn open_note(self: &Rc<Self>, id: &str) {
-        if self.current.borrow().as_deref() == Some(id) {
+        if self.current.borrow().as_deref() != Some(id) {
+            self.leave_current_note();
+            self.show_note(Some(id.to_owned()));
+        }
+        if self.search_bar.is_search_mode() {
+            self.show_search_hits(&self.search_entry.text());
+        }
+    }
+
+    /// After opening a note from the notes search: its hits highlighted (find in note opens with
+    /// the query, the focus stays in the list) and the first one scrolled into view.
+    fn show_search_hits(self: &Rc<Self>, query: &str) {
+        if query.trim().is_empty() {
             return;
         }
-        self.leave_current_note();
-        self.show_note(Some(id.to_owned()));
+        if self.can_edit_current() {
+            self.find_quietly.set(true);
+            self.find.entry.set_text(query);
+            if self.find.toggle.is_active() {
+                self.refresh_find();
+            } else {
+                self.find.toggle.set_active(true);
+            }
+            self.find_quietly.set(false);
+        } else {
+            self.editor.find(query);
+        }
+        self.editor.reveal_find();
+    }
+
+    /// Ctrl+Shift+F, from anywhere: the notes search over the current list, focused.
+    fn open_search(self: &Rc<Self>) {
+        if self.clipboard_shown.get() {
+            let filter = self.filter.borrow().clone();
+            self.select_filter(filter);
+            self.refresh_sidebar();
+        }
+        if self.inner.is_collapsed() {
+            self.inner.set_show_content(false);
+        }
+        self.search_bar.set_search_mode(true);
     }
 
     /// Opens a note from a note link, switching to "All Notes" if it is not in the list.
@@ -2943,7 +3145,10 @@ impl Window {
     fn show_note(self: &Rc<Self>, id: Option<String>) {
         // Find in note belongs to one note: close it when another one opens.
         if *self.current.borrow() != id && self.find.toggle.is_active() {
+            // Without moving the focus into the old note (the list keeps it).
+            self.find_quietly.set(true);
             self.find.toggle.set_active(false);
+            self.find_quietly.set(false);
         }
         *self.current.borrow_mut() = id.clone();
         *self.loaded.borrow_mut() = None;
@@ -3426,12 +3631,16 @@ impl Window {
     fn set_find_open(self: &Rc<Self>, open: bool) {
         self.find.revealer.set_reveal_child(open);
         if open {
-            self.find.entry.grab_focus();
+            if !self.find_quietly.get() {
+                self.find.entry.grab_focus();
+            }
             self.refresh_find();
         } else {
             self.editor.end_find();
             self.find.count.set_label("");
-            self.editor.grab_focus();
+            if !self.find_quietly.get() {
+                self.editor.grab_focus();
+            }
         }
     }
 
@@ -4036,10 +4245,23 @@ impl Window {
 
     /// "Download…" of a file clip: saves a copy, downloading it first if needed.
     fn save_clip_file(self: &Rc<Self>, id: &str) {
-        let Some(file) = self.session.borrow().store.clip(id).ok().and_then(|c| c.file) else {
+        let Some(file) = self
+            .session
+            .borrow()
+            .store
+            .clip(id)
+            .ok()
+            .and_then(|c| c.file)
+        else {
             return;
         };
-        let bytes = self.session.borrow().store.attachment_bytes(id).ok().flatten();
+        let bytes = self
+            .session
+            .borrow()
+            .store
+            .attachment_bytes(id)
+            .ok()
+            .flatten();
         if let Some(bytes) = bytes {
             return self.save_bytes(&file.file_name, bytes);
         }
@@ -4050,7 +4272,13 @@ impl Window {
             &id.clone(),
             Box::new(move |result| {
                 let Some(this) = this.upgrade() else { return };
-                let bytes = this.session.borrow().store.attachment_bytes(&id).ok().flatten();
+                let bytes = this
+                    .session
+                    .borrow()
+                    .store
+                    .attachment_bytes(&id)
+                    .ok()
+                    .flatten();
                 match (result, bytes) {
                     (Ok(true), Some(bytes)) => this.save_bytes(&file.file_name, bytes),
                     (Err(e), _) => this.toast(&format!("Download failed: {e}")),
@@ -4063,7 +4291,10 @@ impl Window {
     /// Downloads a file from the sync server; `done` runs on the main loop.
     fn fetch_file(self: &Rc<Self>, record_type: &str, id: &str, done: Fetched) {
         let worker = self.sync.borrow();
-        let Some(worker) = worker.as_ref().filter(|_| self.sync_account.borrow().is_some()) else {
+        let Some(worker) = worker
+            .as_ref()
+            .filter(|_| self.sync_account.borrow().is_some())
+        else {
             return done(Err("Sync is off on this device".into()));
         };
         let mut pending = self.pending_files.borrow_mut();
@@ -4078,7 +4309,10 @@ impl Window {
     /// once.
     fn with_all_files(self: &Rc<Self>, f: impl FnOnce(&Rc<Window>) + 'static) {
         let worker = self.sync.borrow();
-        let Some(worker) = worker.as_ref().filter(|_| self.sync_account.borrow().is_some()) else {
+        let Some(worker) = worker
+            .as_ref()
+            .filter(|_| self.sync_account.borrow().is_some())
+        else {
             drop(worker);
             return f(self);
         };
@@ -4598,9 +4832,12 @@ impl Window {
     pub fn test_preview_file(self: &Rc<Self>, name: &str) {
         let (clip, attachment) = {
             let session = self.session.borrow();
-            let clip = session.store.clips().unwrap_or_default().into_iter().find(|c| {
-                c.file.as_ref().is_some_and(|f| f.file_name == name)
-            });
+            let clip = session
+                .store
+                .clips()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.file.as_ref().is_some_and(|f| f.file_name == name));
             let attachment = self.current.borrow().as_ref().and_then(|note| {
                 session
                     .store
@@ -5008,7 +5245,11 @@ impl Window {
                 }
             }
             SyncEvent::FileDownloaded { id, result } => {
-                let waiting = self.pending_files.borrow_mut().remove(&id).unwrap_or_default();
+                let waiting = self
+                    .pending_files
+                    .borrow_mut()
+                    .remove(&id)
+                    .unwrap_or_default();
                 for done in waiting {
                     done(result.clone());
                 }
@@ -5192,4 +5433,37 @@ fn apply_theme(theme: &str) {
         "dark" => adw::ColorScheme::ForceDark,
         _ => adw::ColorScheme::Default,
     });
+}
+
+/// A search snippet as Pango markup: matches (between `⟦` and `⟧`) bold and underlined (readable
+/// on selected rows as well).
+fn marked_snippet(snippet: &str) -> String {
+    glib::markup_escape_text(&snippet.replace('\n', " "))
+        .replace('⟦', "<span weight=\"bold\" underline=\"single\">")
+        .replace('⟧', "</span>")
+}
+
+/// The pill saying how often a search result matches ("3 matches").
+fn match_count_label(count: u32) -> gtk::Label {
+    gtk::Label::builder()
+        .label(format!("{count} matches"))
+        .tooltip_text(format!("{count} places match the search"))
+        .valign(gtk::Align::Center)
+        .css_classes(["caption", "numeric", "match-count"])
+        .build()
+}
+
+/// The list's subtitle while searching: "3 notes · 1 clip".
+fn search_subtitle(notes: usize, clips: usize) -> String {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    match (notes, clips) {
+        (0, 0) => "No results".into(),
+        (n, 0) => plural(n, "note", "notes"),
+        (n, c) => format!(
+            "{} · {}",
+            plural(n, "note", "notes"),
+            plural(c, "clip", "clips")
+        ),
+    }
 }
