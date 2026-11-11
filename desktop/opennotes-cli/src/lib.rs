@@ -8,6 +8,8 @@ use opennotes_app::opennotes_core::markdown::export_markdown;
 use opennotes_app::opennotes_core::markdown_import::import_markdown;
 use opennotes_app::opennotes_core::{Block, folders::folder_path};
 use opennotes_app::opennotes_store::{NoteFilter, NoteSummary, Store, StoreError};
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 pub mod mcp;
@@ -74,10 +76,11 @@ impl<'a> Notes<'a> {
             Some(name) => NoteFilter::Folder(self.folder_id(name)?),
         };
         let notes = self.store.notes(&filter)?;
+        let labels = self.folder_labels()?;
         let notes: Vec<Value> = notes
             .iter()
             .take(limit.unwrap_or(usize::MAX))
-            .map(|n| self.summary_json(n))
+            .map(|n| summary_json(n, &labels))
             .collect();
         Ok(json!({ "notes": notes }))
     }
@@ -85,12 +88,13 @@ impl<'a> Notes<'a> {
     /// Notes and clipboard clips matching `query` (every word as a word start), with snippets
     /// (matches between `⟦` and `⟧`) and how often each matches.
     pub fn search(&self, query: &str) -> Result<Value> {
+        let labels = self.folder_labels()?;
         let notes: Vec<Value> = self
             .store
             .search(query)?
             .iter()
             .map(|n| {
-                let mut v = self.summary_json(n);
+                let mut v = summary_json(n, &labels);
                 v["snippet"] = json!(n.snippet.as_deref().unwrap_or(""));
                 v["matches"] = json!(n.match_count);
                 v
@@ -122,7 +126,7 @@ impl<'a> Notes<'a> {
         let markdown = export_markdown(&document, |attachment| {
             self.store.attachment(attachment).ok().map(|a| a.file_name)
         });
-        let mut v = self.summary_json(&summary);
+        let mut v = summary_json(&summary, &self.folder_labels()?);
         v["markdown"] = json!(markdown);
         Ok(v)
     }
@@ -130,12 +134,13 @@ impl<'a> Notes<'a> {
     /// Folders with their paths ("Work / Projects") and note counts.
     pub fn folders(&self) -> Result<Value> {
         let folders = self.store.folders()?;
+        let labels = self.folder_labels()?;
         let mut out: Vec<Value> = folders
             .iter()
             .map(|f| {
                 json!({
                     "id": f.folder.id,
-                    "path": self.folder_label(Some(&f.folder.id)),
+                    "path": labels.get(&f.folder.id),
                     "notes": f.note_count,
                 })
             })
@@ -300,10 +305,12 @@ impl<'a> Notes<'a> {
                 .join("/")
         };
         let wanted_path = normalize(wanted);
+        let labels = self.folder_labels()?;
         let matching: Vec<&str> = folders
             .iter()
             .filter(|f| {
-                let path = normalize(&self.folder_label(Some(&f.folder.id)).replace(" / ", "/"));
+                let label = labels.get(&f.folder.id).map_or("", String::as_str);
+                let path = normalize(&label.replace(" / ", "/"));
                 path == wanted_path || f.folder.name.to_lowercase() == wanted_path
             })
             .map(|f| f.folder.id.as_str())
@@ -317,38 +324,49 @@ impl<'a> Notes<'a> {
         }
     }
 
-    fn folder_label(&self, folder_id: Option<&str>) -> String {
-        let Some(id) = folder_id else {
-            return "Notes".into();
-        };
-        let folders = self.store.folders().unwrap_or_default();
+    /// Every folder's path ("Work / Projects") by id, from one read of the folders.
+    fn folder_labels(&self) -> Result<HashMap<String, String>> {
+        let folders = self.store.folders()?;
         let parents: Vec<(String, Option<String>)> = folders
             .iter()
             .map(|f| (f.folder.id.clone(), f.folder.parent_id.clone()))
             .collect();
-        folder_path(id, &parents, None)
+        let names: HashMap<&str, &str> = folders
             .iter()
-            .filter_map(|p| folders.iter().find(|f| &f.folder.id == p))
-            .map(|f| f.folder.name.clone())
-            .collect::<Vec<_>>()
-            .join(" / ")
-    }
-
-    fn summary_json(&self, n: &NoteSummary) -> Value {
-        json!({
-            "id": n.id,
-            "title": n.title,
-            "folder": self.folder_label(n.folder_id.as_deref()),
-            "preview": n.preview,
-            "pinned": n.pinned,
-            "checklist": (n.checklist_total > 0)
-                .then(|| format!("{}/{}", n.checklist_done, n.checklist_total)),
-            "created": iso(n.created_at),
-            "updated": iso(n.updated_at),
-        })
+            .map(|f| (f.folder.id.as_str(), f.folder.name.as_str()))
+            .collect();
+        Ok(folders
+            .iter()
+            .map(|f| {
+                let path = folder_path(&f.folder.id, &parents, None)
+                    .iter()
+                    .filter_map(|p| names.get(p.as_str()).copied())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                (f.folder.id.clone(), path)
+            })
+            .collect())
     }
 
     // endregion
+}
+
+fn summary_json(n: &NoteSummary, folder_labels: &HashMap<String, String>) -> Value {
+    let folder = match n.folder_id.as_deref() {
+        None => "Notes",
+        Some(id) => folder_labels.get(id).map_or("", String::as_str),
+    };
+    json!({
+        "id": n.id,
+        "title": n.title,
+        "folder": folder,
+        "preview": n.preview,
+        "pinned": n.pinned,
+        "checklist": (n.checklist_total > 0)
+            .then(|| format!("{}/{}", n.checklist_done, n.checklist_total)),
+        "created": iso(n.created_at),
+        "updated": iso(n.updated_at),
+    })
 }
 
 /// Milliseconds since the epoch as an ISO 8601 UTC time ("2026-11-11T20:15:00Z").

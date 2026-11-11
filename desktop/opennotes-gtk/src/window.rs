@@ -2406,8 +2406,9 @@ impl Window {
             notes.set_action_and_target_value(Some("win.notes-move"), Some(&"".to_variant()));
             move_menu.append_item(&notes);
             let folders = self.session.borrow().store.folders().unwrap_or_default();
+            let labels = self.folder_labels();
             for f in folders {
-                let item = gio::MenuItem::new(Some(&self.folder_label(Some(&f.folder.id))), None);
+                let item = gio::MenuItem::new(labels.get(&f.folder.id).map(String::as_str), None);
                 item.set_action_and_target_value(
                     Some("win.notes-move"),
                     Some(&f.folder.id.to_variant()),
@@ -2634,25 +2635,40 @@ impl Window {
     }
 
     fn folder_label(&self, folder_id: Option<&str>) -> String {
-        let Some(id) = folder_id else {
-            return "Notes".into();
-        };
+        match folder_id {
+            None => "Notes".into(),
+            Some(id) => self.folder_labels().remove(id).unwrap_or_default(),
+        }
+    }
+
+    /// Every folder's path ("Work / Projects") by id, from one read of the folders (lists label
+    /// many rows at once).
+    fn folder_labels(&self) -> HashMap<String, String> {
         let session = self.session.borrow();
         let folders: Vec<_> = session.store.folders().unwrap_or_default();
         let parents: Vec<(String, Option<String>)> = folders
             .iter()
             .map(|f| (f.folder.id.clone(), f.folder.parent_id.clone()))
             .collect();
-        opennotes_app::opennotes_core::folders::folder_path(id, &parents, None)
+        let names: HashMap<&str, &str> = folders
             .iter()
-            .filter_map(|p| {
-                folders
-                    .iter()
-                    .find(|f| &f.folder.id == p)
-                    .map(|f| f.folder.name.clone())
+            .map(|f| (f.folder.id.as_str(), f.folder.name.as_str()))
+            .collect();
+        folders
+            .iter()
+            .map(|f| {
+                let path = opennotes_app::opennotes_core::folders::folder_path(
+                    &f.folder.id,
+                    &parents,
+                    None,
+                )
+                .iter()
+                .filter_map(|p| names.get(p.as_str()).copied())
+                .collect::<Vec<_>>()
+                .join(" / ");
+                (f.folder.id.clone(), path)
             })
-            .collect::<Vec<_>>()
-            .join(" / ")
+            .collect()
     }
 
     /// The full screen viewer on `images[index]`; images can be cropped while the note is
@@ -2948,6 +2964,11 @@ impl Window {
         let previously_selected = self.selected_note_ids();
         self.list.remove_all();
         let show_folder = !matches!(&*self.filter.borrow(), NoteFilter::Folder(None));
+        let folder_labels = if show_folder {
+            self.folder_labels()
+        } else {
+            HashMap::new()
+        };
         for note in &notes {
             let text = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
@@ -3021,7 +3042,10 @@ impl Window {
                 );
                 folder.append(
                     &gtk::Label::builder()
-                        .label(self.folder_label(note.folder_id.as_deref()))
+                        .label(match note.folder_id.as_deref() {
+                            None => "Notes".to_owned(),
+                            Some(id) => folder_labels.get(id).cloned().unwrap_or_default(),
+                        })
                         .css_classes(["caption", "dim-label"])
                         .ellipsize(gtk::pango::EllipsizeMode::End)
                         .build(),
@@ -3230,8 +3254,9 @@ impl Window {
         notes.set_action_and_target_value(Some("win.move-note"), Some(&"".to_variant()));
         move_menu.append_item(&notes);
         let folders = self.session.borrow().store.folders().unwrap_or_default();
+        let labels = self.folder_labels();
         for f in folders {
-            let item = gio::MenuItem::new(Some(&self.folder_label(Some(&f.folder.id))), None);
+            let item = gio::MenuItem::new(labels.get(&f.folder.id).map(String::as_str), None);
             item.set_action_and_target_value(
                 Some("win.move-note"),
                 Some(&f.folder.id.to_variant()),
@@ -4947,6 +4972,21 @@ impl Window {
     #[doc(hidden)]
     pub fn test_set_pinned(&self, pinned: bool) {
         self.pin_action.change_state(&pinned.to_variant());
+    }
+
+    /// Rebuilds the notes list as an autosave or sync does (for `examples/list_bench.rs`).
+    #[doc(hidden)]
+    pub fn test_refresh_list(self: &Rc<Self>) {
+        self.refresh_list();
+    }
+
+    /// Types into the open note and saves at once, as the autosave does.
+    #[doc(hidden)]
+    pub fn test_type_and_save(self: &Rc<Self>, text: &str) {
+        let buffer = self.editor.view.buffer();
+        buffer.insert(&mut buffer.end_iter(), text);
+        self.dirty.set(true);
+        self.save_now();
     }
 
     #[doc(hidden)]
