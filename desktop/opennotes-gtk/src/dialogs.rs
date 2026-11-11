@@ -21,6 +21,17 @@ pub fn ask_password(
     present_password(window, title, body, None, f);
 }
 
+/// [`ask_password`] after a wrong password (the answer came back later, e.g. from a
+/// background import): shows "Wrong password" right away.
+pub fn ask_password_again(
+    window: &Rc<Window>,
+    title: &str,
+    body: &str,
+    f: impl Fn(&Rc<Window>, &str) -> bool + 'static,
+) {
+    present_password(window, title, body, Some("Wrong password"), Rc::new(f));
+}
+
 fn present_password(
     window: &Rc<Window>,
     title: &str,

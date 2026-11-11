@@ -23,7 +23,8 @@ pub struct ViewerImage {
     pub load: Box<dyn Fn() -> Option<(Vec<u8>, String)>>,
     /// Crops the image to the corners (replacing it); `None` when it can't be cropped (the
     /// note is read-only). Returns whether it worked (`load` then gives the new image).
-    pub crop: Option<Box<dyn Fn(Corners) -> bool>>,
+    /// The work runs in the background; `finished` says whether the image was replaced.
+    pub crop: Option<Box<dyn Fn(Corners, Box<dyn FnOnce(bool)>)>>,
     /// Opens the sketch pad over the image on top of the viewer window (decision 0016); the
     /// callback runs once the drawing replaced the image (`load` then gives the new image).
     /// `None` when the note is read-only.
@@ -398,19 +399,29 @@ impl Viewer {
                 return;
             };
             // The whole image is no crop.
-            if corners != imaging::full_corners(natural.0 as u32, natural.1 as u32) {
-                this.window.set_cursor_from_name(Some("wait"));
-                let index = this.index.get();
-                let cropped = this.images[index]
-                    .crop
-                    .as_ref()
-                    .is_some_and(|crop| crop(corners));
-                if cropped {
-                    this.show_image(index);
-                }
-                this.window.set_cursor_from_name(None);
+            if corners == imaging::full_corners(natural.0 as u32, natural.1 as u32) {
+                return this.stack.set_visible_child_name("view");
             }
-            this.stack.set_visible_child_name("view");
+            let index = this.index.get();
+            let Some(crop) = this.images[index].crop.as_ref() else {
+                return this.stack.set_visible_child_name("view");
+            };
+            // The crop page stays (not clickable) until the new image is stored.
+            this.window.set_cursor_from_name(Some("progress"));
+            this.stack.set_sensitive(false);
+            let viewer = Rc::downgrade(&this);
+            crop(
+                corners,
+                Box::new(move |cropped| {
+                    let Some(this) = viewer.upgrade() else { return };
+                    this.window.set_cursor_from_name(None);
+                    this.stack.set_sensitive(true);
+                    if cropped {
+                        this.show_image(index);
+                    }
+                    this.stack.set_visible_child_name("view");
+                }),
+            );
         });
 
         if let Some(old) = self.stack.child_by_name("crop") {

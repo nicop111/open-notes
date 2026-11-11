@@ -136,6 +136,8 @@ pub struct Window {
     find: FindBar,
     /// Opening find in note without taking the focus (showing the hits of the notes search).
     find_quietly: Cell<bool>,
+    /// Jobs running on background threads (`in_background`); the window shows a busy cursor.
+    busy: Cell<u32>,
     zoom_action: gio::SimpleAction,
     /// Notes a context menu acts on (the selected ones when right-clicking a selected row).
     context_notes: RefCell<Vec<String>>,
@@ -785,6 +787,7 @@ impl Window {
             settings_dialog: RefCell::new(None),
             find,
             find_quietly: Cell::new(false),
+            busy: Cell::new(0),
             zoom_action,
             context_notes: RefCell::new(Vec::new()),
             last_trashed: RefCell::new(Vec::new()),
@@ -2621,22 +2624,30 @@ impl Window {
                 });
                 let weak = Rc::downgrade(self);
                 let crop = editable.then(|| {
-                    Box::new(move |corners: Corners| {
+                    Box::new(move |corners: Corners, finished: Box<dyn FnOnce(bool)>| {
                         let Some(window) = weak.upgrade() else {
-                            return false;
+                            return finished(false);
                         };
-                        let result = window.crop_block(&current.borrow(), &corners, &*on_change);
-                        match result {
-                            Ok(block) => {
-                                *current.borrow_mut() = block;
-                                true
-                            }
-                            Err(message) => {
-                                window.toast(&message);
-                                false
-                            }
-                        }
-                    }) as Box<dyn Fn(Corners) -> bool>
+                        let block = current.borrow().clone();
+                        let (current, toast) = (current.clone(), Rc::downgrade(&window));
+                        window.crop_block_in_background(
+                            &block,
+                            corners,
+                            on_change.clone(),
+                            move |result| match result {
+                                Ok(block) => {
+                                    *current.borrow_mut() = block;
+                                    finished(true);
+                                }
+                                Err(message) => {
+                                    if let Some(window) = toast.upgrade() {
+                                        window.toast(&message);
+                                    }
+                                    finished(false);
+                                }
+                            },
+                        );
+                    }) as Box<dyn Fn(Corners, Box<dyn FnOnce(bool)>)>
                 });
                 crate::viewer::ViewerImage { load, crop, draw }
             })
@@ -2752,63 +2763,36 @@ impl Window {
     /// Writes the cut-out of an image as a new attachment of the open note: JPEG for a JPEG
     /// image, PNG otherwise.
     fn crop_attachment(&self, image_id: &str, corners: &Corners) -> Result<Attachment, String> {
-        let note = self.current.borrow().clone().ok_or("No note is open")?;
-        let (record, bytes) = {
-            let session = self.session.borrow();
-            let record = session
-                .store
-                .attachment(image_id)
-                .map_err(|e| e.to_string())?;
-            let bytes = session
-                .store
-                .attachment_bytes(image_id)
-                .map_err(|e| e.to_string())?
-                .ok_or("The image is missing")?;
-            (record, bytes)
-        };
-        let (pixbuf, _) = decode_pixbuf(&bytes, None).ok_or("The image could not be read")?;
-        let pixbuf = pixbuf
-            .add_alpha(false, 0, 0, 0)
-            .map_err(|e| e.to_string())?;
-        let (pixels, width, height) = imaging::warp_rgba(
-            &pixbuf.read_pixel_bytes(),
-            pixbuf.width() as u32,
-            pixbuf.height() as u32,
-            pixbuf.rowstride() as usize,
-            corners,
-        )
-        .ok_or("These corners don't make a crop")?;
+        let (note, record, bytes) = self.crop_source(image_id)?;
         let jpeg = record.mime_type == "image/jpeg";
-        let encoded = if jpeg {
-            let rgb: Vec<u8> = pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|[r, g, b, _]| [*r, *g, *b])
-                .collect();
-            gdk_pixbuf::Pixbuf::from_bytes(
-                &glib::Bytes::from_owned(rgb),
-                gdk_pixbuf::Colorspace::Rgb,
-                false,
-                8,
-                width as i32,
-                height as i32,
-                width as i32 * 3,
-            )
-            .save_to_bufferv("jpeg", &[("quality", "90")])
-        } else {
-            gdk_pixbuf::Pixbuf::from_bytes(
-                &glib::Bytes::from_owned(pixels),
-                gdk_pixbuf::Colorspace::Rgb,
-                true,
-                8,
-                width as i32,
-                height as i32,
-                width as i32 * 4,
-            )
-            .save_to_bufferv("png", &[])
-        }
-        .map_err(|e| e.to_string())?;
+        let cropped = encode_crop(&bytes, jpeg, corners)?;
+        self.store_crop(&note, &record, cropped)
+    }
+
+    /// The open note, and the record and bytes of the image to crop.
+    fn crop_source(&self, image_id: &str) -> Result<(String, Attachment, Vec<u8>), String> {
+        let note = self.current.borrow().clone().ok_or("No note is open")?;
+        let session = self.session.borrow();
+        let record = session
+            .store
+            .attachment(image_id)
+            .map_err(|e| e.to_string())?;
+        let bytes = session
+            .store
+            .attachment_bytes(image_id)
+            .map_err(|e| e.to_string())?
+            .ok_or("The image is missing")?;
+        Ok((note, record, bytes))
+    }
+
+    /// Stores an encoded cut-out of `record` as a new attachment of `note`.
+    fn store_crop(
+        &self,
+        note: &str,
+        record: &Attachment,
+        (encoded, width, height): (Vec<u8>, u32, u32),
+    ) -> Result<Attachment, String> {
+        let jpeg = record.mime_type == "image/jpeg";
         let stem = std::path::Path::new(&record.file_name)
             .file_stem()
             .map_or_else(|| "image".into(), |s| s.to_string_lossy().into_owned());
@@ -2821,7 +2805,7 @@ impl Window {
             .borrow_mut()
             .store
             .add_attachment(
-                &note,
+                note,
                 &encoded,
                 mime,
                 &name,
@@ -2829,6 +2813,43 @@ impl Window {
                 Some(height as i32),
             )
             .map_err(|e| e.to_string())
+    }
+
+    /// [`Window::crop_block`] with the image work (decode, warp, encode – most of a second for
+    /// a phone photo) on a background thread; `done` gets the new block or why it failed.
+    fn crop_block_in_background(
+        self: &Rc<Self>,
+        block: &AttachmentBlock,
+        corners: Corners,
+        apply: Rc<dyn Fn(AttachmentBlock)>,
+        done: impl FnOnce(Result<AttachmentBlock, String>) + 'static,
+    ) {
+        let (note, record, bytes) = match self.crop_source(&block.attachment_id) {
+            Ok(source) => source,
+            Err(e) => return done(Err(e)),
+        };
+        let jpeg = record.mime_type == "image/jpeg";
+        let block = block.clone();
+        self.in_background(
+            move |_| encode_crop(&bytes, jpeg, &corners),
+            move |this, cropped| {
+                // The crop belongs to the note it was started in.
+                if this.current.borrow().as_deref() != Some(note.as_str()) {
+                    return done(Err("The note was closed before the crop was done".into()));
+                }
+                let result = cropped
+                    .and_then(|cropped| this.store_crop(&note, &record, cropped))
+                    .map(|attachment| {
+                        let mut block = block;
+                        block.attachment_id = attachment.id;
+                        apply(block.clone());
+                        // The save deletes the old image (bytes kept for undo).
+                        this.save_now();
+                        block
+                    });
+                done(result);
+            },
+        );
     }
 
     /// The note list thumbnail of an attachment: decoded in the background, shown in `image`
@@ -3449,12 +3470,7 @@ impl Window {
         let this = Rc::downgrade(self);
         callbacks.add_files = Some(Box::new(move |paths| {
             if let Some(this) = this.upgrade() {
-                for path in paths {
-                    match read_user_file(&path) {
-                        Ok((bytes, mime, name)) => this.add_file_clip(&bytes, &mime, &name),
-                        Err(e) => this.toast(&e),
-                    }
-                }
+                this.add_file_clips(paths);
             }
         }));
         let this = Rc::downgrade(self);
@@ -3998,15 +4014,76 @@ impl Window {
     }
 
     /// Stores bytes as an attachment of the current note and inserts it at the cursor.
+    /// Runs `work` on a background thread with its own connection to the notes (big files,
+    /// crops, backups – they would freeze the window), then `done` on the main loop. The
+    /// pointer shows "busy" meanwhile.
+    fn in_background<T: Send + 'static>(
+        self: &Rc<Self>,
+        work: impl FnOnce(&mut Session) -> T + Send + 'static,
+        done: impl FnOnce(&Rc<Self>, T) + 'static,
+    ) {
+        let session = match self.session.borrow().reopen() {
+            Ok(session) => session,
+            Err(e) => return self.toast(&e.to_string()),
+        };
+        self.busy.set(self.busy.get() + 1);
+        self.window.set_cursor_from_name(Some("progress"));
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let mut session = session;
+                work(&mut session)
+            })
+            .await;
+            let Some(this) = this.upgrade() else { return };
+            this.busy.set(this.busy.get() - 1);
+            if this.busy.get() == 0 {
+                this.window.set_cursor_from_name(None);
+            }
+            match result {
+                Ok(value) => done(&this, value),
+                Err(_) => this.toast("Something went wrong in the background"),
+            }
+        });
+    }
+
+    /// Inserts attachments that were stored for `note` while it may have been closed: into the
+    /// editor if it is still open, else at the end of the stored note.
+    fn insert_attachments(self: &Rc<Self>, note: &str, attachments: Vec<Attachment>) {
+        let blocks = attachments.into_iter().map(|a| {
+            Block::Attachment(AttachmentBlock {
+                id: String::new(),
+                attachment_id: a.id,
+                caption: String::new(),
+                ..Default::default()
+            })
+        });
+        if self.current.borrow().as_deref() == Some(note) && self.can_edit_current() {
+            for block in blocks {
+                self.editor.insert_block(block);
+            }
+            return;
+        }
+        let result = (|| {
+            let mut session = self.session.borrow_mut();
+            let mut document = session.store.document(note)?;
+            document.blocks.extend(blocks);
+            session.store.save_document(note, &document)
+        })();
+        match result {
+            Ok(()) => {
+                self.refresh_list();
+                self.toast("Attached to the note it was dropped on");
+            }
+            Err(e) => self.toast(&e.to_string()),
+        }
+    }
+
     fn attach_bytes(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
         let Some(note) = self.current.borrow().clone() else {
             return;
         };
-        // The upright size; a small decode is enough to learn it (and quick for JPEG).
-        let size = mime
-            .starts_with("image/")
-            .then(|| decode_pixbuf(bytes, Some(64)).map(|(_, natural)| natural))
-            .flatten();
+        let size = image_size(bytes, mime);
         let result = self.session.borrow_mut().store.add_attachment(
             &note,
             bytes,
@@ -4074,16 +4151,42 @@ impl Window {
     // region Files (decision 0018)
 
     /// Attaches files (picked or dropped) to the open note at the cursor.
+    /// Reads, encrypts and stores files on a background thread (up to 100 MB each), then
+    /// inserts them into the note they were added to.
     fn attach_paths(self: &Rc<Self>, paths: &[PathBuf]) {
         if !self.can_edit_current() {
             return;
         }
-        for path in paths {
-            match read_user_file(path) {
-                Ok((bytes, mime, name)) => self.attach_bytes(&bytes, &mime, &name),
-                Err(e) => self.toast(&e),
-            }
-        }
+        let Some(note) = self.current.borrow().clone() else {
+            return;
+        };
+        let paths = paths.to_vec();
+        let target = note.clone();
+        self.in_background(
+            move |session| {
+                paths
+                    .iter()
+                    .map(|path| {
+                        let (bytes, mime, name) = read_user_file(path)?;
+                        let (w, h) = image_size(&bytes, &mime).unzip();
+                        session
+                            .store
+                            .add_attachment(&target, &bytes, &mime, &name, w, h)
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |this, results| {
+                let mut added = Vec::new();
+                for result in results {
+                    match result {
+                        Ok(attachment) => added.push(attachment),
+                        Err(e) => this.toast(&e),
+                    }
+                }
+                this.insert_attachments(&note, added);
+            },
+        );
     }
 
     /// Accepts files dropped onto the note: they are attached where they were dropped.
@@ -4121,12 +4224,37 @@ impl Window {
         self.editor.widget.add_controller(drop);
     }
 
+    /// Pins files to the clipboard, read and encrypted on a background thread.
+    fn add_file_clips(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        self.in_background(
+            move |session| {
+                paths
+                    .iter()
+                    .map(|path| {
+                        let (bytes, mime, name) = read_user_file(path)?;
+                        let (w, h) = image_size(&bytes, &mime).unzip();
+                        session
+                            .store
+                            .add_file_clip(&bytes, &mime, &name, w, h)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Vec<_>>()
+            },
+            |this, results| {
+                for result in results {
+                    match result {
+                        Ok(()) => this.after_clip_change(Ok(())),
+                        Err(e) => this.toast(&e),
+                    }
+                }
+            },
+        );
+    }
+
     /// Pins a file to the clipboard (refused over 100 MB) and sends it at once.
     fn add_file_clip(self: &Rc<Self>, bytes: &[u8], mime: &str, name: &str) {
-        let size = mime
-            .starts_with("image/")
-            .then(|| decode_pixbuf(bytes, Some(64)).map(|(_, natural)| natural))
-            .flatten();
+        let size = image_size(bytes, mime);
         let result = self.session.borrow_mut().store.add_file_clip(
             bytes,
             mime,
@@ -4166,17 +4294,25 @@ impl Window {
 
     fn show_file_preview(self: &Rc<Self>, record_type: &'static str, id: &str, info: FileInfo) {
         let name = info.name.clone();
-        let load = {
+        let on_device = {
             let this = Rc::downgrade(self);
             let id = id.to_owned();
             move || {
-                this.upgrade()?
-                    .session
-                    .borrow()
-                    .store
-                    .attachment_bytes(&id)
-                    .ok()
-                    .flatten()
+                this.upgrade().is_some_and(|this| {
+                    this.session
+                        .borrow()
+                        .store
+                        .has_attachment_bytes(&id)
+                        .unwrap_or(false)
+                })
+            }
+        };
+        let load = {
+            let this = Rc::downgrade(self);
+            let id = id.to_owned();
+            move |done: Box<dyn FnOnce(Option<Vec<u8>>)>| match this.upgrade() {
+                Some(this) => this.load_file_bytes(&id, done),
+                None => done(None),
             }
         };
         let fetch = self.sync_account.borrow().is_some().then(|| {
@@ -4209,11 +4345,21 @@ impl Window {
             &self.window,
             info,
             file_preview::Actions {
+                on_device: Box::new(on_device),
                 load: Box::new(load),
                 fetch,
                 save: Box::new(save),
                 open: Box::new(open),
             },
+        );
+    }
+
+    /// Decrypts a file's bytes on a background thread (up to 100 MB take a moment).
+    fn load_file_bytes(self: &Rc<Self>, id: &str, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let id = id.to_owned();
+        self.in_background(
+            move |session| session.store.attachment_bytes(&id).ok().flatten(),
+            move |_, bytes| done(bytes),
         );
     }
 
@@ -4229,15 +4375,20 @@ impl Window {
         else {
             return;
         };
-        let bytes = self
+        let on_device = self
             .session
             .borrow()
             .store
-            .attachment_bytes(id)
-            .ok()
-            .flatten();
-        if let Some(bytes) = bytes {
-            return self.save_bytes(&file.file_name, bytes);
+            .has_attachment_bytes(id)
+            .unwrap_or(false);
+        let name = file.file_name;
+        if on_device {
+            let this = Rc::downgrade(self);
+            return self.load_file_bytes(id, move |bytes| {
+                if let (Some(this), Some(bytes)) = (this.upgrade(), bytes) {
+                    this.save_bytes(&name, bytes);
+                }
+            });
         }
         let this = Rc::downgrade(self);
         let id = id.to_owned();
@@ -4246,17 +4397,17 @@ impl Window {
             &id.clone(),
             Box::new(move |result| {
                 let Some(this) = this.upgrade() else { return };
-                let bytes = this
-                    .session
-                    .borrow()
-                    .store
-                    .attachment_bytes(&id)
-                    .ok()
-                    .flatten();
-                match (result, bytes) {
-                    (Ok(true), Some(bytes)) => this.save_bytes(&file.file_name, bytes),
-                    (Err(e), _) => this.toast(&format!("Download failed: {e}")),
-                    _ => this.toast("The file is not on the server yet"),
+                match result {
+                    Ok(true) => this.load_file_bytes(&id, {
+                        let this = Rc::downgrade(&this);
+                        move |bytes| match (this.upgrade(), bytes) {
+                            (Some(this), Some(bytes)) => this.save_bytes(&name, bytes),
+                            (Some(this), None) => this.toast("The file is not on the server yet"),
+                            _ => {}
+                        }
+                    }),
+                    Err(e) => this.toast(&format!("Download failed: {e}")),
+                    Ok(false) => this.toast("The file is not on the server yet"),
                 }
             }),
         );
@@ -4494,11 +4645,13 @@ impl Window {
         self.save_file("Share Note", &name, move |w, path| {
             // The note's files must be on this device to go into the file.
             w.with_all_files(move |w| {
-                let result = w.session.borrow().export_shared_note(&id, &path);
-                match result {
-                    Ok(()) => w.toast("Note exported"),
-                    Err(e) => w.toast(&e.to_string()),
-                }
+                w.in_background(
+                    move |session| session.export_shared_note(&id, &path),
+                    |w, result| match result {
+                        Ok(()) => w.toast("Note exported"),
+                        Err(e) => w.toast(&e.to_string()),
+                    },
+                );
             });
         });
     }
@@ -4542,18 +4695,17 @@ impl Window {
                 NoteFilter::Folder(Some(id)) => Some(id.clone()),
                 _ => None,
             };
-            let result = w
-                .session
-                .borrow_mut()
-                .import_shared_note(&path, folder.as_deref());
-            match result {
-                Ok(id) => {
-                    w.refresh_sidebar();
-                    w.open_note_anywhere(&id);
-                    w.toast("Note imported");
-                }
-                Err(e) => w.toast(&format!("Import failed: {e}")),
-            }
+            w.in_background(
+                move |session| session.import_shared_note(&path, folder.as_deref()),
+                |w, result| match result {
+                    Ok(id) => {
+                        w.refresh_sidebar();
+                        w.open_note_anywhere(&id);
+                        w.toast("Note imported");
+                    }
+                    Err(e) => w.toast(&format!("Import failed: {e}")),
+                },
+            );
         });
     }
 
@@ -4593,16 +4745,22 @@ impl Window {
                 w.save_file("Export Backup", &name.clone(), move |w, path| {
                     // Files other than images may still be on the server only (decision 0018).
                     w.with_all_files(move |w| {
-                        let password =
-                            password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
-                        let result = w.session.borrow().export_backup(&path, password);
-                        match result {
-                            Ok(n) => w.toast(&format!(
-                                "Exported {n} notes{}",
-                                if password.is_some() { " (encrypted)" } else { "" }
-                            )),
-                            Err(e) => w.toast(&e.to_string()),
-                        }
+                        let encrypted = password.is_some();
+                        w.toast("Exporting…");
+                        w.in_background(
+                            move |session| {
+                                let password =
+                                    password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
+                                session.export_backup(&path, password)
+                            },
+                            move |w, result| match result {
+                                Ok(n) => w.toast(&format!(
+                                    "Exported {n} notes{}",
+                                    if encrypted { " (encrypted)" } else { "" }
+                                )),
+                                Err(e) => w.toast(&e.to_string()),
+                            },
+                        );
                     });
                 });
             };
@@ -4624,44 +4782,54 @@ impl Window {
         self.open_file(
             "Import Backup",
             |w, path| match Session::is_encrypted_backup(&path) {
-                Ok(true) => crate::dialogs::ask_password(
-                    w,
-                    "Encrypted Backup",
-                    "Enter the password of the backup.",
-                    {
-                        let path = path.clone();
-                        move |w, password| w.run_import(&path, Some(password))
-                    },
-                ),
-                Ok(false) => {
-                    w.run_import(&path, None);
-                }
+                Ok(true) => w.ask_backup_password(path, false),
+                Ok(false) => w.run_import(path, None),
                 Err(e) => w.toast(&e.to_string()),
             },
         );
     }
 
-    /// Returns false if the password was wrong (the dialog stays open).
-    fn run_import(self: &Rc<Self>, path: &std::path::Path, password: Option<&str>) -> bool {
-        self.leave_current_note();
-        let result = self.session.borrow_mut().import_backup(path, password);
-        match result {
-            Ok(r) => {
-                self.images.clear();
-                self.refresh_sidebar();
-                self.refresh_list();
-                self.toast(&format!(
-                    "Imported {} new and {} updated notes",
-                    r.notes_added, r.notes_updated
-                ));
-                true
-            }
-            Err(opennotes_app::AppError::WrongPassword) => false,
-            Err(e) => {
-                self.toast(&format!("Import failed: {e}"));
-                true
-            }
+    fn ask_backup_password(self: &Rc<Self>, path: PathBuf, again: bool) {
+        let (title, body) = ("Encrypted Backup", "Enter the password of the backup.");
+        let import = move |w: &Rc<Window>, password: &str| {
+            w.run_import(path.clone(), Some(password.to_owned()));
+            true
+        };
+        if again {
+            crate::dialogs::ask_password_again(self, title, body, import);
+        } else {
+            crate::dialogs::ask_password(self, title, body, import);
         }
+    }
+
+    /// Imports a backup on a background thread; the notes can't be changed meanwhile. A wrong
+    /// password asks again.
+    fn run_import(self: &Rc<Self>, path: PathBuf, password: Option<String>) {
+        self.leave_current_note();
+        self.outer.set_sensitive(false);
+        self.toast("Importing…");
+        let source = path.clone();
+        self.in_background(
+            move |session| session.import_backup(&source, password.as_deref()),
+            move |w, result| {
+                w.outer.set_sensitive(true);
+                match result {
+                    Ok(r) => {
+                        w.images.clear();
+                        w.refresh_sidebar();
+                        w.refresh_list();
+                        w.toast(&format!(
+                            "Imported {} new and {} updated notes",
+                            r.notes_added, r.notes_updated
+                        ));
+                    }
+                    Err(opennotes_app::AppError::WrongPassword) => {
+                        w.ask_backup_password(path, true);
+                    }
+                    Err(e) => w.toast(&format!("Import failed: {e}")),
+                }
+            },
+        );
     }
 
     // endregion
@@ -5075,6 +5243,104 @@ impl Window {
         );
     }
 
+    /// Whether background jobs (`in_background`) are still running.
+    #[doc(hidden)]
+    pub fn test_busy(&self) -> bool {
+        self.busy.get() > 0
+    }
+
+    /// Attaches files to the open note as dropping them does (in the background).
+    #[doc(hidden)]
+    pub fn test_attach_paths(self: &Rc<Self>, paths: &[PathBuf]) {
+        self.attach_paths(paths);
+    }
+
+    /// Pins files to the clipboard as "Add File" does (in the background).
+    #[doc(hidden)]
+    pub fn test_add_file_clips(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        self.add_file_clips(paths);
+    }
+
+    /// File names of the open note's attachments, in document order.
+    #[doc(hidden)]
+    pub fn test_attachment_names(&self) -> Vec<String> {
+        let session = self.session.borrow();
+        self.editor
+            .document()
+            .attachment_ids()
+            .iter()
+            .filter_map(|id| session.store.attachment(id).ok().map(|a| a.file_name))
+            .collect()
+    }
+
+    /// Crops the last image like the viewer does (in the background); `done` gets the result.
+    #[doc(hidden)]
+    pub fn test_crop_last_image_in_background(
+        self: &Rc<Self>,
+        corners: Corners,
+        done: impl FnOnce(Result<String, String>) + 'static,
+    ) {
+        let Some(block) = self.test_last_image() else {
+            return done(Err("no image".into()));
+        };
+        let editor = self.editor.clone();
+        let apply: Rc<dyn Fn(AttachmentBlock)> = Rc::new(move |b| editor.test_replace_image(b));
+        self.crop_block_in_background(&block, corners, apply, move |r| {
+            done(r.map(|b| b.attachment_id))
+        });
+    }
+
+    /// Exports a plain or encrypted backup (in the background).
+    #[doc(hidden)]
+    pub fn test_export_backup(self: &Rc<Self>, path: PathBuf, password: Option<&str>) {
+        let password = password.map(|p| (p.to_owned(), None::<String>));
+        self.in_background(
+            move |session| {
+                let password = password.as_ref().map(|(p, h)| (p.as_str(), h.as_deref()));
+                session.export_backup(&path, password)
+            },
+            |w, result| match result {
+                Ok(n) => w.toast(&format!("Exported {n} notes")),
+                Err(e) => w.toast(&e.to_string()),
+            },
+        );
+    }
+
+    /// Imports a backup as the import dialog does (in the background).
+    #[doc(hidden)]
+    pub fn test_import_backup(self: &Rc<Self>, path: PathBuf, password: Option<&str>) {
+        self.run_import(path, password.map(str::to_owned));
+    }
+
+    /// Notes in the store (not only the list).
+    #[doc(hidden)]
+    pub fn test_note_count(&self) -> u32 {
+        self.session.borrow().store.counts().map_or(0, |c| c.all)
+    }
+
+    /// Clips in the store.
+    #[doc(hidden)]
+    pub fn test_clip_names(&self) -> Vec<String> {
+        self.session
+            .borrow()
+            .store
+            .clips()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.file.map_or(c.text, |f| f.file_name))
+            .collect()
+    }
+
+    /// Whether the password dialog is open (after a wrong backup password).
+    #[doc(hidden)]
+    pub fn test_dialog_title(&self) -> Option<String> {
+        self.window
+            .visible_dialog()
+            .and_then(|d| d.downcast::<adw::AlertDialog>().ok())
+            .and_then(|d| d.heading())
+            .map(|h| h.to_string())
+    }
+
     fn test_last_image(&self) -> Option<AttachmentBlock> {
         self.editor
             .document()
@@ -5479,4 +5745,59 @@ fn search_subtitle(notes: usize, clips: usize) -> String {
             plural(c, "clip", "clips")
         ),
     }
+}
+
+/// The upright size of an image file; a small decode is enough to learn it (and quick for
+/// JPEG). `None` for other files.
+fn image_size(bytes: &[u8], mime: &str) -> Option<(i32, i32)> {
+    mime.starts_with("image/")
+        .then(|| decode_pixbuf(bytes, Some(64)).map(|(_, natural)| natural))
+        .flatten()
+}
+
+/// The cut-out of an image as JPEG (for a JPEG) or PNG, with its size; runs off the main thread.
+fn encode_crop(bytes: &[u8], jpeg: bool, corners: &Corners) -> Result<(Vec<u8>, u32, u32), String> {
+    let (pixbuf, _) = decode_pixbuf(&bytes, None).ok_or("The image could not be read")?;
+    let pixbuf = pixbuf
+        .add_alpha(false, 0, 0, 0)
+        .map_err(|e| e.to_string())?;
+    let (pixels, width, height) = imaging::warp_rgba(
+        &pixbuf.read_pixel_bytes(),
+        pixbuf.width() as u32,
+        pixbuf.height() as u32,
+        pixbuf.rowstride() as usize,
+        corners,
+    )
+    .ok_or("These corners don't make a crop")?;
+    let encoded = if jpeg {
+        let rgb: Vec<u8> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|[r, g, b, _]| [*r, *g, *b])
+            .collect();
+        gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(rgb),
+            gdk_pixbuf::Colorspace::Rgb,
+            false,
+            8,
+            width as i32,
+            height as i32,
+            width as i32 * 3,
+        )
+        .save_to_bufferv("jpeg", &[("quality", "90")])
+    } else {
+        gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(pixels),
+            gdk_pixbuf::Colorspace::Rgb,
+            true,
+            8,
+            width as i32,
+            height as i32,
+            width as i32 * 4,
+        )
+        .save_to_bufferv("png", &[])
+    }
+    .map_err(|e| e.to_string())?;
+    Ok((encoded, width, height))
 }

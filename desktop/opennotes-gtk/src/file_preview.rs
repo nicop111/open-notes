@@ -26,8 +26,11 @@ pub struct FileInfo {
 pub type Fetched = Box<dyn FnOnce(Result<bool, String>)>;
 
 pub struct Actions {
-    /// The bytes, if they are on this device.
-    pub load: Box<dyn Fn() -> Option<Vec<u8>>>,
+    /// Whether the bytes are on this device (cheap: nothing is decrypted).
+    pub on_device: Box<dyn Fn() -> bool>,
+    /// Decrypts the bytes (on a background thread) and hands them to the callback; `None` if
+    /// they are not on this device.
+    pub load: Box<dyn Fn(Box<dyn FnOnce(Option<Vec<u8>>)>)>,
     /// Downloads the bytes from the sync server; `None` without sync.
     pub fetch: Option<Box<dyn Fn(Fetched)>>,
     /// Saves a copy where the user chooses.
@@ -73,6 +76,7 @@ struct Preview {
     truncated: gtk::Label,
     message: adw::StatusPage,
     buttons: gtk::Box,
+    loading_label: gtk::Label,
 }
 
 /// Shows the preview of a file over `parent`.
@@ -157,7 +161,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
         .margin_bottom(24)
         .build();
     loading.append(&spinner);
-    loading.append(&gtk::Label::new(Some("Downloading…")));
+    let loading_label = gtk::Label::new(Some("Downloading…"));
+    loading.append(&loading_label);
     let stack = gtk::Stack::builder()
         .vexpand(is_text)
         // Room for the status message in the small dialog of other files.
@@ -200,6 +205,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
         truncated,
         message,
         buttons,
+        loading_label,
     });
     preview.refresh();
     // Small text files come along by themselves, so the preview can show them (decision 0019).
@@ -209,7 +215,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
             &preview.info.name,
             preview.info.byte_size.max(0) as u64,
         )
-        && (preview.actions.load)().is_none()
+        && !(preview.actions.on_device)()
     {
         preview.with_bytes(|_, _| {});
     }
@@ -222,9 +228,9 @@ pub fn show(parent: &impl IsA<gtk::Widget>, info: FileInfo, actions: Actions) {
 
 impl Preview {
     /// Shows the content (text files on this device) or a message.
-    fn refresh(&self) {
+    fn refresh(self: &Rc<Self>) {
         self.buttons.set_sensitive(true);
-        let Some(bytes) = (self.actions.load)() else {
+        if !(self.actions.on_device)() {
             let (title, description) = if self.actions.fetch.is_some() {
                 (
                     "Not Downloaded Yet",
@@ -240,10 +246,27 @@ impl Preview {
             self.message.set_description(Some(description));
             self.stack.set_visible_child_name("message");
             return;
-        };
-        let preview = files::is_text_file(&self.info.mime_type, &self.info.name)
-            .then(|| files::text_preview(&bytes))
-            .flatten();
+        }
+        // Only text files are read for the preview; other files stay encrypted until used.
+        if !files::is_text_file(&self.info.mime_type, &self.info.name) {
+            return self.show_text(None);
+        }
+        self.show_loading("Opening…");
+        let this = Rc::downgrade(self);
+        (self.actions.load)(Box::new(move |bytes| {
+            if let Some(this) = this.upgrade() {
+                this.show_text(bytes.as_deref().and_then(files::text_preview));
+            }
+        }));
+    }
+
+    fn show_loading(&self, label: &str) {
+        self.loading_label.set_label(label);
+        self.stack.set_visible_child_name("loading");
+    }
+
+    /// The text of a text file, or the message for files without a preview.
+    fn show_text(&self, preview: Option<files::TextPreview>) {
         match preview {
             Some(preview) => {
                 self.text.buffer().set_text(&preview.text);
@@ -265,23 +288,21 @@ impl Preview {
 
     /// Runs `f` with the bytes, downloading them first if they are not on this device.
     fn with_bytes(self: &Rc<Self>, f: impl FnOnce(&Rc<Self>, Vec<u8>) + 'static) {
-        if let Some(bytes) = (self.actions.load)() {
-            return f(self, bytes);
+        if (self.actions.on_device)() {
+            return self.load_then(f);
         }
         let Some(fetch) = &self.actions.fetch else {
             return;
         };
         self.buttons.set_sensitive(false);
-        self.stack.set_visible_child_name("loading");
+        self.show_loading("Downloading…");
         let this = Rc::downgrade(self);
         fetch(Box::new(move |result| {
             let Some(this) = this.upgrade() else { return };
             this.refresh();
             let problem = match result {
-                Ok(true) => match (this.actions.load)() {
-                    Some(bytes) => return f(&this, bytes),
-                    None => "The file could not be stored on this device.".to_owned(),
-                },
+                Ok(true) if (this.actions.on_device)() => return this.load_then(f),
+                Ok(true) => "The file could not be stored on this device.".to_owned(),
                 Ok(false) => "The file is not on the server yet. Try again once the device it \
                               comes from has synced."
                     .to_owned(),
@@ -291,6 +312,20 @@ impl Preview {
             this.message.set_title("Download Failed");
             this.message.set_description(Some(&problem));
             this.stack.set_visible_child_name("message");
+        }));
+    }
+
+    /// Decrypts the bytes in the background, then runs `f`; the buttons wait meanwhile.
+    fn load_then(self: &Rc<Self>, f: impl FnOnce(&Rc<Self>, Vec<u8>) + 'static) {
+        self.buttons.set_sensitive(false);
+        let this = Rc::downgrade(self);
+        (self.actions.load)(Box::new(move |bytes| {
+            let Some(this) = this.upgrade() else { return };
+            this.buttons.set_sensitive(true);
+            match bytes {
+                Some(bytes) => f(&this, bytes),
+                None => this.refresh(),
+            }
         }));
     }
 }

@@ -263,6 +263,12 @@ impl Session {
         })
     }
 
+    /// Another connection to the same notes, for work on a background thread (big files,
+    /// crops, backups) so the window stays responsive; both see each other's changes.
+    pub fn reopen(&self) -> Result<Session> {
+        Session::open(&self.paths, self.key.clone())
+    }
+
     pub fn paths(&self) -> &AppPaths {
         &self.paths
     }
@@ -405,6 +411,26 @@ mod tests {
         session.import_backup(&backup, Some("backup-pw")).unwrap();
         assert_eq!(session.store.counts().unwrap().all, 1);
         assert!(matches!(start(&paths, &empty).unwrap(), Startup::Ready(_)));
+    }
+
+    #[test]
+    fn reopened_session_works_on_another_thread() {
+        let paths = temp("reopen");
+        let Startup::Ready(session) = start(&paths, &MemoryKeys::default()).unwrap() else {
+            panic!("start")
+        };
+        let worker = session.reopen().unwrap();
+        let id = std::thread::spawn(move || {
+            let mut worker = worker;
+            let note = opennotes_core::NoteDocument::from_plain_text("From a thread");
+            worker.store.create_note(None, &note).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            session.store.note_summary(&id).unwrap().title,
+            "From a thread"
+        );
     }
 
     #[test]
