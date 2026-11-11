@@ -84,7 +84,7 @@ interface NoteDao {
     fun observeWithTag(tag: String): Flow<List<NoteSummary>>
 
     @Query(
-        "SELECT $SUMMARY_COLUMNS, snippet(notes_fts, '⟦', '⟧', '…', 1, 12) AS snippet " +
+        "SELECT $SUMMARY_COLUMNS, snippet(notes_fts, '⟦', '⟧', '…', 1, 12) AS snippet, n.plainText AS plainText " +
             "FROM notes n JOIN notes_fts ON notes_fts.rowid = n.rowid " +
             "WHERE notes_fts MATCH :match AND n.trashedAt IS NULL AND n.deletedAt IS NULL ORDER BY n.updatedAt DESC",
     )

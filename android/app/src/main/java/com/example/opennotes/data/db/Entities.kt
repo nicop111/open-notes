@@ -121,6 +121,8 @@ data class NoteSummary(
 data class SearchResult(
     @androidx.room.Embedded val note: NoteSummary,
     val snippet: String,
+    /** The note's search text, to count its matches (core `search_count_matches`). */
+    val plainText: String = "",
 )
 
 data class FolderWithCount(

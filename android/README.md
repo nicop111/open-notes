@@ -47,7 +47,9 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     selection; a tap puts the cursor back. In *Select* mode you can also tap paragraphs to select
     them whole
   - Divider lines (button in the formatting panel), undo/redo, autosave
-- **Search** across all notes (full-text, prefix matching) with highlighted snippets, and
+- **Search** across all notes (full-text, prefix matching) with highlighted snippets, how often
+  each note matches ("3 matches") and matching **clipboard** snippets and files (tap copies or
+  previews), and
   **find in note** with match navigation
 - **Tags**: write `#tag` anywhere in a note and browse notes by tag
 - **Smart folders** (saved filters by tags, dates, checklists, attachments, pinned, folders)

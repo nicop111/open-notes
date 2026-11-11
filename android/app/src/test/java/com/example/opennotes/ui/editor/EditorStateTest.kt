@@ -178,4 +178,33 @@ class EditorStateTest {
         assertEquals("Hello end", d.text(0))
         assertEquals(1, d.blocks.size)
     }
+
+    @Test
+    fun selectionAcrossChecklistAndBulletItems() {
+        fun state() = EditorState(
+            doc(
+                TextBlock(id = "a", style = BlockStyle.Checklist, content = RichText("milk")),
+                TextBlock(id = "b", style = BlockStyle.Checklist, content = RichText("eggs")),
+                TextBlock(id = "c", style = BlockStyle.Checklist, content = RichText("bread")),
+                TextBlock(id = "d", style = BlockStyle.BulletList, content = RichText("call Ada")),
+            ),
+        )
+        // Several whole items at once: copy them …
+        val s = state()
+        s.startSelection()
+        s.selectText(EditorState.TextPosition("a", 0), EditorState.TextPosition("d", 4))
+        assertEquals("milk\neggs\nbread\ncall", s.selectedPlainText())
+        // … or delete them; the rest of the last item stays.
+        s.deleteSelected()
+        assertEquals(1, s.blocks.size)
+        assertEquals(" Ada", s.text(0))
+
+        // From the middle of one item to the middle of another: one item remains.
+        val m = state()
+        m.startSelection()
+        m.selectText(EditorState.TextPosition("a", 2), EditorState.TextPosition("c", 2))
+        m.deleteSelected()
+        assertEquals(listOf("miead", "call Ada"), m.blocks.indices.map { m.text(it) })
+        assertEquals(BlockStyle.Checklist, m.style(0))
+    }
 }
