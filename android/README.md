@@ -46,6 +46,9 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
     scrolls while a handle is held at the top or bottom edge. Format, cut, copy or delete the
     selection; a tap puts the cursor back. In *Select* mode you can also tap paragraphs to select
     them whole
+  - **Slash menu**: type `/` on an empty line for styles (headings, lists, checklist, quote,
+    code) and inserts (divider, table, image, file, drawing, formula, link); typing on filters
+    it, the keyboard stays open
   - Divider lines (button in the formatting panel), undo/redo, autosave
 - **Search** across all notes (full-text, prefix matching) with highlighted snippets, how often
   each note matches ("3 matches") and matching **clipboard** snippets and files (tap copies or

@@ -207,4 +207,36 @@ class EditorStateTest {
         assertEquals(listOf("miead", "call Ada"), m.blocks.indices.map { m.text(it) })
         assertEquals(BlockStyle.Checklist, m.style(0))
     }
+
+    @Test
+    fun slashMenuOnAnEmptyLine() {
+        val s = EditorState(doc(TextBlock(id = "a", content = RichText("Notes")), TextBlock(id = "b", content = RichText(""))))
+        s.type(1, 0, "/")
+        assertEquals("", s.slashRequest?.query)
+        s.type(1, 1, "che")
+        assertEquals("che", s.slashRequest?.query)
+        val commands = com.example.opennotes.ffi.slashCommands("che")
+        assertEquals(listOf("checklist"), commands.map { it.id })
+        assertEquals(null, s.applySlash(commands.single()))
+        assertEquals(BlockStyle.Checklist, s.style(1))
+        assertEquals("", s.text(1))
+        assertEquals(null, s.slashRequest)
+
+        // Inserts the screen starts come back by id; the typed text is gone.
+        s.type(1, 0, "/ima")
+        val image = com.example.opennotes.ffi.slashCommands("ima").single()
+        assertEquals("image", s.applySlash(image))
+        assertEquals("", s.text(1))
+
+        // Closed with the back gesture: stays closed for this text, opens again after typing.
+        s.type(1, 0, "/")
+        s.dismissSlash()
+        assertEquals(null, s.slashRequest)
+        s.type(1, 1, "q")
+        assertEquals("q", s.slashRequest?.query)
+
+        // Not in the middle of text.
+        s.type(0, 5, " /")
+        assertEquals(null, s.slashRequest)
+    }
 }

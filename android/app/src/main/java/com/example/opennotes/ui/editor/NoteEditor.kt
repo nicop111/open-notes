@@ -37,6 +37,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.window.PopupProperties
+import com.example.opennotes.ffi.slashCommands
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -146,6 +164,8 @@ fun NoteEditor(
     modifier: Modifier = Modifier,
     /** The scroll state of the container, so dragging a selection handle to an edge scrolls on. */
     scrollState: ScrollState? = null,
+    /** A slash-menu command the screen starts (image, file, drawing, link). */
+    onSlashInsert: (String) -> Unit = {},
     header: @Composable () -> Unit = {},
 ) {
     val blocks = state.blocks
@@ -297,15 +317,21 @@ fun NoteEditor(
             if (hidden.getOrElse(index) { false }) return@forEachIndexed
             key(block.id) {
                 when (block) {
-                    is TextEditorBlock -> ParagraphField(
-                        state = state,
-                        block = block,
-                        number = numbers.getOrNull(index),
-                        isOnlyBlock = blocks.size <= 2 && index == 0,
-                        display = displays[index],
-                        codeAbove = codeAbove[index],
-                        codeBelow = codeBelow[index],
-                    )
+                    is TextEditorBlock -> Box {
+                        ParagraphField(
+                            state = state,
+                            block = block,
+                            number = numbers.getOrNull(index),
+                            isOnlyBlock = blocks.size <= 2 && index == 0,
+                            display = displays[index],
+                            codeAbove = codeAbove[index],
+                            codeBelow = codeBelow[index],
+                        )
+                        val slash = state.slashRequest
+                        if (slash != null && slash.block === block) {
+                            SlashMenu(state, slash.query, onSlashInsert)
+                        }
+                    }
                     is TableEditorBlock -> TableView(state, block)
                     is AttachmentEditorBlock -> AttachmentView(
                         block = block,
@@ -882,4 +908,55 @@ private fun UnknownBlockView(block: UnknownEditorBlock) {
             modifier = Modifier.padding(12.dp),
         )
     }
+}
+
+/**
+ * The slash menu (core `slash`) below the paragraph: typing on filters it, a tap applies. It
+ * doesn't take the focus, so the keyboard stays and keeps typing into the line.
+ */
+@Composable
+private fun SlashMenu(state: EditorState, query: String, onInsert: (String) -> Unit) {
+    val commands = remember(query) { slashCommands(query) }
+    DropdownMenu(
+        expanded = commands.isNotEmpty(),
+        onDismissRequest = state::dismissSlash,
+        properties = PopupProperties(focusable = false),
+        modifier = Modifier.heightIn(max = 320.dp),
+    ) {
+        for (command in commands) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(command.label)
+                        Text(
+                            command.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                leadingIcon = { Icon(slashIcon(command.id), contentDescription = null) },
+                onClick = { state.applySlash(command)?.let(onInsert) },
+            )
+        }
+    }
+}
+
+private fun slashIcon(id: String): ImageVector = when (id) {
+    "text" -> Icons.Outlined.TextFields
+    "title", "heading", "subheading" -> Icons.Filled.Title
+    "checklist" -> Icons.Filled.Checklist
+    "bullet" -> Icons.AutoMirrored.Filled.FormatListBulleted
+    "dashed" -> Icons.Filled.Remove
+    "numbered" -> Icons.Filled.FormatListNumbered
+    "quote" -> Icons.Filled.FormatQuote
+    "code" -> Icons.Filled.Code
+    "divider" -> Icons.Filled.HorizontalRule
+    "table" -> Icons.Outlined.TableChart
+    "image" -> Icons.Outlined.Image
+    "file" -> Icons.Outlined.AttachFile
+    "drawing" -> Icons.Outlined.Draw
+    "formula" -> Icons.Filled.Functions
+    "link" -> Icons.Filled.Link
+    else -> Icons.Filled.MoreHoriz
 }

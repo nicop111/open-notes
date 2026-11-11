@@ -399,6 +399,14 @@ fun NoteEditorScreen(
                     },
                     onCropImage = { croppingImage = it },
                     onDrawOnImage = drawOn,
+                    onSlashInsert = { id ->
+                        when (id) {
+                            "image" -> pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            "file" -> pickFile.launch(arrayOf("*/*"))
+                            "drawing" -> showDrawing = true
+                            "link" -> showLinkDialog = true
+                        }
+                    },
                     onShareAttachment = { id ->
                         scope.launch {
                             val meta = vm.attachments.metadata(id)

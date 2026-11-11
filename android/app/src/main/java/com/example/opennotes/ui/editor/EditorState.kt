@@ -23,6 +23,8 @@ import com.example.opennotes.core.text.ListMove
 import com.example.opennotes.core.text.listItemMoveByIndent
 import com.example.opennotes.core.text.MarkdownShortcuts
 import com.example.opennotes.core.text.hiddenByCollapse
+import com.example.opennotes.ffi.SlashCommandInfo
+import com.example.opennotes.ffi.slashQuery
 
 /** Invisible character kept at the start of every paragraph field to detect backspace at its start. */
 internal const val SENTINEL = '​'
@@ -129,6 +131,74 @@ class EditorState(
     }
 
     fun onParagraphValueChange(block: TextEditorBlock, value: TextFieldValue) {
+        paragraphValueChange(block, value)
+        updateSlash(block)
+    }
+
+    // region Slash menu
+
+    /** The slash menu (core `slash`) for [block]: its line is "/" + [query] with the cursor at the end. */
+    data class SlashRequest(val block: TextEditorBlock, val query: String)
+
+    var slashRequest by mutableStateOf<SlashRequest?>(null)
+        private set
+
+    /** The line text the menu was closed on (it stays closed until the text changes). */
+    private var slashDismissed: Pair<TextEditorBlock, String>? = null
+
+    private fun updateSlash(block: TextEditorBlock) {
+        val field = block.field
+        val text = field.rich.text
+        val query = if (field.selection.collapsed && field.selection.end == text.length && !selectionMode) {
+            slashQuery(text)
+        } else {
+            null
+        }
+        if (query == null) slashDismissed = null
+        slashRequest = when {
+            query == null || block !in blocks -> null
+            slashDismissed?.let { it.first === block && it.second == text } == true -> null
+            else -> SlashRequest(block, query)
+        }
+    }
+
+    /** Closes the menu for this line (the typed text stays). */
+    fun dismissSlash() {
+        slashRequest?.let { slashDismissed = it.block to it.block.field.rich.text }
+        slashRequest = null
+    }
+
+    /**
+     * Removes the typed "/query" and applies [command]: a style, a divider, a table or the formula
+     * dialog here; image, file, drawing and link are returned (by id) for the screen to start.
+     */
+    fun applySlash(command: SlashCommandInfo): String? {
+        val request = slashRequest ?: return null
+        slashRequest = null
+        val block = request.block
+        val field = block.field
+        field.rich = field.rich.replace(0, field.rich.length, "", typingMarks = emptySet())
+        requestFocus(field, TextRange(0))
+        val style = command.style?.let { wire -> BlockStyle.entries.firstOrNull { it.wireName == wire } }
+        if (style != null) {
+            block.style = style
+            if (!style.isList && style != BlockStyle.Quote) block.indent = 0
+            changed()
+            return null
+        }
+        changed()
+        when (command.id) {
+            "divider" -> insertDivider()
+            "table" -> insertTable()
+            "formula" -> requestFormula()
+            else -> return command.id
+        }
+        return null
+    }
+
+    // endregion
+
+    private fun paragraphValueChange(block: TextEditorBlock, value: TextFieldValue) {
         val field = block.field
         if (!value.text.startsWith(SENTINEL)) {
             // The sentinel was deleted: backspace at the start of the paragraph.
