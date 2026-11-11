@@ -102,6 +102,12 @@ fn main() -> glib::ExitCode {
                 w.test_select_sidebar("Trips");
                 assert_eq!(w.test_sort_state(), "title", "Trips remembers its sort");
             })),
+            ("15-arrow-keys", Box::new(|w| {
+                w.test_select_sidebar("All Notes");
+                w.test_open_note("Lists");
+                assert_eq!(w.test_arrow_to("Apples").as_deref(), Some("Apples"), "arrow keys open the note");
+                assert_eq!(w.test_arrow_to("Third").as_deref(), Some("Third"), "and the next one");
+            })),
         ];
         let index = Rc::new(Cell::new(0usize));
         let (app, out) = (app.clone(), out.clone());

@@ -6,11 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+use crate::note_list::{Entry, EntryKind, NoteList};
 use adw::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
 use opennotes_app::opennotes_core::files;
 use opennotes_app::opennotes_core::imaging::{self, Corners};
 use opennotes_app::opennotes_core::records::{Attachment, Clip, ListSort, ListView, Settings};
+use opennotes_app::opennotes_core::search::TextMatch;
 use opennotes_app::opennotes_core::{
     AttachmentBlock, Block, BlockStyle, DividerBlock, Mark, NoteDocument, TextBlock, derived,
 };
@@ -57,7 +59,7 @@ pub struct Window {
     inner: adw::NavigationSplitView,
     sidebar: gtk::ListBox,
     sidebar_items: RefCell<Vec<Option<SidebarItem>>>,
-    list: gtk::ListBox,
+    list: NoteList,
     list_stack: gtk::Stack,
     list_items: RefCell<Vec<NoteSummary>>,
     /// Preferences of this installation (`settings.json`), kept in memory.
@@ -86,8 +88,6 @@ pub struct Window {
     list_title: adw::WindowTitle,
     search_bar: FloatingSearch,
     search_entry: gtk::SearchEntry,
-    /// Clipboard clips matching the search, shown after the notes (rows past `list_items`).
-    search_clips: RefCell<Vec<Clip>>,
     editor: Rc<Editor>,
     editor_page: adw::NavigationPage,
     editor_stack: gtk::Stack,
@@ -454,10 +454,7 @@ impl Window {
 
         // Notes column.
         // Multiple selection like a file browser: Ctrl+click toggles, Shift+click selects a range.
-        let list = gtk::ListBox::builder()
-            .css_classes(["note-list"])
-            .selection_mode(gtk::SelectionMode::Multiple)
-            .build();
+        let list = NoteList::new();
         let list_title = adw::WindowTitle::new("All Notes", "");
         let list_header = adw::HeaderBar::builder().title_widget(&list_title).build();
         let new_note = icon_button("document-new-symbolic", "New Note");
@@ -510,7 +507,7 @@ impl Window {
         let list_stack = gtk::Stack::new();
         list_stack.add_named(
             &gtk::ScrolledWindow::builder()
-                .child(&list)
+                .child(&list.view)
                 .vexpand(true)
                 .build(),
             Some("list"),
@@ -753,7 +750,6 @@ impl Window {
             list_title,
             search_bar,
             search_entry,
-            search_clips: RefCell::new(Vec::new()),
             editor,
             editor_page,
             editor_stack,
@@ -1141,68 +1137,25 @@ impl Window {
             }
         });
 
+        // Rows are built when they scroll into view.
         let this = Rc::downgrade(self);
-        self.list.connect_row_activated(move |_, row| {
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            let index = row.index() as usize;
-            let id = this.list_items.borrow().get(index).map(|n| n.id.clone());
-            if let Some(id) = id {
-                this.open_note(&id);
-                this.inner.set_show_content(true);
-                return;
-            }
-            this.activate_search_clip(index);
+        self.list.set_build_row(move |entry| match this.upgrade() {
+            Some(this) => this.build_row(entry),
+            None => gtk::Box::new(gtk::Orientation::Horizontal, 0).upcast(),
         });
+        // Enter on a row.
         let this = Rc::downgrade(self);
-        self.list.set_header_func(move |row, before| {
-            let Some(this) = this.upgrade() else { return };
-            let items = this.list_items.borrow();
-            let clips = !this.search_clips.borrow().is_empty();
-            let group = |i: i32| -> Option<String> {
-                let Some(note) = items.get(i as usize) else {
-                    // Clips after the notes in search results.
-                    return clips.then(|| "Clipboard".into());
-                };
-                if note.snippet.is_some() {
-                    return clips.then(|| "Notes".into());
-                }
-                if note.pinned && note.trashed_at.is_none() {
-                    return Some("Pinned".into());
-                }
-                let view = this.view();
-                if !view.group {
-                    // Only set apart from pinned notes.
-                    let any_pinned = items
-                        .first()
-                        .is_some_and(|n| n.pinned && n.trashed_at.is_none());
-                    return any_pinned.then(|| "Notes".into());
-                }
-                // Grouped by whatever the list is sorted by.
-                Some(match view.sort {
-                    _ if note.trashed_at.is_some() => date_group(note.updated_at),
-                    ListSort::Edited => date_group(note.updated_at),
-                    ListSort::Created => date_group(note.created_at),
-                    ListSort::Title => {
-                        opennotes_app::opennotes_core::text::title_group(&note.title)
-                    }
-                })
-            };
-            let current = group(row.index());
-            let previous = before.and_then(|b| group(b.index()));
-            if let Some(current) = current.filter(|c| Some(c) != previous.as_ref()) {
-                let label = gtk::Label::builder()
-                    .label(current)
-                    .xalign(0.0)
-                    .css_classes(["heading", "dim-label"])
-                    .margin_start(12)
-                    .margin_top(12)
-                    .margin_bottom(4)
-                    .build();
-                row.set_header(Some(&label));
-            } else {
-                row.set_header(None::<&gtk::Widget>);
+        self.list.view.connect_activate(move |_, position| {
+            if let Some(this) = this.upgrade() {
+                this.activate_position(position as usize);
+            }
+        });
+        // Moving through the list with the arrow keys selects a row: show its note at once
+        // (with Shift the keys extend the selection instead).
+        let this = Rc::downgrade(self);
+        self.list.connect_user_selection(move |position| {
+            if let Some(this) = this.upgrade() {
+                this.click_position(position, false, false);
             }
         });
 
@@ -1221,9 +1174,9 @@ impl Window {
             .connect_reveal_child_notify(move |bar| {
                 let Some(this) = this.upgrade() else { return };
                 if bar.reveals_child() {
-                    this.list.add_css_class("searching");
+                    this.list.view.add_css_class("searching");
                 } else {
-                    this.list.remove_css_class("searching");
+                    this.list.view.remove_css_class("searching");
                     this.search_entry.set_text("");
                     this.refresh_list();
                 }
@@ -1335,34 +1288,6 @@ impl Window {
             }
             glib::Propagation::Stop
         });
-        // Moving through the list with the arrow keys shows each note at once (with Shift the
-        // keys extend the selection instead).
-        let list_nav = gtk::EventControllerKey::new();
-        let this = Rc::downgrade(self);
-        list_nav.connect_key_released(move |controller, key, _, state| {
-            let Some(this) = this.upgrade() else { return };
-            let navigation = [
-                gdk::Key::Up,
-                gdk::Key::Down,
-                gdk::Key::Page_Up,
-                gdk::Key::Page_Down,
-                gdk::Key::Home,
-                gdk::Key::End,
-            ];
-            let modifiers = gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK;
-            if !navigation.contains(&key) || state.intersects(modifiers) {
-                return;
-            }
-            let focused = controller
-                .widget()
-                .and_then(|list| list.focus_child())
-                .and_then(|w| w.downcast::<gtk::ListBoxRow>().ok());
-            if let Some(row) = focused {
-                this.click_note_row(&row, false, false);
-            }
-        });
-        self.list.add_controller(list_nav);
-
         // Clicks on note rows select like a file browser; GTK's own handling (which ignores the
         // modifiers when rows activate on a single click) never sees them. Claimed only on
         // release, so dragging rows still works.
@@ -1371,23 +1296,27 @@ impl Window {
             .propagation_phase(gtk::PropagationPhase::Capture)
             .build();
         let this = Rc::downgrade(self);
-        rows_click.connect_released(move |gesture, _, _, y| {
+        rows_click.connect_released(move |gesture, _, x, y| {
             let Some(this) = this.upgrade() else { return };
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let state = gesture.current_event_state();
-            match this.list.row_at_y(y as i32) {
-                Some(row) if row.index() as usize >= this.list_items.borrow().len() => {
-                    this.activate_search_clip(row.index() as usize)
-                }
-                Some(row) => this.click_note_row(
-                    &row,
+            let position = this
+                .list
+                .view
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|w| this.list.key_of(&w))
+                .and_then(|key| this.list.position(&key));
+            match position {
+                Some(p) if p >= this.list_items.borrow().len() => this.activate_search_clip(p),
+                Some(p) => this.click_position(
+                    p,
                     state.contains(gdk::ModifierType::CONTROL_MASK),
                     state.contains(gdk::ModifierType::SHIFT_MASK),
                 ),
                 None => this.collapse_selection(),
             }
         });
-        self.list.add_controller(rows_click);
+        self.list.view.add_controller(rows_click);
 
         // A click anywhere else in the window ends a multiple selection.
         let outside_click = gtk::GestureClick::builder()
@@ -1413,9 +1342,7 @@ impl Window {
             if !in_note && focus_in_note {
                 gtk::prelude::GtkWindowExt::set_focus(&this.window, None::<&gtk::Widget>);
             }
-            let on_row = picked
-                .and_then(|w| w.ancestor(gtk::ListBoxRow::static_type()))
-                .is_some_and(|row| row.parent().as_ref() == Some(this.list.upcast_ref()));
+            let on_row = picked.is_some_and(|w| this.list.key_of(&w).is_some());
             if !on_row {
                 this.collapse_selection();
             }
@@ -2158,15 +2085,20 @@ impl Window {
     }
 
     /// Dragging a selected note drags all selected notes (ids joined by newlines).
-    fn attach_drag_source(self: &Rc<Self>, row: &gtk::ListBoxRow, note_id: &str) {
+    fn attach_drag_source(self: &Rc<Self>, row: &gtk::Widget, note_id: &str) {
         let source = gtk::DragSource::builder()
             .actions(gdk::DragAction::MOVE)
             .build();
         let id = note_id.to_owned();
-        let (this, dragged) = (Rc::downgrade(self), row.downgrade());
+        let this = Rc::downgrade(self);
         source.connect_prepare(move |_, _, _| {
-            let ids = match (this.upgrade(), dragged.upgrade()) {
-                (Some(this), Some(row)) if row.is_selected() => this.selected_note_ids(),
+            let selected = |this: &Rc<Window>| {
+                this.list
+                    .note_position(&id)
+                    .is_some_and(|p| this.list.is_selected(p))
+            };
+            let ids = match this.upgrade() {
+                Some(this) if selected(&this) => this.selected_note_ids(),
                 _ => vec![id.clone()],
             };
             Some(gdk::ContentProvider::for_value(&ids.join("\n").to_value()))
@@ -2190,17 +2122,10 @@ impl Window {
 
     /// A left click on a note row: Ctrl toggles the row, Shift selects the range from the
     /// anchor (Ctrl+Shift adds it), a plain click selects only this note and opens it.
-    fn click_note_row(self: &Rc<Self>, row: &gtk::ListBoxRow, ctrl: bool, shift: bool) {
-        let index = row.index();
-        let Some(id) = self
-            .list_items
-            .borrow()
-            .get(index as usize)
-            .map(|n| n.id.clone())
-        else {
+    fn click_position(self: &Rc<Self>, index: usize, ctrl: bool, shift: bool) {
+        let Some(id) = self.list_items.borrow().get(index).map(|n| n.id.clone()) else {
             return;
         };
-        row.grab_focus();
         if shift {
             let anchor = self
                 .select_anchor
@@ -2208,48 +2133,56 @@ impl Window {
                 .as_ref()
                 .or(self.current.borrow().as_ref())
                 .and_then(|a| self.list_items.borrow().iter().position(|n| &n.id == a))
-                .map_or(index, |i| i as i32);
+                .unwrap_or(index);
             if !ctrl {
                 self.list.unselect_all();
             }
             for i in anchor.min(index)..=anchor.max(index) {
-                self.list.select_row(self.list.row_at_index(i).as_ref());
+                self.list.select(i, false);
             }
             return;
         }
         *self.select_anchor.borrow_mut() = Some(id.clone());
         if ctrl {
-            if row.is_selected() {
-                self.list.unselect_row(row);
+            if self.list.is_selected(index) {
+                self.list.unselect(index);
             } else {
-                self.list.select_row(Some(row));
+                self.list.select(index, false);
             }
             return;
         }
         // Open first: saving the previous note rebuilds the list and selects the open note.
         self.open_note(&id);
         self.inner.set_show_content(true);
-        self.list.unselect_all();
         // By id: saving the previous note may have moved the rows.
-        let position = self.list_items.borrow().iter().position(|n| n.id == id);
-        if let Some(row) = position.and_then(|i| self.list.row_at_index(i as i32)) {
-            self.list.select_row(Some(&row));
-            // A rebuild dropped the focused row; keep the keyboard in the list.
-            row.grab_focus();
+        if let Some(position) = self.list.note_position(&id) {
+            self.list.select(position, true);
+            // Keep the keyboard in the list.
+            self.list.focus(position);
+        }
+    }
+
+    /// Opens a row's note (Enter, or a test); a clip row copies or previews the clip.
+    fn activate_position(self: &Rc<Self>, position: usize) {
+        let id = self.list_items.borrow().get(position).map(|n| n.id.clone());
+        match id {
+            Some(id) => {
+                self.open_note(&id);
+                self.inner.set_show_content(true);
+            }
+            None => self.activate_search_clip(position),
         }
     }
 
     /// Ends a multiple selection: only the open note stays selected.
     fn collapse_selection(&self) {
-        if self.list.selected_rows().len() <= 1 {
+        if self.list.selected_positions().len() <= 1 {
             return;
         }
-        self.list.unselect_all();
         let current = self.current.borrow().clone();
-        let index = current.and_then(|c| self.list_items.borrow().iter().position(|n| n.id == c));
-        if let Some(i) = index {
-            self.list
-                .select_row(self.list.row_at_index(i as i32).as_ref());
+        match current.and_then(|c| self.list.note_position(&c)) {
+            Some(p) => self.list.select(p, true),
+            None => self.list.unselect_all(),
         }
     }
 
@@ -2257,9 +2190,9 @@ impl Window {
     fn selected_note_ids(&self) -> Vec<String> {
         let items = self.list_items.borrow();
         self.list
-            .selected_rows()
-            .iter()
-            .filter_map(|row| items.get(row.index() as usize).map(|n| n.id.clone()))
+            .selected_positions()
+            .into_iter()
+            .filter_map(|p| items.get(p).map(|n| n.id.clone()))
             .collect()
     }
 
@@ -2370,10 +2303,9 @@ impl Window {
 
     /// Right click on a note row: acts on the selection if the row is part of it, otherwise
     /// selects just this row.
-    fn note_context_menu(self: &Rc<Self>, row: &gtk::ListBoxRow, x: f64, y: f64) {
-        if !row.is_selected() {
-            self.list.unselect_all();
-            self.list.select_row(Some(row));
+    fn note_context_menu(self: &Rc<Self>, row: &gtk::Widget, position: usize, x: f64, y: f64) {
+        if !self.list.is_selected(position) {
+            self.list.select(position, true);
         }
         let ids = self.selected_note_ids();
         if ids.is_empty() {
@@ -2492,7 +2424,6 @@ impl Window {
             self.show_search(&self.search_entry.text());
             return;
         }
-        self.search_clips.borrow_mut().clear();
         let filter = match self.filter.borrow().clone() {
             NoteFilter::Folder(Some(id)) if !self.settings.borrow().show_subfolder_notes() => {
                 NoteFilter::FolderOnly(id)
@@ -2505,7 +2436,7 @@ impl Window {
                 if filter != NoteFilter::Trash {
                     sort_notes(&mut notes, self.view().sort);
                 }
-                self.fill_list(notes)
+                self.fill_list(notes, Vec::new())
             }
             Err(e) => self.toast(&e.to_string()),
         }
@@ -2527,20 +2458,12 @@ impl Window {
                 session.store.search_clips(query).unwrap_or_default(),
             )
         };
-        let clip_count = clips.len();
-        *self.search_clips.borrow_mut() = clips.iter().map(|(c, _)| c.clone()).collect();
-        let note_count = match results {
-            Ok(results) => {
-                let count = results.len();
-                self.fill_list(results);
-                count
-            }
-            Err(e) => {
-                self.toast(&e.to_string());
-                0
-            }
-        };
-        self.append_clip_results(&clips);
+        let results = results.unwrap_or_else(|e| {
+            self.toast(&e.to_string());
+            Vec::new()
+        });
+        let (note_count, clip_count) = (results.len(), clips.len());
+        self.fill_list(results, clips);
         self.list_title
             .set_subtitle(&search_subtitle(note_count, clip_count));
     }
@@ -2548,90 +2471,75 @@ impl Window {
     /// A clip among the search results (list row `index`): copies its text or previews its file,
     /// as on the clipboard page.
     fn activate_search_clip(self: &Rc<Self>, index: usize) {
-        let notes = self.list_items.borrow().len();
-        let clip = index
-            .checked_sub(notes)
-            .and_then(|i| self.search_clips.borrow().get(i).cloned());
-        if let Some(clip) = clip {
-            if clip.file.is_some() {
-                self.preview_clip(&clip.id);
-            } else {
-                self.window.clipboard().set_text(&clip.text);
-                self.toast("Copied");
-            }
+        let clip = match self.list.entries().get(index).map(|e| &e.kind) {
+            Some(EntryKind::Clip { clip, .. }) => clip.clone(),
+            _ => return,
+        };
+        if clip.file.is_some() {
+            self.preview_clip(&clip.id);
+        } else {
+            self.window.clipboard().set_text(&clip.text);
+            self.toast("Copied");
         }
     }
 
-    /// Rows for clips matching the search, after the notes (activating one copies its text or
-    /// previews its file).
-    fn append_clip_results(
-        &self,
-        clips: &[(Clip, opennotes_app::opennotes_core::search::TextMatch)],
-    ) {
-        for (clip, found) in clips {
-            let row_box = gtk::Box::builder()
-                .spacing(10)
-                .margin_top(6)
-                .margin_bottom(6)
-                .margin_start(4)
-                .margin_end(4)
-                .build();
-            let icon = match &clip.file {
-                Some(file) => gio::content_type_get_symbolic_icon(
-                    &gio::content_type_from_mime_type(&file.mime_type)
-                        .unwrap_or_else(|| "application/octet-stream".into()),
-                ),
-                None => gio::ThemedIcon::new("edit-paste-symbolic").upcast(),
-            };
-            row_box.append(
-                &gtk::Image::builder()
-                    .gicon(&icon)
-                    .pixel_size(20)
-                    .valign(gtk::Align::Center)
-                    .css_classes(["dim-label"])
-                    .build(),
-            );
-            let text = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
+    /// The row of a clip among the search results (activating it copies the text or previews
+    /// the file).
+    fn clip_row(&self, clip: &Clip, found: &TextMatch) -> gtk::Widget {
+        let row_box = gtk::Box::builder()
+            .spacing(10)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(4)
+            .margin_end(4)
+            .build();
+        let icon = match &clip.file {
+            Some(file) => gio::content_type_get_symbolic_icon(
+                &gio::content_type_from_mime_type(&file.mime_type)
+                    .unwrap_or_else(|| "application/octet-stream".into()),
+            ),
+            None => gio::ThemedIcon::new("edit-paste-symbolic").upcast(),
+        };
+        row_box.append(
+            &gtk::Image::builder()
+                .gicon(&icon)
+                .pixel_size(20)
+                .valign(gtk::Align::Center)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .build();
+        let line = gtk::Box::builder().spacing(8).build();
+        line.append(
+            &gtk::Label::builder()
+                .label(marked_snippet(&found.snippet))
+                .use_markup(true)
+                .xalign(0.0)
                 .hexpand(true)
-                .build();
-            let line = gtk::Box::builder().spacing(8).build();
-            line.append(
-                &gtk::Label::builder()
-                    .label(marked_snippet(&found.snippet))
-                    .use_markup(true)
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .build(),
-            );
-            if found.count > 1 {
-                line.append(&match_count_label(found.count));
-            }
-            text.append(&line);
-            text.append(
-                &gtk::Label::builder()
-                    .label(if clip.file.is_some() {
-                        "Clipboard · file – click to preview"
-                    } else {
-                        "Clipboard – click to copy"
-                    })
-                    .xalign(0.0)
-                    .css_classes(["caption", "dim-label"])
-                    .build(),
-            );
-            row_box.append(&text);
-            let row = gtk::ListBoxRow::builder()
-                .child(&row_box)
-                .selectable(false)
-                .build();
-            self.list.append(&row);
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build(),
+        );
+        if found.count > 1 {
+            line.append(&match_count_label(found.count));
         }
-        if !clips.is_empty() {
-            self.list_stack.set_visible_child_name("list");
-            self.list.invalidate_headers();
-        }
+        text.append(&line);
+        text.append(
+            &gtk::Label::builder()
+                .label(if clip.file.is_some() {
+                    "Clipboard · file – click to preview"
+                } else {
+                    "Clipboard – click to copy"
+                })
+                .xalign(0.0)
+                .css_classes(["caption", "dim-label"])
+                .build(),
+        );
+        row_box.append(&text);
+        row_box.upcast()
     }
 
     fn folder_label(&self, folder_id: Option<&str>) -> String {
@@ -2958,151 +2866,192 @@ impl Window {
         );
     }
 
-    fn fill_list(self: &Rc<Self>, notes: Vec<NoteSummary>) {
+    /// Shows notes (and, for a search, the matching clips after them). Only rows that changed
+    /// are replaced, and widgets exist only for the rows on screen (`note_list`).
+    fn fill_list(self: &Rc<Self>, notes: Vec<NoteSummary>, clips: Vec<(Clip, TextMatch)>) {
         self.updating.set(true);
         // Rebuilding (autosave, sync) must not lose a multiple selection.
         let previously_selected = self.selected_note_ids();
-        self.list.remove_all();
         let show_folder = !matches!(&*self.filter.borrow(), NoteFilter::Folder(None));
         let folder_labels = if show_folder {
             self.folder_labels()
         } else {
             HashMap::new()
         };
-        for note in &notes {
-            let text = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
-                .hexpand(true)
-                .build();
-            let title = if note.title.is_empty() {
-                "New Note".to_owned()
-            } else {
-                note.title.clone()
-            };
-            let title_row = gtk::Box::builder().spacing(6).build();
-            title_row.append(
-                &gtk::Label::builder()
-                    .label(&title)
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["heading"])
-                    .build(),
-            );
+        let view = self.view();
+        let any_pinned = notes
+            .first()
+            .is_some_and(|n| n.pinned && n.trashed_at.is_none());
+        let with_clips = !clips.is_empty();
+        // The heading of a row's group: search results only set clips apart; lists set pinned
+        // notes apart and group by what they are sorted by.
+        let group = |note: &NoteSummary| -> Option<String> {
+            if note.snippet.is_some() {
+                return with_clips.then(|| "Notes".into());
+            }
             if note.pinned && note.trashed_at.is_none() {
-                title_row.append(
-                    &gtk::Image::builder()
-                        .icon_name("view-pin-symbolic")
-                        .pixel_size(12)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
+                return Some("Pinned".into());
             }
-            title_row.append(
-                &gtk::Label::builder()
-                    .label(format_date(note.updated_at))
-                    .tooltip_text("Last modified")
-                    .css_classes(["caption", "numeric", "dim-label"])
-                    .build(),
-            );
-            text.append(&title_row);
-            let detail = gtk::Box::builder().spacing(8).build();
-            let preview = match &note.snippet {
-                Some(snippet) => gtk::Label::builder()
-                    .label(marked_snippet(snippet))
-                    .use_markup(true)
-                    .build(),
-                None => gtk::Label::builder()
-                    .label(if note.preview.is_empty() {
-                        "No additional text"
-                    } else {
-                        &note.preview
-                    })
-                    .build(),
-            };
-            preview.set_xalign(0.0);
-            preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            preview.set_hexpand(true);
-            preview.add_css_class("caption");
-            preview.add_css_class("dim-label");
-            detail.append(&preview);
-            if note.snippet.is_some() && note.match_count > 1 {
-                detail.append(&match_count_label(note.match_count));
+            if !view.group {
+                return any_pinned.then(|| "Notes".into());
             }
-            text.append(&detail);
-            if show_folder {
-                let folder = gtk::Box::builder().spacing(4).build();
-                folder.append(
-                    &gtk::Image::builder()
-                        .icon_name("folder-symbolic")
-                        .pixel_size(12)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                folder.append(
-                    &gtk::Label::builder()
-                        .label(match note.folder_id.as_deref() {
-                            None => "Notes".to_owned(),
-                            Some(id) => folder_labels.get(id).cloned().unwrap_or_default(),
-                        })
-                        .css_classes(["caption", "dim-label"])
-                        .ellipsize(gtk::pango::EllipsizeMode::End)
-                        .build(),
-                );
-                text.append(&folder);
-            }
-            let row_box = gtk::Box::builder()
-                .spacing(10)
-                .margin_top(6)
-                .margin_bottom(6)
-                .margin_start(4)
-                .margin_end(4)
-                .build();
-            row_box.append(&text);
-            if let Some(id) = note.first_attachment_id.as_deref() {
-                let image = gtk::Image::builder()
-                    .pixel_size(44)
-                    .valign(gtk::Align::Center)
-                    .build();
-                image.add_css_class("note-thumbnail");
-                row_box.append(&image);
-                self.show_thumbnail(id, &image);
-            }
-            let row = gtk::ListBoxRow::builder().child(&row_box).build();
-            self.attach_drag_source(&row, &note.id);
-            let right_click = gtk::GestureClick::builder().button(3).build();
-            let (this, row_ref) = (Rc::downgrade(self), row.downgrade());
-            right_click.connect_pressed(move |gesture, _, x, y| {
-                if let (Some(this), Some(row)) = (this.upgrade(), row_ref.upgrade()) {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    this.note_context_menu(&row, x, y);
-                }
-            });
-            row.add_controller(right_click);
-            self.list.append(&row);
-        }
+            Some(match view.sort {
+                _ if note.trashed_at.is_some() => date_group(note.updated_at),
+                ListSort::Edited => date_group(note.updated_at),
+                ListSort::Created => date_group(note.created_at),
+                ListSort::Title => opennotes_app::opennotes_core::text::title_group(&note.title),
+            })
+        };
+        let mut entries: Vec<Entry> = notes
+            .iter()
+            .map(|note| {
+                let folder = show_folder.then(|| match note.folder_id.as_deref() {
+                    None => "Notes".to_owned(),
+                    Some(id) => folder_labels.get(id).cloned().unwrap_or_default(),
+                });
+                Entry::note(note.clone(), folder, group(note))
+            })
+            .collect();
+        entries.extend(
+            clips
+                .into_iter()
+                .map(|(clip, found)| Entry::clip(clip, found, Some("Clipboard".into()))),
+        );
+        let empty = entries.is_empty();
+        self.list.set_entries(entries);
         *self.list_items.borrow_mut() = notes;
         self.list_stack
-            .set_visible_child_name(if self.list_items.borrow().is_empty() {
-                "empty"
-            } else {
-                "list"
-            });
-        self.list.invalidate_headers();
+            .set_visible_child_name(if empty { "empty" } else { "list" });
         let current = self.current.borrow().clone();
         let keep: Vec<String> = if previously_selected.len() > 1 {
             previously_selected
         } else {
             current.into_iter().collect()
         };
-        for (index, note) in self.list_items.borrow().iter().enumerate() {
-            if keep.contains(&note.id) {
-                self.list
-                    .select_row(self.list.row_at_index(index as i32).as_ref());
-            }
-        }
+        let positions: Vec<usize> = keep
+            .iter()
+            .filter_map(|id| self.list.note_position(id))
+            .collect();
+        self.list.set_selected(&positions);
         self.updating.set(false);
+    }
+
+    /// The widget of a list row (built when it scrolls into view).
+    fn build_row(self: &Rc<Self>, entry: &Entry) -> gtk::Widget {
+        let (note, folder) = match &entry.kind {
+            EntryKind::Clip { clip, found } => return self.clip_row(clip, found),
+            EntryKind::Note { note, folder } => (note, folder.clone()),
+        };
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .build();
+        let title = if note.title.is_empty() {
+            "New Note".to_owned()
+        } else {
+            note.title.clone()
+        };
+        let title_row = gtk::Box::builder().spacing(6).build();
+        title_row.append(
+            &gtk::Label::builder()
+                .label(&title)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["heading"])
+                .build(),
+        );
+        if note.pinned && note.trashed_at.is_none() {
+            title_row.append(
+                &gtk::Image::builder()
+                    .icon_name("view-pin-symbolic")
+                    .pixel_size(12)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+        title_row.append(
+            &gtk::Label::builder()
+                .label(format_date(note.updated_at))
+                .tooltip_text("Last modified")
+                .css_classes(["caption", "numeric", "dim-label"])
+                .build(),
+        );
+        text.append(&title_row);
+        let detail = gtk::Box::builder().spacing(8).build();
+        let preview = match &note.snippet {
+            Some(snippet) => gtk::Label::builder()
+                .label(marked_snippet(snippet))
+                .use_markup(true)
+                .build(),
+            None => gtk::Label::builder()
+                .label(if note.preview.is_empty() {
+                    "No additional text"
+                } else {
+                    &note.preview
+                })
+                .build(),
+        };
+        preview.set_xalign(0.0);
+        preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        preview.set_hexpand(true);
+        preview.add_css_class("caption");
+        preview.add_css_class("dim-label");
+        detail.append(&preview);
+        if note.snippet.is_some() && note.match_count > 1 {
+            detail.append(&match_count_label(note.match_count));
+        }
+        text.append(&detail);
+        if let Some(folder_label) = folder {
+            let folder = gtk::Box::builder().spacing(4).build();
+            folder.append(
+                &gtk::Image::builder()
+                    .icon_name("folder-symbolic")
+                    .pixel_size(12)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            folder.append(
+                &gtk::Label::builder()
+                    .label(folder_label)
+                    .css_classes(["caption", "dim-label"])
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
+            text.append(&folder);
+        }
+        let row_box = gtk::Box::builder()
+            .spacing(10)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(4)
+            .margin_end(4)
+            .build();
+        row_box.append(&text);
+        if let Some(id) = note.first_attachment_id.as_deref() {
+            let image = gtk::Image::builder()
+                .pixel_size(44)
+                .valign(gtk::Align::Center)
+                .build();
+            image.add_css_class("note-thumbnail");
+            row_box.append(&image);
+            self.show_thumbnail(id, &image);
+        }
+        let row: gtk::Widget = row_box.upcast();
+        self.attach_drag_source(&row, &note.id);
+        let right_click = gtk::GestureClick::builder().button(3).build();
+        let (this, row_ref, id) = (Rc::downgrade(self), row.downgrade(), note.id.clone());
+        right_click.connect_pressed(move |gesture, _, x, y| {
+            if let (Some(this), Some(row)) = (this.upgrade(), row_ref.upgrade()) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(position) = this.list.note_position(&id) {
+                    this.note_context_menu(&row, position, x, y);
+                }
+            }
+        });
+        row.add_controller(right_click);
+        row
     }
 
     // endregion
@@ -4733,16 +4682,15 @@ impl Window {
     }
 
     #[doc(hidden)]
-    pub fn test_open_note(&self, title: &str) {
+    pub fn test_open_note(self: &Rc<Self>, title: &str) {
         let index = self
             .list_items
             .borrow()
             .iter()
             .position(|n| n.title == title);
-        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
-            self.list.unselect_all();
-            self.list.select_row(Some(&row));
-            row.activate();
+        if let Some(i) = index {
+            self.list.select(i, true);
+            self.activate_position(i);
         }
     }
 
@@ -4781,8 +4729,8 @@ impl Window {
             .borrow()
             .iter()
             .position(|n| n.title == title);
-        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
-            self.click_note_row(&row, ctrl, shift);
+        if let Some(i) = index {
+            self.click_position(i, ctrl, shift);
         }
     }
 
@@ -4795,13 +4743,15 @@ impl Window {
     /// Selects the notes with these titles in the list (as Ctrl+click would).
     #[doc(hidden)]
     pub fn test_select_notes(&self, titles: &[&str]) {
-        self.list.unselect_all();
-        for (i, note) in self.list_items.borrow().iter().enumerate() {
-            if titles.contains(&note.title.as_str()) {
-                self.list
-                    .select_row(self.list.row_at_index(i as i32).as_ref());
-            }
-        }
+        let positions: Vec<usize> = self
+            .list_items
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| titles.contains(&note.title.as_str()))
+            .map(|(i, _)| i)
+            .collect();
+        self.list.set_selected(&positions);
     }
 
     /// Opens the right-click menu of the note with this title.
@@ -4812,9 +4762,14 @@ impl Window {
             .borrow()
             .iter()
             .position(|n| n.title == title);
-        if let Some(row) = index.and_then(|i| self.list.row_at_index(i as i32)) {
-            self.note_context_menu(&row, 40.0, 20.0);
-        }
+        let Some(i) = index else { return };
+        let key = self.list.entries()[i].key.clone();
+        self.list.focus(i);
+        let row = self
+            .list
+            .row_widget(&key)
+            .unwrap_or_else(|| self.list.view.clone().upcast());
+        self.note_context_menu(&row, i, 40.0, 20.0);
     }
 
     #[doc(hidden)]
@@ -5001,6 +4956,24 @@ impl Window {
     }
 
     #[doc(hidden)]
+    /// Moves to the note with this title with the arrow keys (GTK selects the row); returns the
+    /// title of the note that is open afterwards.
+    #[doc(hidden)]
+    pub fn test_arrow_to(&self, title: &str) -> Option<String> {
+        let index = self
+            .list_items
+            .borrow()
+            .iter()
+            .position(|n| n.title == title)?;
+        self.list.test_user_select(index);
+        let current = self.current.borrow().clone()?;
+        let items = self.list_items.borrow();
+        items
+            .iter()
+            .find(|n| n.id == current)
+            .map(|n| n.title.clone())
+    }
+
     pub fn test_current_note(&self) -> Option<String> {
         self.current.borrow().clone()
     }

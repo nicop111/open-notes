@@ -8,6 +8,7 @@ pub mod editor;
 pub mod file_preview;
 pub mod formula;
 pub mod images;
+pub mod note_list;
 pub mod note_view;
 pub mod settings;
 pub mod sync_dialog;
