@@ -12,6 +12,7 @@ pub mod imaging;
 pub mod gcm_stream;
 pub mod links;
 pub mod markdown;
+pub mod markdown_import;
 pub mod model;
 pub mod records;
 pub mod search;
