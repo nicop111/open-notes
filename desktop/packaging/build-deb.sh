@@ -45,7 +45,7 @@ Version: $DEB_VERSION
 Architecture: $ARCH
 Maintainer: nicop111 <82090042+nicop111@users.noreply.github.com>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
-Depends: $DEPENDS
+Depends: $DEPENDS, adwaita-icon-theme
 Recommends: gnome-keyring | org.freedesktop.secrets
 Section: editors
 Priority: optional

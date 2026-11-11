@@ -12,7 +12,7 @@ use opennotes_app::opennotes_core::slash::SlashCommand;
 /// The symbolic icon of a command (the same as in the text options where there is one).
 fn icon(id: &str) -> &'static str {
     match id {
-        "text" => "format-text-plain-symbolic",
+        "text" => "format-text-plaintext-symbolic",
         "title" | "heading" | "subheading" => "format-text-rich-symbolic",
         "checklist" => "checkbox-checked-symbolic",
         "bullet" => "view-list-bullet-symbolic",

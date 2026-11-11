@@ -381,6 +381,8 @@ impl Window {
             .width_request(360)
             .height_request(400)
             .build();
+        // Added, not set: the window keeps its own style classes.
+        window.add_css_class("open-notes");
 
         let this = Rc::new_cyclic(|weak: &Weak<Window>| {
             let editor = Editor::new(Rc::new(Host(weak.clone())));
@@ -593,7 +595,7 @@ impl Window {
         let editor_stack = gtk::Stack::new();
         editor_stack.add_named(
             &adw::StatusPage::builder()
-                .icon_name("emblem-documents-symbolic")
+                .icon_name("document-edit-symbolic")
                 .title("No Note Selected")
                 .build(),
             Some("empty"),
@@ -640,18 +642,37 @@ impl Window {
             .build();
         // "Show Folders" (bottom bars of the notes column and the clipboard) whenever the
         // folders column is away: folded, or a narrow window.
+        // The floating panels keep a gap at the window's left edge when nothing is beside them
+        // (`alone`): the notes column without folders, the note without folders and notes.
         let update_show_button = {
             let list_view = list_view.clone();
             let clipboard_view = clipboard.widget.clone();
+            let (editor_view, inner) = (editor_view.clone(), inner.clone());
             move |outer: &adw::OverlaySplitView| {
                 let away = outer.is_collapsed() || !outer.shows_sidebar();
                 list_view.set_reveal_bottom_bars(away);
                 clipboard_view.set_reveal_bottom_bars(away);
+                for (pane, alone) in [
+                    (list_view.upcast_ref::<gtk::Widget>(), away),
+                    (clipboard_view.upcast_ref(), away),
+                    (editor_view.upcast_ref(), away && inner.is_collapsed()),
+                ] {
+                    if alone {
+                        pane.add_css_class("alone");
+                    } else {
+                        pane.remove_css_class("alone");
+                    }
+                }
             }
         };
         update_show_button(&outer);
         outer.connect_collapsed_notify(update_show_button.clone());
-        outer.connect_show_sidebar_notify(update_show_button);
+        outer.connect_show_sidebar_notify(update_show_button.clone());
+        inner.connect_collapsed_notify(glib::clone!(
+            #[weak]
+            outer,
+            move |_| update_show_button(&outer)
+        ));
         hide_sidebar.connect_clicked(glib::clone!(
             #[weak]
             outer,

@@ -423,7 +423,7 @@ impl SettingsDialog {
             LOCAL_PRIVACY,
         );
         let sync_privacy = info_row(
-            "emblem-synchronizing-symbolic",
+            "view-refresh-symbolic",
             "End-to-End Encrypted Sync",
             "Nobody but you can see your notes – not even the server’s administrator",
             SYNC_PRIVACY,

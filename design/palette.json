@@ -340,28 +340,28 @@
     }
   ],
   "desktop": {
-    "description": "Which roles the three-column desktop layout uses, so the columns separate clearly. Values are role names from above, not colors.",
+    "description": "Which roles the desktop layout uses: the folders column is the window background, the notes list and the note float on it as panels, each a step lighter (dark) or brighter (light). Values are role names from above, not colors.",
     "light": {
       "foldersBackground": "surfaceContainerHigh",
-      "notesBackground": "surfaceContainer",
+      "notesBackground": "surfaceContainerLow",
       "noteBackground": "surfaceContainerLowest",
       "card": "surfaceContainerLowest",
-      "cardHover": "surfaceContainerLow",
-      "border": "outlineVariant",
+      "cardHover": "surfaceContainer",
+      "border": "surfaceContainerHighest",
       "selection": "primary",
       "onSelection": "onPrimary",
       "popover": "surfaceContainerLow"
     },
     "dark": {
-      "foldersBackground": "surfaceContainerLowest",
-      "notesBackground": "surfaceContainerLow",
-      "noteBackground": "surface",
-      "card": "surfaceContainerHigh",
-      "cardHover": "surfaceContainerHighest",
-      "border": "outlineVariant",
+      "foldersBackground": "surfaceContainerLow",
+      "notesBackground": "surfaceContainer",
+      "noteBackground": "surfaceContainerHigh",
+      "card": "surfaceContainerHighest",
+      "cardHover": "surfaceVariant",
+      "border": "surfaceContainerHighest",
       "selection": "primary",
       "onSelection": "onPrimary",
-      "popover": "surfaceContainerHigh"
+      "popover": "surfaceContainerHighest"
     }
   }
 }

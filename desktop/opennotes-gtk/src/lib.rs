@@ -150,6 +150,19 @@ const THEME_CSS: &str = "
 .notes-pane { background-color: var(--palette-notes-background); }
 .note-pane { background-color: var(--palette-note-background); }
 .folders-pane headerbar, .notes-pane headerbar, .note-pane headerbar { background: none; box-shadow: none; }
+/* Floating panels: the folders color is the window background; the notes list (or the
+   clipboard) and the note float on it as rounded panels with gaps between them. */
+window.open-notes { background-color: var(--palette-folders-background); }
+window.open-notes navigation-split-view > separator,
+window.open-notes overlay-split-view > separator { background: none; min-width: 0; min-height: 0; }
+.notes-pane, .note-pane {
+  margin: 8px 8px 8px 0;
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--palette-border), 0 2px 10px alpha(black, 0.05);
+}
+.notes-pane > *, .note-pane > * { border-radius: 16px; }
+/* Full-window note and narrow windows: the panel keeps its gaps on every side. */
+.note-pane.alone, .notes-pane.alone { margin-left: 8px; }
 ";
 
 const CSS: &str = "
@@ -173,9 +186,12 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 @keyframes sync-turn { from { -gtk-icon-transform: rotate(0turn); } to { -gtk-icon-transform: rotate(-1turn); } }
 .sync-turning { animation: sync-turn 1.2s linear infinite; }
 
-/* The active folder and note use the accent color. */
-.folder-sidebar row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
-.folder-sidebar row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.8; }
+/* The active folder and note: a tint of the accent with accent-colored text. */
+.folder-sidebar row { border-radius: 10px; }
+.folder-sidebar row:selected,
+.note-list row:selected { background-color: alpha(var(--palette-primary), 0.15); color: var(--palette-primary); box-shadow: none; }
+.folder-sidebar row:selected .dim-label,
+.note-list row:selected .dim-label { color: var(--palette-primary); opacity: 0.8; }
 
 /* The notes search floats over the list: a rounded field with a shadow; the list makes room
    for it while it shows (`searching`). */
@@ -190,19 +206,19 @@ textview.note-editor.zoom-175 { font-size: 1.89em; }
 .note-list.searching { padding-top: 56px; }
 /* How often a search result matches in its note. */
 .match-count { border-radius: 999px; padding: 0 7px; background-color: alpha(var(--accent-color), 0.16); color: var(--accent-color); font-weight: bold; }
-.note-list row:selected .match-count { background-color: alpha(currentColor, 0.18); color: inherit; }
-/* Notes as separate cards. */
+.note-list row:selected .match-count { background-color: alpha(currentColor, 0.14); }
+/* Notes as flat rows; hover and selection tint them. */
 .note-list { background: none; padding: 4px 0 12px; }
 .note-list row {
-  margin: 4px 10px;
+  margin: 1px 8px;
   padding: 2px 4px;
-  border-radius: 12px;
-  background-color: var(--card-bg-color);
-  box-shadow: 0 0 0 1px var(--border-color), 0 1px 3px 1px rgb(0 0 0 / 0.07);
+  border-radius: 10px;
+  background-color: transparent;
+  box-shadow: none;
 }
-.note-list row:hover { background-color: var(--palette-card-hover); }
-.note-list row:selected { background-color: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }
-.note-list row:selected .dim-label { color: var(--accent-fg-color); opacity: 0.85; }
+.note-list row:hover { background-color: alpha(var(--palette-primary), 0.06); }
+.note-list row:selected:hover { background-color: alpha(var(--palette-primary), 0.18); }
+.note-list header label { margin-left: 18px; }
 /* Clipboard snippets: cards like the notes; a click copies. */
 .clip-board flowboxchild { padding: 0; border-radius: 12px; }
 .pairing-code { font-family: monospace; font-size: 30px; font-weight: 700; letter-spacing: 3px; }
@@ -383,6 +399,7 @@ pub fn install_resources() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         gtk::IconTheme::for_display(&display).add_resource_path("/com/example/OpenNotes/icons");
+        use_icon_theme(&display);
         load_design_overrides(&display);
     }
     // Installed by the .deb (desktop/packaging); X11 window managers show it on the window.
@@ -494,6 +511,20 @@ fn show_about(app: &adw::Application) {
     about.present(app.active_window().as_ref());
 }
 
+/// The app's icons are Adwaita's on every desktop (the system theme – e.g. Ubuntu's Yaru – would
+/// change them); kept when the desktop's theme changes while the app runs.
+/// `$OPENNOTES_ICON_THEME` (design experiments) picks another one.
+fn use_icon_theme(display: &gdk::Display) {
+    let name = std::env::var("OPENNOTES_ICON_THEME").unwrap_or_else(|_| "Adwaita".into());
+    let settings = gtk::Settings::for_display(display);
+    settings.set_gtk_icon_theme_name(Some(&name));
+    settings.connect_gtk_icon_theme_name_notify(move |settings| {
+        if settings.gtk_icon_theme_name().as_deref() != Some(name.as_str()) {
+            settings.set_gtk_icon_theme_name(Some(&name));
+        }
+    });
+}
+
 /// Design experiments without changing the app: `$OPENNOTES_EXTRA_CSS` (a path prefix:
 /// `<prefix>-light.css` / `<prefix>-dark.css` are loaded above the app's own stylesheet,
 /// following the light/dark style) and `$OPENNOTES_ICON_THEME` + `$OPENNOTES_ICON_PATH` (an icon
@@ -518,16 +549,12 @@ fn load_design_overrides(display: &gdk::Display) {
             gtk::STYLE_PROVIDER_PRIORITY_USER,
         );
     }
-    if let (Ok(name), Some(dir)) = (
-        std::env::var("OPENNOTES_ICON_THEME"),
-        std::env::var_os("OPENNOTES_ICON_PATH"),
-    ) {
+    // The theme's directory; `use_icon_theme` selects it by name.
+    if let Some(dir) = std::env::var_os("OPENNOTES_ICON_PATH") {
         let theme = gtk::IconTheme::for_display(display);
         let mut paths = vec![std::path::PathBuf::from(dir)];
         paths.extend(theme.search_path());
         let paths: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
         theme.set_search_path(&paths);
-        // The display's theme follows GtkSettings (the desktop's icon theme), so set it there.
-        gtk::Settings::for_display(display).set_gtk_icon_theme_name(Some(&name));
     }
 }
