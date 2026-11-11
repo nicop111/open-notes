@@ -1,0 +1,21 @@
+[package]
+name = "opennotes-cli"
+description = "Command line client of Open Notes for scripts and AI agents (`opennotes`), with an MCP server mode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "opennotes"
+path = "src/main.rs"
+
+[dependencies]
+opennotes-app.workspace = true
+opennotes-version.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+zeroize = "1"

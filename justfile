@@ -68,6 +68,10 @@ lint:
 desktop data_dir="":
     {{ if data_dir == "" { "" } else { "OPENNOTES_DATA_DIR=" + data_dir } }} cargo run -p opennotes-gtk --release
 
+# The command line client on this computer's notes (`just cli search milk`, `just cli mcp`)
+cli *args:
+    cargo run -q --release -p opennotes-cli -- {{args}}
+
 # Start the desktop app as a debug build
 desktop-dev:
     cargo run -p opennotes-gtk

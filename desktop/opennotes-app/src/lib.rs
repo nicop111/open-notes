@@ -102,7 +102,7 @@ impl AppPaths {
         }
     }
 
-    fn database_exists(&self) -> bool {
+    pub fn database_exists(&self) -> bool {
         self.data_dir.join("notes.db").exists()
     }
 }

@@ -10,7 +10,7 @@ APP_ID=com.example.OpenNotes
 PATH="$HOME/.cargo/bin:$PATH"
 
 cd "$ROOT"
-cargo build --release --locked -p opennotes-gtk
+cargo build --release --locked -p opennotes-gtk -p opennotes-cli
 VERSION=$("$ROOT/scripts/version.sh")
 # Debian versions start with a digit: 20261101-adecb1a.
 DEB_VERSION=${VERSION#v}
@@ -21,6 +21,9 @@ PKG="$OUT/open-notes"
 rm -rf "$PKG"
 install -Dm755 target/release/open-notes "$PKG/usr/bin/open-notes"
 strip "$PKG/usr/bin/open-notes"
+# The command line client for scripts and AI agents (`opennotes mcp`, decision 0022).
+install -Dm755 target/release/opennotes "$PKG/usr/bin/opennotes"
+strip "$PKG/usr/bin/opennotes"
 install -Dm644 "$HERE/$APP_ID.desktop" "$PKG/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "$HERE/$APP_ID.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 # Firewall profiles for LAN sync (spec/SYNC.md, "Connection"): `sudo ufw allow "Open Notes"`,
@@ -33,7 +36,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/debian"
 printf 'Source: open-notes\n\nPackage: open-notes\nArchitecture: any\n' > "$WORK/debian/control"
-DEPENDS=$(cd "$WORK" && dpkg-shlibdeps --warnings=0 -O "$PKG/usr/bin/open-notes" | sed 's/^shlibs:Depends=//')
+DEPENDS=$(cd "$WORK" && dpkg-shlibdeps --warnings=0 -O "$PKG/usr/bin/open-notes" "$PKG/usr/bin/opennotes" | sed 's/^shlibs:Depends=//')
 
 mkdir -p "$PKG/DEBIAN"
 cat > "$PKG/DEBIAN/control" <<CONTROL

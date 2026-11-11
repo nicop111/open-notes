@@ -71,6 +71,7 @@ flowchart TB
     wasm["opennotes-wasm<br/>wasm-bindgen: web"]
     app["opennotes-app<br/>desktop app layer"]
     gtk["opennotes-gtk<br/>desktop UI"]
+    cli["opennotes-cli<br/>CLI + MCP server for agents"]
     server["opennotes-server<br/>sync server"]
 
     sync --> core
@@ -83,6 +84,7 @@ flowchart TB
     app --> store
     app --> client
     gtk --> app
+    cli --> app
     gtk --> math
     server --> sync
 ```
@@ -96,6 +98,7 @@ flowchart TB
 | [`opennotes-store`](../core/opennotes-store/) | Encrypted local database (desktop). |
 | [`opennotes-ffi`](../core/opennotes-ffi/) | Bindings for Kotlin and Swift. |
 | [`opennotes-wasm`](../core/opennotes-wasm/) | Bindings for the web. |
+| [`opennotes-cli`](../desktop/opennotes-cli/) | `opennotes`: the local notes for scripts and AI agents, also as an MCP server (decision 0022). |
 | [`opennotes-server`](../server/) | The self-hostable sync server. |
 
 ## What is encrypted where
