@@ -702,6 +702,24 @@ impl Editor {
         });
     }
 
+    /// The current hit and the number of hits of the last search.
+    pub fn find_position(&self) -> (usize, usize) {
+        let find = self.find.borrow();
+        (find.1, find.0.len())
+    }
+
+    /// Goes to the first (`last` false) or last hit of the last search.
+    pub fn find_go(&self, last: bool) -> (usize, usize) {
+        {
+            let mut find = self.find.borrow_mut();
+            if find.0.is_empty() {
+                return (0, 0);
+            }
+            find.1 = if last { find.0.len() - 1 } else { 0 };
+        }
+        self.show_find(true)
+    }
+
     /// Moves to the next (`delta` 1) or previous (-1) hit.
     pub fn find_step(&self, delta: i32) -> (usize, usize) {
         {

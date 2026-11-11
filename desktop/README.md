@@ -93,7 +93,9 @@ button in the bottom bar. Search all notes with Ctrl+Shift+F from anywhere (or C
 note): a rounded field floats over the notes list; results show how often each note matches
 ("3 matches"), matching clipboard clips follow under "Clipboard" (click copies the text or
 previews the file), and a note opened from the results has every hit highlighted, the first one
-scrolled into view, with find in note ready to step through them. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
+scrolled into view, with find in note ready to step through them. Enter, Tab, F3 or Ctrl+G in the
+search field step through all hits one by one – through the hits of a note, then on to the next
+result note (with Shift backwards). F11 (or Ctrl+Shift+E) shows the open note full-window. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
 **Settings** (gear button above the folders, Ctrl+comma) are laid out like on Android: style (system,

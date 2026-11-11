@@ -102,6 +102,22 @@ fn main() -> glib::ExitCode {
                 w.test_select_sidebar("Trips");
                 assert_eq!(w.test_sort_state(), "title", "Trips remembers its sort");
             })),
+            ("16-search-steps", Box::new(|w| {
+                w.test_select_sidebar("All Notes");
+                w.test_search("lorem");
+                let steps: Vec<_> = (0..4).map(|_| w.test_step_search(1)).collect();
+                let hits: Vec<_> = steps.iter().map(|(t, i, n)| format!("{t} {}/{n}", i + 1)).collect();
+                assert_eq!(hits, ["Lists 1/3", "Lists 2/3", "Lists 3/3", "Lists 1/3"], "hits in one note, then around");
+                assert_eq!(w.test_step_search(-1).1, 2, "Shift goes back to the last hit");
+                w.test_search("");
+                w.test_search("body");
+                let titles: Vec<_> = (0..4).map(|_| w.test_step_search(1).0).collect();
+                assert_eq!(titles.len(), 4);
+                assert_ne!(titles[0], titles[1], "one hit per note: the next note");
+                assert_ne!(titles[1], titles[2]);
+                assert_eq!(titles[3], titles[0], "after the last result it starts over");
+                assert_eq!(w.test_step_search(-1).0, titles[2], "and Shift goes back a note");
+            })),
             ("15-arrow-keys", Box::new(|w| {
                 w.test_select_sidebar("All Notes");
                 w.test_open_note("Lists");

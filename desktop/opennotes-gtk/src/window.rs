@@ -1184,6 +1184,47 @@ impl Window {
                     this.refresh_list();
                 }
             });
+        // Enter / Tab and Ctrl+G (the entry's next-match) step to the next hit, with Shift back.
+        let this = Rc::downgrade(self);
+        self.search_entry.connect_activate(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.step_search(1);
+            }
+        });
+        for (forward, delta) in [(true, 1), (false, -1)] {
+            let this = Rc::downgrade(self);
+            let step = move || {
+                if let Some(this) = this.upgrade() {
+                    this.step_search(delta);
+                }
+            };
+            if forward {
+                self.search_entry.connect_next_match(move |_| step());
+            } else {
+                self.search_entry.connect_previous_match(move |_| step());
+            }
+        }
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(this) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            let delta = match key {
+                gdk::Key::Tab | gdk::Key::KP_Tab if !shift => 1,
+                gdk::Key::ISO_Left_Tab | gdk::Key::Tab | gdk::Key::KP_Tab => -1,
+                gdk::Key::Return | gdk::Key::KP_Enter if shift => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            if this.search_entry.text().trim().is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            this.step_search(delta);
+            glib::Propagation::Stop
+        });
+        self.search_entry.add_controller(keys);
         let this = Rc::downgrade(self);
         self.search_entry.connect_stop_search(move |_| {
             if let Some(this) = this.upgrade() {
@@ -1445,6 +1486,23 @@ impl Window {
             &["<Ctrl><Shift>f"],
             Box::new(|w| w.open_search()),
         );
+        // F3: the next hit of the notes search while it is open, else of find in note.
+        for (name, accel, delta) in [("find-next", "F3", 1), ("find-previous", "<Shift>F3", -1)] {
+            add(
+                name,
+                &[accel],
+                Box::new(move |w| {
+                    if w.search_bar.is_search_mode() && !w.search_entry.text().is_empty() {
+                        w.step_search(delta);
+                    } else if w.find.revealer.reveals_child() {
+                        let (i, n) = w.editor.find_step(delta);
+                        w.find
+                            .count
+                            .set_label(&find_label(&w.find.entry.text(), i, n));
+                    }
+                }),
+            );
+        }
         add(
             "zoom-in",
             &["<Ctrl>plus", "<Ctrl>equal"],
@@ -1522,7 +1580,7 @@ impl Window {
         add("draw", &[], Box::new(|w| w.open_drawing()));
         add(
             "toggle-expand",
-            &["<Ctrl><Shift>e"],
+            &["F11", "<Ctrl><Shift>e"],
             Box::new(|w| {
                 if w.current.borrow().is_some() {
                     w.set_expanded(!w.expand_button.is_active());
@@ -3108,6 +3166,60 @@ impl Window {
             self.editor.find(query);
         }
         self.editor.reveal_find();
+    }
+
+    /// Steps through the notes search hit by hit: the next (`delta` 1) or previous (-1) hit in
+    /// the open note, and past its last (first) hit into the next (previous) result note. With
+    /// no result note open yet, it opens the first one. Enter, Tab, F3 and Ctrl+G (with Shift
+    /// backwards).
+    fn step_search(self: &Rc<Self>, delta: i32) {
+        let query = self.search_entry.text();
+        if query.trim().is_empty() {
+            return;
+        }
+        let count = self.list_items.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let current = self.current.borrow().clone();
+        let position = current.and_then(|id| self.list.note_position(&id));
+        let Some(position) = position else {
+            return self.open_search_result(if delta > 0 { 0 } else { count - 1 }, delta);
+        };
+        let (index, hits) = self.editor.find_position();
+        let inside = if delta > 0 {
+            index + 1 < hits
+        } else {
+            index > 0
+        };
+        if inside {
+            let (i, n) = self.editor.find_step(delta);
+            self.find.count.set_label(&find_label(&query, i, n));
+            return;
+        }
+        let next = (position as i64 + delta as i64).rem_euclid(count as i64) as usize;
+        self.open_search_result(next, delta);
+    }
+
+    /// Opens a note of the search results with its hits shown: the first hit, or the last one
+    /// when stepping backwards. The keyboard stays in the search field.
+    fn open_search_result(self: &Rc<Self>, position: usize, delta: i32) {
+        let Some(id) = self.list_items.borrow().get(position).map(|n| n.id.clone()) else {
+            return;
+        };
+        self.open_note(&id);
+        if let Some(position) = self.list.note_position(&id) {
+            self.list.select(position, true);
+            self.list.reveal(position);
+        }
+        let (i, n) = self.editor.find_go(delta < 0);
+        self.find
+            .count
+            .set_label(&find_label(&self.search_entry.text(), i, n));
+        self.editor.reveal_find();
+        if self.inner.is_collapsed() {
+            self.inner.set_show_content(true);
+        }
     }
 
     /// Ctrl+Shift+F, from anywhere: the notes search over the current list, focused.
@@ -5113,9 +5225,11 @@ impl Window {
     }
 
     #[doc(hidden)]
-    pub fn test_search(&self, query: &str) {
+    pub fn test_search(self: &Rc<Self>, query: &str) {
         self.search_bar.set_search_mode(true);
         self.search_entry.set_text(query);
+        // At once, not after the entry's typing delay.
+        self.refresh_list();
     }
 
     #[doc(hidden)]
@@ -5241,6 +5355,22 @@ impl Window {
             jpeg,
             (image.width(), image.height()),
         );
+    }
+
+    /// One step through the notes search (Enter / Shift+Enter); returns the open note's title
+    /// and the current hit and number of hits in it.
+    #[doc(hidden)]
+    pub fn test_step_search(self: &Rc<Self>, delta: i32) -> (String, usize, usize) {
+        self.step_search(delta);
+        let title = self
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|id| self.session.borrow().store.note_summary(id).ok())
+            .map(|n| n.title)
+            .unwrap_or_default();
+        let (i, n) = self.editor.find_position();
+        (title, i, n)
     }
 
     /// Whether background jobs (`in_background`) are still running.

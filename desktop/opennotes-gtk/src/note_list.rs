@@ -312,6 +312,12 @@ impl NoteList {
             .scroll_to(position as u32, gtk::ListScrollFlags::FOCUS, None);
     }
 
+    /// Scrolls a row into view without moving the keyboard focus.
+    pub fn reveal(&self, position: usize) {
+        self.view
+            .scroll_to(position as u32, gtk::ListScrollFlags::NONE, None);
+    }
+
     /// The key of the row a widget belongs to (a widget picked under the pointer).
     pub fn key_of(&self, widget: &gtk::Widget) -> Option<String> {
         let mut current = Some(widget.clone());
