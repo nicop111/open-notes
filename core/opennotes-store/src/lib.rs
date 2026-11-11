@@ -139,6 +139,8 @@ pub struct NoteSummary {
     pub locked: bool,
     /// For search results: matching text with matches between `⟦` and `⟧`.
     pub snippet: Option<String>,
+    /// For search results: how many words of the note match (core `search::count_matches`).
+    pub match_count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +214,7 @@ fn summary(row: &Row) -> rusqlite::Result<NoteSummary> {
         trashed_at: row.get(11)?,
         locked: row.get(12)?,
         snippet: None,
+        match_count: 0,
     })
 }
 
@@ -278,12 +281,7 @@ fn derive(document: &NoteDocument) -> Result<Derived> {
 
 /// Turns user input into an FTS5 prefix query: every word must match the start of a word.
 pub fn fts_query(query: &str) -> Option<String> {
-    let terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{}\"*", t.to_lowercase()))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
+    opennotes_core::search::fts_query(query)
 }
 
 impl Store {
@@ -669,12 +667,13 @@ impl Store {
             return Ok(Vec::new());
         };
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS}, snippet(notes_fts, 1, '⟦', '⟧', '…', 12) FROM notes n \
+            "SELECT {SUMMARY_COLUMNS}, snippet(notes_fts, 1, '⟦', '⟧', '…', 12), n.plain_text FROM notes n \
              JOIN notes_fts ON notes_fts.rowid = n.rowid WHERE notes_fts MATCH ?1 AND {ALIVE} ORDER BY n.updated_at DESC"
         ))?;
         let rows = stmt.query_map([matcher], |r| {
             let mut s = summary(r)?;
             s.snippet = r.get(13)?;
+            s.match_count = opennotes_core::search::count_matches(&r.get::<_, String>(14)?, query);
             Ok(s)
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

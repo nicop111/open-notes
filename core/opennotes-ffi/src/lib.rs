@@ -13,6 +13,7 @@ mod links;
 mod lan;
 mod math;
 mod records;
+mod search;
 mod sync;
 
 uniffi::setup_scaffolding!();

@@ -6,6 +6,7 @@
 //! lists never show expired clips in between.
 
 use opennotes_core::files;
+use opennotes_core::search::{self, TextMatch};
 use opennotes_core::records::{CLIP_MAX_BYTES, Clip, ClipFile, SETTINGS_ID, Settings};
 use opennotes_sync::names::record_type;
 use rusqlite::{OptionalExtension, Row, params};
@@ -80,6 +81,16 @@ impl Store {
             .query_map([self.now()], clip)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(clips)
+    }
+
+    /// Living clips matching `query` (core `search::match_clip`: text, or a file clip's name),
+    /// newest first, each with its match.
+    pub fn search_clips(&self, query: &str) -> Result<Vec<(Clip, TextMatch)>> {
+        Ok(self
+            .clips()?
+            .into_iter()
+            .filter_map(|c| search::match_clip(&c, query).map(|m| (c, m)))
+            .collect())
     }
 
     pub fn clip(&self, id: &str) -> Result<Clip> {

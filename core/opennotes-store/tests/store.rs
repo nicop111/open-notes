@@ -118,6 +118,7 @@ fn notes_folders_tags_and_search() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, b);
     assert!(hits[0].snippet.as_deref().unwrap().contains("⟦Milk⟧"));
+    assert_eq!(hits[0].match_count, 2);
     assert!(s.search("  ").unwrap().is_empty());
 
     // Saving updates derived columns, tags and the revision; unchanged content is a no-op.
@@ -350,6 +351,11 @@ fn clips_expire_and_are_purged() {
     let texts =
         |s: &Store| -> Vec<String> { s.clips().unwrap().into_iter().map(|c| c.text).collect() };
     assert_eq!(texts(&store), ["1234", "https://example.org"]);
+    let found = store.search_clips("example").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0.id, first.id);
+    assert_eq!(found[0].1.snippet, "https://⟦example⟧.org");
+    assert!(store.search_clips("nothing").unwrap().is_empty());
 
     // Push to top restarts the lifetime with the current setting.
     clock.fetch_add(1000, Ordering::SeqCst);

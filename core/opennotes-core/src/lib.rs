@@ -14,6 +14,7 @@ pub mod links;
 pub mod markdown;
 pub mod model;
 pub mod records;
+pub mod search;
 pub mod smart_filter;
 pub mod structure;
 pub mod text;
