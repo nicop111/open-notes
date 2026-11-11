@@ -184,6 +184,9 @@ pub struct Editor {
     /// Find in note: the hits as character offsets and the current one.
     find: RefCell<(Vec<(i32, i32)>, usize)>,
     host: Rc<dyn EditorHost>,
+    /// The slash menu (core `slash`) and the line it was dismissed on with Escape.
+    slash: crate::slash_menu::SlashMenu,
+    slash_dismissed: RefCell<Option<(i32, String)>>,
 }
 
 /// Horizontal geometry of the note text in pixels at zoom 1. A tag's left margin replaces the
@@ -329,6 +332,8 @@ impl Editor {
             clean_links: Cell::new(true),
             find: RefCell::new((Vec::new(), 0)),
             host,
+            slash: crate::slash_menu::SlashMenu::new(&note_view),
+            slash_dismissed: RefCell::new(None),
         });
         *editor.this.borrow_mut() = Rc::downgrade(&editor);
         editor.buffer.set_enable_undo(false);
@@ -524,7 +529,121 @@ impl Editor {
         if let Some(f) = self.on_state.borrow().as_ref() {
             f();
         }
+        self.update_slash_menu();
     }
+
+    // region Slash menu
+
+    /// Shows the slash menu while the cursor is at the end of a line that is `/` plus a query
+    /// (core `slash::slash_query`), filtered by it; hides it otherwise.
+    fn update_slash_menu(&self) {
+        let Some((line, text, cursor)) = self.slash_line() else {
+            *self.slash_dismissed.borrow_mut() = None;
+            return self.slash.hide();
+        };
+        if self.slash_dismissed.borrow().as_ref() == Some(&(line, text.clone())) {
+            return self.slash.hide();
+        }
+        let Some(query) = opennotes_app::opennotes_core::slash::slash_query(&text) else {
+            return self.slash.hide();
+        };
+        let commands = opennotes_app::opennotes_core::slash::slash_commands(query);
+        let location = self.view.iter_location(&cursor);
+        let (x, y) = self.view.buffer_to_window_coords(
+            gtk::TextWindowType::Widget,
+            location.x(),
+            location.y(),
+        );
+        self.slash
+            .show(commands, gdk::Rectangle::new(x, y, 1, location.height()));
+    }
+
+    /// The cursor's line (number, text without list markers) and the cursor, when the cursor
+    /// is at its end, nothing is selected and the note can be edited.
+    fn slash_line(&self) -> Option<(i32, String, gtk::TextIter)> {
+        if !self.view.is_editable() || self.buffer.has_selection() || !self.view.has_focus() {
+            return None;
+        }
+        let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        if !cursor.ends_line() {
+            return None;
+        }
+        let start = self.buffer.iter_at_line(cursor.line())?;
+        // `text` leaves out embedded widgets (list markers, checkboxes).
+        let text = self.buffer.text(&start, &cursor, false).to_string();
+        text.starts_with('/')
+            .then_some((cursor.line(), text, cursor))
+    }
+
+    /// Keys while the menu shows: Up/Down choose, Enter/Tab apply, Escape closes it for this
+    /// line. `true` when the key was used.
+    fn slash_key(self: &Rc<Self>, key: gdk::Key) -> bool {
+        if !self.slash.is_visible() {
+            return false;
+        }
+        match key {
+            gdk::Key::Up => self.slash.step(-1),
+            gdk::Key::Down => self.slash.step(1),
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                if let Some(command) = self.slash.selected() {
+                    self.apply_slash(command);
+                }
+            }
+            gdk::Key::Escape => {
+                *self.slash_dismissed.borrow_mut() = self.slash_line().map(|(l, t, _)| (l, t));
+                self.slash.hide();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Removes the typed `/query` and applies the command: a style for the line, or an insert
+    /// (the divider here, the rest through the window's actions).
+    fn apply_slash(self: &Rc<Self>, command: &opennotes_app::opennotes_core::slash::SlashCommand) {
+        use opennotes_app::opennotes_core::slash::SlashAction;
+        self.slash.hide();
+        if let Some((line, _, cursor)) = self.slash_line().or_else(|| {
+            // A click on the menu: the cursor is still on the line.
+            let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+            let start = self.buffer.iter_at_line(cursor.line())?;
+            let text = self.buffer.text(&start, &cursor, false).to_string();
+            text.starts_with('/')
+                .then_some((cursor.line(), text, cursor))
+        }) {
+            // From the first character after any marker to the cursor.
+            let mut start = self.buffer.iter_at_line(line).unwrap();
+            while start.child_anchor().is_some() && start < cursor {
+                start.forward_char();
+            }
+            let mut end = cursor;
+            self.buffer.begin_user_action();
+            self.buffer.delete(&mut start, &mut end);
+            self.buffer.end_user_action();
+        }
+        self.view.grab_focus();
+        match command.action {
+            SlashAction::Style(style) => self.set_style(style),
+            SlashAction::Insert => {
+                let action = match command.id {
+                    "divider" => {
+                        return self
+                            .insert_block(Block::Divider(DividerBlock { id: String::new() }));
+                    }
+                    "table" => "win.insert-table",
+                    "image" => "win.insert-image",
+                    "file" => "win.insert-file",
+                    "drawing" => "win.draw",
+                    "formula" => "win.formula",
+                    "link" => "win.link",
+                    _ => return,
+                };
+                let _ = self.view.activate_action(action, None);
+            }
+        }
+    }
+
+    // endregion
 
     /// The paragraph style at the cursor.
     pub fn current_style(&self) -> BlockStyle {
@@ -2679,6 +2798,29 @@ impl Editor {
             ));
         }
         self.view.add_controller(shortcuts);
+        // The slash menu's keys come first.
+        let slash_keys = gtk::EventControllerKey::new();
+        slash_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::downgrade(self);
+        slash_keys.connect_key_pressed(move |_, key, _, _| match this.upgrade() {
+            Some(this) if this.slash_key(key) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        });
+        self.view.add_controller(slash_keys);
+        let this = Rc::downgrade(self);
+        self.slash.connect_choose(move |command| {
+            if let Some(this) = this.upgrade() {
+                this.apply_slash(command);
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let this = Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.slash.hide();
+            }
+        });
+        self.view.add_controller(focus);
         let this = Rc::downgrade(self);
         self.buffer.connect_insert_text(move |buffer, iter, text| {
             let Some(this) = this.upgrade() else { return };
@@ -3404,6 +3546,28 @@ impl Editor {
 
     /// Types `text` at the cursor as if entered with the keyboard (for tests).
     #[doc(hidden)]
+    /// The slash menu's commands while it shows, and a key for it (for tests).
+    #[doc(hidden)]
+    pub fn test_slash_menu(&self) -> Vec<&'static str> {
+        self.slash.test_shown()
+    }
+
+    #[doc(hidden)]
+    pub fn test_slash_key(self: &Rc<Self>, key: gdk::Key) -> bool {
+        self.slash_key(key)
+    }
+
+    #[doc(hidden)]
+    pub fn test_slash_snapshot(&self, path: &std::path::Path) {
+        self.slash.test_snapshot(path);
+    }
+
+    /// The style of the cursor's line (for tests).
+    #[doc(hidden)]
+    pub fn test_cursor_style(&self) -> BlockStyle {
+        self.current_style()
+    }
+
     pub fn type_text(&self, text: &str) {
         self.buffer.begin_user_action();
         self.buffer.insert_interactive_at_cursor(text, true);

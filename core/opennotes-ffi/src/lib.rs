@@ -14,6 +14,7 @@ mod lan;
 mod math;
 mod records;
 mod search;
+mod slash;
 mod sync;
 
 uniffi::setup_scaffolding!();

@@ -165,9 +165,179 @@ fn string_state(window: &Window, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Keyboard shortcuts by group: what, and the accelerators (GTK syntax, shown as keycaps) or
+/// a description of the gesture.
+const SHORTCUTS: &[(&str, &[(&str, Keys)])] = &[
+    (
+        "General",
+        &[
+            ("New note", Keys::Accel("<Control>n")),
+            ("New folder", Keys::Accel("<Control><Shift>n")),
+            ("Search all notes", Keys::Accel("<Control><Shift>f")),
+            (
+                "Find in note – outside a note it searches all notes",
+                Keys::Accel("<Control>f"),
+            ),
+            ("Settings", Keys::Accel("<Control>comma")),
+            ("Close window", Keys::Accel("<Control>w")),
+            ("Quit", Keys::Accel("<Control>q")),
+        ],
+    ),
+    (
+        "Search",
+        &[
+            (
+                "Next hit – through the note, then the next note",
+                Keys::Accel("Return Tab F3 <Control>g"),
+            ),
+            (
+                "Previous hit",
+                Keys::Accel("<Shift>Return <Shift>Tab <Shift>F3 <Control><Shift>g"),
+            ),
+            ("Close the search", Keys::Accel("Escape")),
+        ],
+    ),
+    (
+        "Notes List",
+        &[
+            ("Open the next or previous note", Keys::Accel("Down Up")),
+            ("Select more notes", Keys::Text("Ctrl / Shift + click")),
+            (
+                "Move the selected notes to Recently Deleted",
+                Keys::Accel("Delete"),
+            ),
+        ],
+    ),
+    (
+        "Note",
+        &[
+            ("Full-window note", Keys::Accel("F11 <Control><Shift>e")),
+            ("Undo", Keys::Accel("<Control>z")),
+            ("Redo", Keys::Accel("<Control><Shift>z <Control>y")),
+            ("Bold", Keys::Accel("<Control>b")),
+            ("Italic", Keys::Accel("<Control>i")),
+            ("Underline", Keys::Accel("<Control>u")),
+            ("Link", Keys::Accel("<Control>k")),
+            ("Formula", Keys::Accel("<Control>m")),
+            (
+                "Move a list item up or down",
+                Keys::Accel("<Alt>Up <Alt>Down"),
+            ),
+            (
+                "Text size",
+                Keys::Accel("<Control>plus <Control>minus <Control>0"),
+            ),
+        ],
+    ),
+    (
+        "Clipboard",
+        &[(
+            "Pin what the system clipboard holds",
+            Keys::Accel("<Control>v"),
+        )],
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum Keys {
+    Accel(&'static str),
+    Text(&'static str),
+}
+
+/// Settings → Shortcuts: every keyboard shortcut, the slash menu and the Markdown typing
+/// shortcuts (from the core, so they are always the ones the editor knows).
+fn shortcuts_page() -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Shortcuts")
+        .name("shortcuts")
+        .icon_name("input-keyboard-symbolic")
+        .build();
+    let keys_widget = |keys: Keys| -> gtk::Widget {
+        match keys {
+            Keys::Accel(accel) => gtk::ShortcutLabel::builder()
+                .accelerator(accel)
+                .valign(gtk::Align::Center)
+                .build()
+                .upcast(),
+            Keys::Text(text) => gtk::Label::builder()
+                .label(text)
+                .css_classes(["dim-label"])
+                .build()
+                .upcast(),
+        }
+    };
+    for (title, rows) in SHORTCUTS {
+        let group = adw::PreferencesGroup::builder().title(*title).build();
+        for (what, keys) in *rows {
+            let row = adw::ActionRow::builder().title(*what).build();
+            match keys {
+                // The first accelerator as keycaps, the others as text below the title.
+                Keys::Accel(accels) => {
+                    let mut all = accels.split(' ');
+                    let first = all.next().unwrap_or_default();
+                    let others: Vec<String> = all
+                        .filter_map(gtk::accelerator_parse)
+                        .map(|(key, mods)| gtk::accelerator_get_label(key, mods).to_string())
+                        .collect();
+                    if !others.is_empty() {
+                        row.set_subtitle(&format!("Also {}", others.join(" · ")));
+                    }
+                    row.add_suffix(&keys_widget(Keys::Accel(first)));
+                }
+                Keys::Text(_) => row.add_suffix(&keys_widget(*keys)),
+            }
+            group.add(&row);
+        }
+        page.add(&group);
+    }
+
+    let typing = adw::PreferencesGroup::builder()
+        .title("While Typing")
+        .description("At the start of an empty line")
+        .build();
+    let slash = adw::ActionRow::builder()
+        .title("Menu of styles and things to insert")
+        .subtitle("Type on to filter, Enter or Tab to choose, Escape to close")
+        .build();
+    slash.add_suffix(&keys_widget(Keys::Accel("slash")));
+    typing.add(&slash);
+    for (prefix, style) in opennotes_app::opennotes_core::structure::MARKDOWN_SHORTCUTS {
+        let row = adw::ActionRow::builder().title(style_name(*style)).build();
+        row.add_suffix(
+            &gtk::Label::builder()
+                .label(format!("{}␣", prefix.trim_end()))
+                .css_classes(["monospace", "dim-label"])
+                .build(),
+        );
+        typing.add(&row);
+    }
+    page.add(&typing);
+    page
+}
+
+fn style_name(style: opennotes_app::opennotes_core::BlockStyle) -> &'static str {
+    use opennotes_app::opennotes_core::BlockStyle::*;
+    match style {
+        Title => "Title",
+        Heading => "Heading",
+        Subheading => "Subheading",
+        Body => "Text",
+        Monospaced => "Code",
+        Bullet => "Bulleted list",
+        Dashed => "Dashed list",
+        Numbered => "Numbered list",
+        Checklist => "Checklist",
+        Quote => "Quote",
+    }
+}
+
 impl SettingsDialog {
     pub fn present(window: &Rc<Window>) -> Rc<SettingsDialog> {
-        let page = adw::PreferencesPage::new();
+        let page = adw::PreferencesPage::builder()
+            .title("General")
+            .name("general")
+            .icon_name("emblem-system-symbolic")
+            .build();
 
         let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
         let theme = combo("Style", THEMES.map(|(_, label)| label));
@@ -268,6 +438,7 @@ impl SettingsDialog {
             .search_enabled(false)
             .build();
         dialog.add(&page);
+        dialog.add(&shortcuts_page());
 
         let this = Rc::new(SettingsDialog {
             dialog,
@@ -365,6 +536,12 @@ impl SettingsDialog {
                 }
             });
         }
+    }
+
+    /// Shows a page of the dialog ("general" or "shortcuts").
+    #[doc(hidden)]
+    pub fn test_show_page(&self, name: &str) {
+        self.dialog.set_visible_page_name(name);
     }
 
     /// Unfolds the end-to-end encryption note and scrolls to it (for the tour).

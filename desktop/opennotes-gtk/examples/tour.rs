@@ -515,6 +515,22 @@ fn main() -> glib::ExitCode {
                 }),
             ),
             (
+                "05b3-settings-shortcuts",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.test_show_page("shortcuts");
+                    }
+                }),
+            ),
+            (
+                "05b4-settings-general",
+                Box::new(|w| {
+                    if let Some(dialog) = w.test_settings_dialog() {
+                        dialog.test_show_page("general");
+                    }
+                }),
+            ),
+            (
                 "05c-settings-light",
                 Box::new(|w| w.test_action_with("theme", "light")),
             ),

@@ -16,6 +16,7 @@ pub mod markdown_import;
 pub mod model;
 pub mod records;
 pub mod search;
+pub mod slash;
 pub mod smart_filter;
 pub mod structure;
 pub mod text;

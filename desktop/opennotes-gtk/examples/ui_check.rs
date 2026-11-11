@@ -118,6 +118,51 @@ fn main() -> glib::ExitCode {
                 assert_eq!(titles[3], titles[0], "after the last result it starts over");
                 assert_eq!(w.test_step_search(-1).0, titles[2], "and Shift goes back a note");
             })),
+            ("17-slash-menu", Box::new(|w| {
+                use gtk::gdk::Key;
+                w.test_search("");
+                w.test_new_note();
+                let e = w.editor().clone();
+                e.grab_focus();
+                e.type_text("Slash");
+                e.type_text("\n");
+                e.type_text("/");
+                assert_eq!(e.test_slash_menu().len(), 17, "all commands on a bare slash");
+                e.type_text("che");
+                assert_eq!(e.test_slash_menu(), ["checklist"], "typing filters");
+                assert!(e.test_slash_key(Key::Return));
+                assert!(e.test_slash_menu().is_empty(), "applied and closed");
+                assert_eq!(e.test_cursor_style(), opennotes_app::opennotes_core::BlockStyle::Checklist);
+                assert_eq!(e.test_cursor_line_text(), "", "the typed /che is gone");
+                e.type_text("buy milk");
+                e.type_text("\n");
+                e.type_text("/");
+                e.type_text("li");
+                assert_eq!(e.test_slash_menu(), ["bullet", "dashed", "numbered", "link", "divider"]);
+                assert!(e.test_slash_key(Key::Down));
+                assert!(e.test_slash_key(Key::Down));
+            })),
+            // The menu stays open into the next step, so it is on screen for its picture.
+            ("17b-slash-menu-open", Box::new(|w| {
+                use gtk::gdk::Key;
+                let e = w.editor().clone();
+                let shot = std::env::temp_dir().join("opennotes-slash-menu.png");
+                e.test_slash_snapshot(&shot);
+                println!("slash menu: {}", shot.display());
+                assert!(e.test_slash_key(Key::Tab));
+                assert_eq!(e.test_cursor_style(), opennotes_app::opennotes_core::BlockStyle::Numbered);
+                // Escape keeps the text and closes the menu for this line.
+                e.type_text("/");
+                assert!(!e.test_slash_menu().is_empty());
+                assert!(e.test_slash_key(Key::Escape));
+                assert!(e.test_slash_menu().is_empty());
+                e.type_text("x");
+                assert!(e.test_slash_menu().is_empty(), "/x is no command, and the line was dismissed");
+                // Not in the middle of text.
+                e.type_text("\n");
+                e.type_text("a/");
+                assert!(e.test_slash_menu().is_empty());
+            })),
             ("15-arrow-keys", Box::new(|w| {
                 w.test_select_sidebar("All Notes");
                 w.test_open_note("Lists");

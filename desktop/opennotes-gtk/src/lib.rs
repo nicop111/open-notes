@@ -11,6 +11,7 @@ pub mod images;
 pub mod note_list;
 pub mod note_view;
 pub mod settings;
+pub mod slash_menu;
 pub mod sync_dialog;
 pub mod viewer;
 pub mod window;

@@ -54,7 +54,7 @@ duplicating, dragging notes onto folders; modified date next to each note in the
 date and creation date ("Modified … | Created …") above the note when scrolling up at its top; notes shown as cards, active folder and note in the accent color; editor with paragraph styles, bold/italic/underline/strikethrough, checklists,
 bulleted/dashed/numbered lists with indentation, links (note links open the note), inline
 formulas (LaTeX, rendered by the core with RaTeX; Ctrl+M or the Σ button in the text options,
-click a formula to edit or remove it), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); encrypted or plain backups
+click a formula to edit or remove it), images; Markdown shortcuts (`- `, `[] `, `1. `, `# ` …); a **slash menu** (type `/` on an empty line: styles, divider, table, image, file, drawing, formula, link – type on to filter, Enter or Tab to choose); encrypted or plain backups
 (compatible with Android; encrypted ones get a password chosen for that export), `.opennote`
 sharing, Markdown export.
 
@@ -98,7 +98,7 @@ search field step through all hits one by one – through the hits of a note, th
 result note (with Shift backwards). F11 (or Ctrl+Shift+E) shows the open note full-window. Text size: Ctrl+scroll, Ctrl+plus/minus/0 or the note menu (saved for
 all notes).
 
-**Settings** (gear button above the folders, Ctrl+comma) are laid out like on Android: style (system,
+**Settings** (gear button above the folders, Ctrl+comma) have a second page, *Shortcuts*, listing every keyboard shortcut and typing shortcut. The first page is laid out like on Android: style (system,
 light, dark), text size, the synced note preferences (new notes start with a title, sort checked
 items to the bottom, cleanup links, notes of subfolders), how long clipboard snippets live (1 minute
 to 1 month, 1 day by default; only here, the clipboard page shows it), sync, backup export and
