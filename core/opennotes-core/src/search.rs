@@ -68,6 +68,20 @@ pub fn count_matches(text: &str, query: &str) -> u32 {
         .count() as u32
 }
 
+/// Byte ranges of the words in `text` that match a term of `query`, in order (for highlighting
+/// the hits in an open note).
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    words(text)
+        .into_iter()
+        .filter(|&(s, e)| word_matches(&text[s..e], &terms).is_some())
+        .map(|(s, e)| s..e)
+        .collect()
+}
+
 /// A match of a query in a text outside the full-text index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextMatch {
@@ -150,6 +164,15 @@ mod tests {
     }
 
     #[test]
+    fn ranges_of_matching_words() {
+        assert_eq!(
+            match_ranges("Buy milk, eggs", "egg mil"),
+            vec![4..8, 10..14]
+        );
+        assert!(match_ranges("Buy milk", "").is_empty());
+    }
+
+    #[test]
     fn match_needs_every_term() {
         assert!(match_text("Milk and eggs", "milk bread").is_none());
         let m = match_text("Buy milk and eggs", "egg milk").unwrap();
@@ -159,7 +182,10 @@ mod tests {
 
     #[test]
     fn snippet_cuts_long_text() {
-        let text = (0..40).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+        let text = (0..40)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let m = match_text(&text, "w20").unwrap();
         assert!(m.snippet.starts_with("…w17 w18 w19 ⟦w20⟧"));
         assert!(m.snippet.ends_with('…'));

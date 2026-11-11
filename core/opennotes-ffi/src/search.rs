@@ -31,3 +31,22 @@ pub fn search_match_text(text: String, query: String) -> Option<TextMatch> {
         count: m.count,
     })
 }
+
+/// UTF-16 ranges `[start, end)` of the words in `text` matching a term of `query` (to highlight
+/// search hits in an open note).
+#[uniffi::export]
+pub fn search_match_ranges(text: String, query: String) -> Vec<MatchRange> {
+    search::match_ranges(&text, &query)
+        .into_iter()
+        .map(|r| MatchRange {
+            start: text[..r.start].encode_utf16().count() as u32,
+            end: text[..r.end].encode_utf16().count() as u32,
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MatchRange {
+    pub start: u32,
+    pub end: u32,
+}
