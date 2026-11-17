@@ -52,7 +52,7 @@ from rustup's GNU toolchain:
 
 ```bash
 winget install MSYS2.MSYS2 Rustlang.Rustup Casey.Just
-C:\msys64\usr\bin\bash -lc "pacman -S --needed mingw-w64-ucrt-x86_64-{gtk4,libadwaita,gcc,pkgconf,openssl,librsvg,adwaita-icon-theme}"
+C:\msys64\usr\bin\bash -lc "pacman -S --needed mingw-w64-ucrt-x86_64-{gtk4,libadwaita,gcc,pkgconf,openssl,librsvg,adwaita-icon-theme,nsis}"
 rustup toolchain install stable-x86_64-pc-windows-gnu
 ```
 
@@ -61,13 +61,18 @@ Then, from Git Bash in the repository (`desktop/packaging/windows-env.sh` sets u
 ```bash
 just windows             # run the app (release build)
 just test-windows        # tests of core, store, sync and the app layer
-just windows-package     # → target/windows/open-notes-<version>-windows-x64.zip
-just clean               # free disk space: debug builds of target/ (several GB)
+just windows-package     # → target/windows/open-notes-<version>-windows-x64.zip and -setup.exe
+just clean               # free disk space: debug builds; on Windows the release build too
 ```
 
-The zip is portable: `bin/open-notes.exe` with the GTK DLLs, image loaders, schemas and icons;
-nothing is installed. Data lives in `%APPDATA%\example\OpenNotes\data`. On the first LAN sync
-Windows asks whether Open Notes may use the network – allow private networks.
+The **installer** (`…-setup.exe`, NSIS, `desktop/packaging/open-notes.nsi`) installs for the
+current user without administrator rights into `%LOCALAPPDATA%\Programs\Open Notes`, adds a
+Start menu entry and an uninstaller (Settings → Apps); `/S` installs silently. The **zip** is the
+same folder to run from anywhere: `bin/open-notes.exe` with the GTK DLLs, image loaders,
+schemas and icons. The `.exe` carries the app icon (`com.example.OpenNotes.ico`, made from the
+SVG by `desktop/packaging/make-ico.sh`, compiled in by `build.rs` with windres). Data lives in
+`%APPDATA%\example\OpenNotes\data`; uninstalling keeps it. On the first LAN sync Windows asks
+whether Open Notes may use the network – allow private networks.
 
 **Microsoft Defender** (November 2026) flags MinGW binaries built with the workspace's release
 profile (`opt-level = "s"`, fat LTO, stripped) as `Trojan:Win64/CobaltStrike.AMCS!MTB` – a
@@ -78,8 +83,8 @@ about 50 MB). If Defender ever blocks a build again, the copy in `build-windows.
 "Permission denied"; report the file as a false positive at
 <https://www.microsoft.com/wdsi/filesubmission>.
 
-Not yet on Windows: an installer and an icon for the `.exe` itself; the headless screenshot
-tours below need mutter (Linux).
+Not on Windows: the headless screenshot tours below (they need mutter); the installer is not
+code-signed, so SmartScreen warns on first start ("More info" → "Run anyway").
 
 Data lives in `~/.local/share/opennotes` (database, encrypted attachments, `encryption.json`);
 the data key is stored in the GNOME keyring as “Open Notes / data-key”. For development, set

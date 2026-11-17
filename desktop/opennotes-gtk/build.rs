@@ -132,4 +132,32 @@ fn main() {
 
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("palette.rs"), rust).unwrap();
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        windows_icon(&out);
+    }
+}
+
+/// Windows: the app icon in the .exe (Explorer, taskbar, Start menu), compiled with MSYS2's
+/// windres (desktop/README.md, "Windows"). Without windres the .exe just has no icon.
+fn windows_icon(out: &std::path::Path) {
+    let ico = std::path::Path::new("../packaging/com.example.OpenNotes.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let ico = std::fs::canonicalize(ico).expect("desktop/packaging/com.example.OpenNotes.ico");
+    let rc = out.join("icon.rc");
+    let obj = out.join("icon.o");
+    let path = ico.to_string_lossy().replace('\\', "/");
+    let path = path.trim_start_matches("//?/");
+    std::fs::write(&rc, format!("1 ICON \"{path}\"\n")).unwrap();
+    let status = std::process::Command::new("windres")
+        .arg(&rc)
+        .arg("-O")
+        .arg("coff")
+        .arg("-o")
+        .arg(&obj)
+        .status();
+    match status {
+        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bin=open-notes={}", obj.display()),
+        _ => println!("cargo:warning=windres failed: open-notes.exe gets no icon"),
+    }
 }

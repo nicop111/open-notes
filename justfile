@@ -224,10 +224,12 @@ release notes="":
 secrets:
     gitleaks git .
 
-# Free disk space: remove Rust debug builds and caches, keep release builds and the .deb packages
+# Free disk space: remove Rust debug builds and caches, keep release builds and the packages
+# (.deb; on Windows the release build goes too – it only feeds the zip and installer)
 clean:
     @echo "target/ before: $(du -sh target 2>/dev/null | cut -f1)"
     rm -rf target/debug target/*/debug target/tmp
+    {{ if os_family() == "windows" { "rm -rf target/release target/windows/*/" } else { "true" } }}
     @echo "target/ after:  $(du -sh target 2>/dev/null | cut -f1)"
 
 # Remove build outputs (Rust target/, Android build dirs)

@@ -52,3 +52,9 @@ README
 
 (cd "$OUT" && powershell.exe -NoProfile -Command "Compress-Archive -Path '$NAME' -DestinationPath '$NAME.zip' -Force")
 echo "target/windows/$NAME.zip"
+
+# The installer (per user, Start menu entry, uninstaller): open-notes-<version>-windows-x64-setup.exe
+makensis -V2 -DVERSION="$VERSION" -DSOURCE="$(cygpath -w "$PKG")" \
+    -DICON="$(cygpath -w "$HERE/$APP_ID.ico")" \
+    -DOUTFILE="$(cygpath -w "$OUT/$NAME-setup.exe")" "$(cygpath -w "$HERE/open-notes.nsi")"
+echo "target/windows/$NAME-setup.exe"
