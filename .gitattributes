@@ -1,0 +1,6 @@
+# Shell scripts and the justfile run in bash on every OS, also on Windows checkouts with
+# core.autocrlf: keep them LF.
+*.sh text eol=lf
+justfile text eol=lf
+desktop/packaging/*.nsi text eol=lf
+*.ico binary
