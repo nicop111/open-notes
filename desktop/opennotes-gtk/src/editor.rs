@@ -1178,6 +1178,29 @@ impl Editor {
         self.meta.borrow_mut().remove(id);
     }
 
+    /// Takes the embedded widgets of the anchors in `start..end` out of the view before the
+    /// buffer deletes them. Otherwise GTK unmaps them in the middle of its B-tree deletion, and
+    /// the pointer/state updates that follow (e.g. the just-clicked checkbox under the mouse when
+    /// sorting checked items) read the half-deleted buffer and segfault (GTK 4.22).
+    fn detach_widgets(&self, start: &gtk::TextIter, end: &gtk::TextIter) {
+        let widgets: Vec<gtk::Widget> = self
+            .anchors
+            .borrow()
+            .iter()
+            .filter(|(a, _)| !a.is_deleted())
+            .filter(|(a, _)| {
+                let at = self.buffer.iter_at_child_anchor(a);
+                *start <= at && at < *end
+            })
+            .flat_map(|(a, _)| a.widgets())
+            .collect();
+        for widget in widgets {
+            if widget.parent().as_ref() == Some(self.view.upcast_ref()) {
+                self.view.remove(&widget);
+            }
+        }
+    }
+
     fn anchor_kind(&self, anchor: &gtk::TextChildAnchor) -> Option<AnchorKind> {
         self.anchors
             .borrow()
@@ -2243,6 +2266,10 @@ impl Editor {
                 let check = gtk::CheckButton::new();
                 check.set_margin_end(2);
                 check.add_css_class("note-check");
+                // The text keeps the focus: a focused marker that a sort or edit deletes makes
+                // GTK read the buffer in the middle of the deletion (segfault in GTK 4.22).
+                check.set_focus_on_click(false);
+                check.set_can_focus(false);
                 let this = Rc::downgrade(self);
                 check.connect_toggled(move |c| {
                     if let Some(this) = this.upgrade() {
@@ -2296,8 +2323,16 @@ impl Editor {
             let meta = this.line_meta(line);
             this.set_line_meta(line, LineMeta { checked, ..meta });
         });
-        if self.sorts_checked() {
-            self.sort_checklist(line);
+        if self.sorts_checked()
+            && let Some(id) = self.line_id(line)
+        {
+            // Sorting deletes this checkbox; never do that inside its own `toggled` handler.
+            let this = self.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(mark) = this.buffer.mark(&format!("blk:{id}")) {
+                    this.sort_checklist(this.buffer.iter_at_mark(&mark).line());
+                }
+            });
         }
     }
 
@@ -2378,6 +2413,10 @@ impl Editor {
             )
         });
 
+        // Deleting a focused embedded widget mid-delete crashes GTK; move the focus first.
+        if self.view.focus_child().is_some() {
+            self.view.grab_focus();
+        }
         self.busy.set(true);
         for (_, id, _) in &items {
             if let Some(mark) = self.buffer.mark(&format!("blk:{id}")) {
@@ -2831,6 +2870,7 @@ impl Editor {
         let this = Rc::downgrade(self);
         self.buffer.connect_delete_range(move |_, start, end| {
             let Some(this) = this.upgrade() else { return };
+            this.detach_widgets(start, end);
             if this.busy.get() {
                 return;
             }
