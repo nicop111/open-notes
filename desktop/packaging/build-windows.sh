@@ -12,8 +12,6 @@ APP_ID=com.example.OpenNotes
 . "$HERE/windows-env.sh"
 
 cd "$ROOT"
-# Microsoft Defender may block the fresh release binaries (heuristic detection, see
-# desktop/README.md, "Windows"); copying them then fails with "Permission denied".
 cargo build --release --locked -p opennotes-gtk -p opennotes-cli
 VERSION=$("$ROOT/scripts/version.sh")
 NAME="open-notes-$VERSION-windows-x64"

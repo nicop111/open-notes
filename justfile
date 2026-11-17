@@ -106,9 +106,9 @@ install-deb: deb
 
 # ── Windows (the GTK desktop client: GTK from MSYS2, run just from Git Bash) ──────────────
 
-# Start the desktop app on Windows (debug build: Defender may block MinGW release builds); pass a data dir to use a separate one
+# Start the desktop app on Windows (release build); pass a data dir (with /) to use a separate one
 windows data_dir="":
-    . desktop/packaging/windows-env.sh && {{ if data_dir == "" { "" } else { "OPENNOTES_DATA_DIR=" + data_dir } }} cargo run -p opennotes-gtk
+    . desktop/packaging/windows-env.sh && {{ if data_dir == "" { "" } else { "OPENNOTES_DATA_DIR=" + data_dir } }} cargo run -p opennotes-gtk --release
 
 # Tests of the desktop client's crates on Windows (core, store, sync, app layer)
 test-windows:

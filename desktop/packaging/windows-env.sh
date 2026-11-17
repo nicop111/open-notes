@@ -23,3 +23,9 @@ RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$(cygpath -w "${CARGO_HOME:-$HOME/.car
 RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$(cygpath -w "$_root")=/open-notes"
 export RUSTFLAGS
 unset _root
+# Microsoft Defender blocks MinGW binaries built with the workspace's release profile
+# (size-optimized, fat LTO, stripped) as Trojan:Win64/CobaltStrike.AMCS!MTB – a heuristic
+# (desktop/README.md, "Windows"). Release builds on Windows use opt-level 2 without LTO and
+# stripping instead, which passes.
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_STRIP=false

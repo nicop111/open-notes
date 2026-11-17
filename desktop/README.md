@@ -69,13 +69,14 @@ The zip is portable: `bin/open-notes.exe` with the GTK DLLs, image loaders, sche
 nothing is installed. Data lives in `%APPDATA%\example\OpenNotes\data`. On the first LAN sync
 Windows asks whether Open Notes may use the network – allow private networks.
 
-**Microsoft Defender** (November 2026) flags optimized MinGW release builds of this repository
-as `Trojan:Win64/CobaltStrike.AMCS!MTB` – a machine-learning heuristic (`!MTB`) that hits every
-freshly linked release binary, including build-script outputs, while debug builds pass. It
-blocks reading the files, so `just windows-package` fails at copying the `.exe` ("Permission
-denied"). Until Microsoft clears it (report it as a false positive at
-<https://www.microsoft.com/wdsi/filesubmission>), `just windows` runs the debug build; building
-the package needs a Defender exclusion for `target\` that you decide on yourself.
+**Microsoft Defender** (November 2026) flags MinGW binaries built with the workspace's release
+profile (`opt-level = "s"`, fat LTO, stripped) as `Trojan:Win64/CobaltStrike.AMCS!MTB` – a
+machine-learning heuristic (`!MTB`), also on build-script outputs – and blocks reading them.
+Debug builds and release builds with opt-level 2, no LTO and no stripping pass, so
+`windows-env.sh` sets exactly that for every release build on Windows (the zip is larger:
+about 50 MB). If Defender ever blocks a build again, the copy in `build-windows.sh` fails with
+"Permission denied"; report the file as a false positive at
+<https://www.microsoft.com/wdsi/filesubmission>.
 
 Not yet on Windows: an installer and an icon for the `.exe` itself; the headless screenshot
 tours below need mutter (Linux).
