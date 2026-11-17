@@ -3,7 +3,8 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-export PATH := env("HOME") / ".cargo/bin:" + env("PATH")
+# On Windows rustup puts cargo on the PATH itself (and PATH uses ";").
+export PATH := if os_family() == "windows" { env("PATH") } else { env("HOME") / ".cargo/bin:" + env("PATH") }
 
 sdk := env("ANDROID_HOME", env("HOME") / "Android/Sdk")
 adb := sdk / "platform-tools/adb"
@@ -102,6 +103,20 @@ deb:
 # are ordered by their hash, not by time)
 install-deb: deb
     sudo apt install --reinstall --allow-downgrades "./target/debian/open-notes-$(scripts/version.sh)-$(dpkg --print-architecture).deb"
+
+# ── Windows (the GTK desktop client: GTK from MSYS2, run just from Git Bash) ──────────────
+
+# Start the desktop app on Windows (debug build: Defender may block MinGW release builds); pass a data dir to use a separate one
+windows data_dir="":
+    . desktop/packaging/windows-env.sh && {{ if data_dir == "" { "" } else { "OPENNOTES_DATA_DIR=" + data_dir } }} cargo run -p opennotes-gtk
+
+# Tests of the desktop client's crates on Windows (core, store, sync, app layer)
+test-windows:
+    . desktop/packaging/windows-env.sh && cargo test -p opennotes-core -p opennotes-store -p opennotes-sync -p opennotes-app
+
+# Portable Windows build: target/windows/open-notes-<version>-windows-x64.zip (exe + GTK DLLs)
+windows-package:
+    desktop/packaging/build-windows.sh
 
 # ── Android ──────────────────────────────────────────────────────────────────
 

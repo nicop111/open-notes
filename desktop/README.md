@@ -41,6 +41,45 @@ The package installs `/usr/bin/open-notes`, the `.desktop` entry (app drawer, "O
 the app icon (`desktop/packaging/`, same artwork as the Android launcher icon). Its dependencies
 come from `dpkg-shlibdeps`, so a package built on a newer distribution needs that glibc/GTK.
 
+### Windows
+
+The same GTK client runs on Windows (decision 0006: "On Windows/macOS the same client can be
+built with GTK"). Only two things differ, both in `opennotes-app`: "Confirm it's you" checks
+the Windows password and uses Windows Hello (`src/auth_windows.rs` instead of PAM and fprintd),
+and the data key is kept in the Windows Credential Manager ("Open Notes / data-key", via the
+`keyring` crate). GTK 4 and libadwaita come from [MSYS2](https://www.msys2.org) (UCRT64), Rust
+from rustup's GNU toolchain:
+
+```bash
+winget install MSYS2.MSYS2 Rustlang.Rustup Casey.Just
+C:\msys64\usr\bin\bash -lc "pacman -S --needed mingw-w64-ucrt-x86_64-{gtk4,libadwaita,gcc,pkgconf,openssl,librsvg,adwaita-icon-theme}"
+rustup toolchain install stable-x86_64-pc-windows-gnu
+```
+
+Then, from Git Bash in the repository (`desktop/packaging/windows-env.sh` sets up the paths):
+
+```bash
+just windows             # run the app (release build)
+just test-windows        # tests of core, store, sync and the app layer
+just windows-package     # → target/windows/open-notes-<version>-windows-x64.zip
+just clean               # free disk space: debug builds of target/ (several GB)
+```
+
+The zip is portable: `bin/open-notes.exe` with the GTK DLLs, image loaders, schemas and icons;
+nothing is installed. Data lives in `%APPDATA%\example\OpenNotes\data`. On the first LAN sync
+Windows asks whether Open Notes may use the network – allow private networks.
+
+**Microsoft Defender** (November 2026) flags optimized MinGW release builds of this repository
+as `Trojan:Win64/CobaltStrike.AMCS!MTB` – a machine-learning heuristic (`!MTB`) that hits every
+freshly linked release binary, including build-script outputs, while debug builds pass. It
+blocks reading the files, so `just windows-package` fails at copying the `.exe` ("Permission
+denied"). Until Microsoft clears it (report it as a false positive at
+<https://www.microsoft.com/wdsi/filesubmission>), `just windows` runs the debug build; building
+the package needs a Defender exclusion for `target\` that you decide on yourself.
+
+Not yet on Windows: an installer and an icon for the `.exe` itself; the headless screenshot
+tours below need mutter (Linux).
+
 Data lives in `~/.local/share/opennotes` (database, encrypted attachments, `encryption.json`);
 the data key is stored in the GNOME keyring as “Open Notes / data-key”. For development, set
 `OPENNOTES_DATA_DIR=/some/dir` to use a separate data directory.

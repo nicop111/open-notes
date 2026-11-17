@@ -2,8 +2,8 @@
 
 An offline-first note app in the spirit of Apple Notes, where **everything is encrypted**: notes
 are encrypted on the device at all times, and the optional sync is end-to-end encrypted through
-a server you host yourself. Android and desktop (GNOME) apps exist today; iOS, macOS and the web
-are planned.
+a server you host yourself. Android and desktop apps exist today – the desktop app is a GNOME app
+that also runs on Windows; iOS, macOS and the web are planned.
 
 - **Rich notes:** titles and headings, checklists, lists, tables, links between notes, inline
   formulas (LaTeX), photos (resizable, cropped as a rectangle or straightened in perspective),
@@ -45,11 +45,11 @@ Lavender theme.
 | [`spec/`](spec/) | Note format, encryption, sync protocol, decision records, test vectors – the source of truth | active |
 | [`core/`](core/) | Rust core shared by all apps and the server (bindings for Kotlin, Swift and the web) | active |
 | [`android/`](android/) | Android app (Kotlin, Jetpack Compose, Material You) | prototype, syncs |
-| [`desktop/`](desktop/) | Desktop app for GNOME (Rust, GTK 4, libadwaita), Linux first | first version, syncs |
+| [`desktop/`](desktop/) | Desktop app for GNOME (Rust, GTK 4, libadwaita) – Linux, and Windows with the same code | first version, syncs |
 | [`server/`](server/) | End-to-end encrypted sync server (Rust, Docker + Caddy) | ready for one VPS |
 | [`design/`](design/) | The colour palette all apps generate their themes from | active |
 | [`docs/`](docs/) | [Architecture overview with diagrams](docs/ARCHITECTURE.md) | – |
-| `apple/`, `web/` | iOS/macOS and web clients | planned |
+| `apple/`, `web/` | iOS/macOS and web clients (Windows: see `desktop/`) | planned |
 
 ```mermaid
 flowchart LR
@@ -84,6 +84,7 @@ More diagrams – crates, keys, and how a sync pass, pairing and key rotation wo
   ```bash
   just test          # Rust, Wasm and Android tests
   just desktop       # run the desktop app          just deb    # Debian package
+  just windows       # the desktop app on Windows   just windows-package  # portable .zip
   just android       # emulator + install + launch  just apk    # signed release APK
   just server        # local sync server for testing
   ```

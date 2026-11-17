@@ -21,6 +21,9 @@ pub use opennotes_sync_client;
 
 #[cfg(target_os = "linux")]
 pub mod auth;
+#[cfg(windows)]
+#[path = "auth_windows.rs"]
+pub mod auth;
 pub mod sync;
 
 /// Value of the `app` field in exported backups.
