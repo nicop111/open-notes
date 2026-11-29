@@ -196,7 +196,8 @@ server-package platform="linux/amd64":
 # ── Release ──────────────────────────────────────────────────────────────────
 
 # Publish the current commit on GitHub: tag v<date>-<hash>, push, and a release with the APK, the
-# .deb and the server package (needs a clean tree on master, docker and gh after `gh auth login`)
+# .deb and the server package (needs a clean tree on master, docker and gh after `gh auth login`);
+# the Windows installer and zip are added by the Windows workflow on GitHub (.github/workflows)
 release notes="":
     #!/usr/bin/env bash
     set -euo pipefail

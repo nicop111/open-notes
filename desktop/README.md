@@ -65,6 +65,13 @@ just windows-package     # → target/windows/open-notes-<version>-windows-x64.z
 just clean               # free disk space: debug builds; on Windows the release build too
 ```
 
+**Without a Windows machine**, GitHub builds the same packages
+(`.github/workflows/windows.yml`, a Windows runner with MSYS2): every release tag gets the
+installer and the zip attached to its GitHub release (`just release` pushes the tag; the files
+follow 15–30 minutes later), and Actions → Windows → Run workflow builds them on demand as a
+workflow artifact (kept 3 days; tick "tests" to run the tests first). It runs only on these two
+triggers because Windows runners count double against a private repository's Actions minutes.
+
 The **installer** (`…-setup.exe`, NSIS, `desktop/packaging/open-notes.nsi`) installs for the
 current user without administrator rights into `%LOCALAPPDATA%\Programs\Open Notes`, adds a
 Start menu entry and an uninstaller (Settings → Apps); `/S` installs silently. The **zip** is the

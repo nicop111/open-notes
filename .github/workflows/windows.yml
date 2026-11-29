@@ -1,0 +1,97 @@
+# The desktop client for Windows (desktop/README.md, "Windows"): the same build as
+# `just windows-package` on a Windows machine – GTK 4 / libadwaita from MSYS2 (UCRT64), Rust's
+# GNU toolchain, desktop/packaging/build-windows.sh – on a GitHub-hosted Windows runner.
+#
+# - Release tags (v<date>-<hash>, pushed by `just release`): the installer and the zip are
+#   attached to that tag's GitHub release.
+# - By hand (Actions → Windows → Run workflow): the installer and zip as a workflow artifact,
+#   kept for 3 days; optionally the tests first.
+#
+# Runs only on these two triggers, not on every push: Windows runners count double against the
+# private repository's Actions minutes.
+
+name: Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Run the tests of core, store, sync and the app layer first"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        # Git Bash, like on a developer machine; MSYS2 is used through windows-env.sh.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      # The runner's preinstalled MSYS2 in C:\msys64 (where windows-env.sh looks for it).
+      - uses: msys2/setup-msys2@v2
+        with:
+          release: false
+          update: true
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-nsis
+
+      - name: Rust (GNU toolchain)
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-gnu
+
+      - name: Tests
+        if: ${{ inputs.tests }}
+        run: |
+          . desktop/packaging/windows-env.sh
+          cargo test --locked -p opennotes-core -p opennotes-store -p opennotes-sync -p opennotes-app
+
+      - name: Installer and zip
+        run: desktop/packaging/build-windows.sh
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # `just release` creates the release right after pushing the tag; wait for it.
+          for i in $(seq 1 30); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 20
+          done
+          gh release upload "$TAG" target/windows/*.zip target/windows/*-setup.exe --clobber
+
+      - name: Artifact
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-notes-windows
+          path: |
+            target/windows/*.zip
+            target/windows/*-setup.exe
+          retention-days: 3
+          compression-level: 0
