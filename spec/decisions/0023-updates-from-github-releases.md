@@ -38,7 +38,7 @@ user that a new version exists, and the file names didn't say which file is for 
    another package or with a lower versionCode. "Install updates automatically" (off by default)
    installs right away; the first update always needs the user's confirmation (and once the
    "install unknown apps" permission), after that Android lets the app update itself silently.
-   **Obtainium** works on the same releases; Settings links to it (`obtainium://add/…`).
+   **Obtainium** works on the same releases without anything in the app.
 6. **The desktop links to the release page** for now (Linux needs root to install a `.deb`;
    Windows installers would need signing to avoid SmartScreen warnings); the icon's popover and
    Settings → Updates have "Open Release Page".

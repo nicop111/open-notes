@@ -266,8 +266,5 @@ class UpdateManager(
         private const val KEY_FILE = "file"
         private const val KEY_URL = "url"
         private const val KEY_SIZE = "size"
-
-        /** Gets updates through Obtainium instead (it reads the same GitHub releases). */
-        const val OBTAINIUM_LINK = "obtainium://add/https://github.com/nicop111/open-notes"
     }
 }

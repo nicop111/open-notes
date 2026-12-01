@@ -1,12 +1,9 @@
 package com.example.opennotes.ui.settings
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.text.format.DateUtils
 import android.text.format.Formatter
-import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -42,12 +39,11 @@ import kotlinx.coroutines.launch
 
 /**
  * Settings → Updates (decision 0023): the daily check, install automatically or only show the
- * update icon, the state with the "Update" button, and Obtainium as another way. [reveal]:
+ * update icon, and the state with the "Update" button. [reveal]:
  * scrolled into view (the update icon in the top bars opens Settings here).
  */
 @Composable
 fun UpdatesSection(updates: UpdateManager, repo: SettingsRepository, settings: Settings, reveal: Boolean) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by updates.state.collectAsStateWithLifecycle()
     val lastCheck by updates.lastCheck.collectAsStateWithLifecycle()
@@ -88,19 +84,6 @@ fun UpdatesSection(updates: UpdateManager, repo: SettingsRepository, settings: S
         } else {
             UpdateStateRow(state, lastCheck, updates)
         }
-        ListItem(
-            headlineContent = { Text("Get updates with Obtainium") },
-            supportingContent = { Text("An app that keeps apps from GitHub up to date") },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clickable {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateManager.OBTAINIUM_LINK)))
-                } catch (_: ActivityNotFoundException) {
-                    Toast.makeText(context, "Obtainium is not installed", Toast.LENGTH_SHORT).show()
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(OBTAINIUM_PAGE))) }
-                }
-            },
-        )
     }
 }
 
@@ -169,5 +152,3 @@ private fun UpdateStateRow(state: UpdateState, lastCheck: Long, updates: UpdateM
         )
     }
 }
-
-private const val OBTAINIUM_PAGE = "https://obtainium.imranr.dev"
