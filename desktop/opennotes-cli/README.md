@@ -1,8 +1,8 @@
 # opennotes – command line client and MCP server
 
 Reads and writes the notes of Open Notes on this computer – the same encrypted data the desktop
-app uses, unlocked with the key from the system keyring – for scripts and AI agents (OpenClaw,
-Hermes Agent, Claude Code …). Decision 0022 explains the design and the next steps.
+app uses, unlocked with the key from the system keyring – for scripts and AI agents. Decision
+0022 explains the design and the next steps.
 
 ```bash
 opennotes search milk                      # notes and clipboard, "(3 matches)" per note

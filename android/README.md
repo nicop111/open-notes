@@ -1,7 +1,7 @@
 # Open Notes for Android
 
-An offline-first note taking app for Android, modelled on Apple Notes and built with
-Material You (Material 3, dynamic color) and Jetpack Compose.
+An offline-first note taking app for Android, built with Material You (Material 3, dynamic
+color) and Jetpack Compose.
 
 This is the first prototype. Apps for other platforms are
 planned; the data model is already designed for them (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [../spec/](../spec/)).
@@ -38,7 +38,7 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   - Removed, cropped and drawn-on images are deleted from the sync server right away; their
     local copy stays for undo until the note is closed
   - The full-screen viewer swipes through all images of the note
-  - Built-in **document scanner** (no Google Play services): photograph a page, drag the corners
+  - Built-in **document scanner** (no proprietary services): photograph a page, drag the corners
     onto its edges, and get a straightened page in color, grayscale or high-contrast document mode;
     multiple pages per scan
   - **Selection across lines**: long-press a word to select it, then drag on or move its two

@@ -1,6 +1,6 @@
 # Open Notes
 
-An offline-first note app in the spirit of Apple Notes, where **everything is encrypted**: notes
+An offline-first note app where **everything is encrypted**: notes
 are encrypted on the device at all times, and the optional sync is end-to-end encrypted through
 a server you host yourself. Android and desktop apps exist today – the desktop app is a GNOME app
 that also runs on Windows; iOS, macOS and the web are planned.
@@ -15,7 +15,7 @@ that also runs on Windows; iOS, macOS and the web are planned.
   is shown once for emergencies.
 - **Clipboard:** text snippets that expire (after a day by default, up to a month), synced
   between your devices.
-- **No Google Play services**, no tracking, documented open formats.
+- **No proprietary platform services**, no tracking, documented open formats.
 
 ### Android
 
@@ -99,3 +99,13 @@ More diagrams – crates, keys, and how a sync pass, pairing and key rotation wo
 
 Contributors and AI assistants: start with [CLAUDE.md](CLAUDE.md) (shared rules) and the
 `CLAUDE.md` of the component you work on.
+
+## License
+
+Open Notes is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](LICENSE) as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+[GNU General Public License](LICENSE) for more details.

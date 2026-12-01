@@ -29,7 +29,7 @@ flowchart LR
 | --- | --- |
 | [0001](decisions/0001-monorepo-with-shared-spec.md) | One repository with a shared spec |
 | [0002](decisions/0002-always-on-local-encryption.md) | Local data is always encrypted |
-| [0003](decisions/0003-no-proprietary-platform-services.md) | No proprietary platform services (no Google Play services) |
+| [0003](decisions/0003-no-proprietary-platform-services.md) | No proprietary platform services |
 | [0004](decisions/0004-shared-rust-core.md) | A shared Rust core for all clients |
 | [0005](decisions/0005-self-hostable-rust-server.md) | A self-hostable sync server in Rust |
 | [0006](decisions/0006-gnome-desktop-client.md) | The desktop client in GTK 4 / libadwaita |
