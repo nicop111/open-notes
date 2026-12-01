@@ -187,6 +187,8 @@ pub struct ClipboardPage {
     pub show_folders: gtk::Button,
     /// The sync state, as next to undo/redo in a note (uploads of new files show here).
     pub sync_icon: gtk::Image,
+    /// Shown left of the sync icon while a newer release is known (the window fills it).
+    pub update_button: gtk::MenuButton,
 }
 
 impl ClipboardPage {
@@ -200,6 +202,8 @@ impl ClipboardPage {
             .visible(false)
             .build();
         header.pack_end(&sync_icon);
+        let update_button = crate::window::new_update_button();
+        header.pack_end(&update_button);
 
         let entry = gtk::Entry::builder()
             .placeholder_text("Add text and press Enter")
@@ -285,6 +289,7 @@ impl ClipboardPage {
             callbacks: RefCell::new(Callbacks::default()),
             show_folders,
             sync_icon,
+            update_button,
         });
         page.connect(&paste, &add_file);
         page

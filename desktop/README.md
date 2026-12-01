@@ -33,13 +33,19 @@ cargo run -p opennotes-gtk --release              # from the repository root
 ### Debian package
 
 ```bash
-desktop/packaging/build-deb.sh                    # → target/debian/open-notes_<version>_<arch>.deb
-sudo apt install ./target/debian/open-notes_*.deb
+desktop/packaging/build-deb.sh                    # → target/debian/open-notes-<version>-linux-debian-<arch>.deb
+sudo apt install ./target/debian/open-notes-*-linux-debian-*.deb
 ```
 
 The package installs `/usr/bin/open-notes`, the `.desktop` entry (app drawer, "Open Notes") and
 the app icon (`desktop/packaging/`, same artwork as the Android launcher icon). Its dependencies
 come from `dpkg-shlibdeps`, so a package built on a newer distribution needs that glibc/GTK.
+
+*Updates* (decision 0023): once a day the app asks GitHub for the latest release (Settings →
+Updates, on by default). A newer one shows an update icon next to the sync icon; its popover and
+Settings link to the release page. To see it, run an "old" build:
+`OPENNOTES_VERSION=v20260101-0000000 cargo run -p opennotes-gtk --example update_tour -- <dir>`
+in the headless compositor (below).
 
 ### Windows
 

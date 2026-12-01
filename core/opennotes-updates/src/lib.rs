@@ -197,11 +197,14 @@ pub fn asset_for(release: &Release, platform: Platform) -> Option<&Asset> {
     let exts = platform.extensions();
     let has_ext = |a: &&Asset| exts.iter().any(|e| a.name.ends_with(e));
     let tag = format!("-{}", platform.file_tag());
-    release
-        .assets
-        .iter()
-        .filter(has_ext)
-        .find(|a| a.name.contains(&tag))
+    // In the order of the platform's extensions (the Windows installer before the zip).
+    exts.iter()
+        .find_map(|ext| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.ends_with(ext) && a.name.contains(&tag))
+        })
         .or_else(|| {
             let mut candidates = release.assets.iter().filter(has_ext);
             match (candidates.next(), candidates.next()) {
@@ -390,6 +393,12 @@ mod tests {
             "open-notes-v20261201-1234567-linux-debian-amd64.deb"
         );
         assert_eq!(asset_for(&r, Platform::Windows), None);
+        let win = release(
+            v,
+            "2026-12-01T20:00:00Z",
+            &["open-notes-v20261201-1234567-windows-x64.zip", "open-notes-v20261201-1234567-windows-x64-setup.exe"],
+        );
+        assert_eq!(asset_for(&win, Platform::Windows).unwrap().name, "open-notes-v20261201-1234567-windows-x64-setup.exe");
         // Releases before the platform names: the only file with the extension.
         let old = release(
             "v20261111-eee4a84",

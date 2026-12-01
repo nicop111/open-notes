@@ -129,6 +129,11 @@ pub struct Window {
     sync_status: RefCell<SyncStatus>,
     /// Sync state next to undo/redo (like the Android app); hover explains it.
     sync_icon: gtk::Image,
+    /// Left of the sync icon while a newer release is known (decision 0023); its popover links
+    /// to the release page.
+    update_button: gtk::MenuButton,
+    /// An update check is running.
+    checking_updates: Cell<bool>,
     /// "Cloud storage is full" above the notes list while sync can't send everything.
     storage_banner: adw::Banner,
     sync_dialog: RefCell<Option<Rc<crate::sync_dialog::SyncDialog>>>,
@@ -413,6 +418,7 @@ impl Window {
             this.sweep_attachments();
         }
         this.start_sync();
+        this.start_update_checks();
         this
     }
 
@@ -563,6 +569,8 @@ impl Window {
             .visible(false)
             .build();
         editor_header.pack_end(&sync_icon);
+        let update_button = new_update_button();
+        editor_header.pack_end(&update_button);
         editor_header.pack_end(&redo_button);
         editor_header.pack_end(&undo_button);
         editor.bind_undo_buttons(&undo_button, &redo_button);
@@ -803,6 +811,8 @@ impl Window {
             sync_account: RefCell::new(None),
             sync_status: RefCell::new(SyncStatus::Off),
             sync_icon,
+            update_button,
+            checking_updates: Cell::new(false),
             storage_banner,
             sync_dialog: RefCell::new(None),
             settings_dialog: RefCell::new(None),
@@ -5288,6 +5298,11 @@ impl Window {
 
     /// Renders the window into a PNG file.
     #[doc(hidden)]
+    #[doc(hidden)]
+    pub fn test_show_update_popover(&self) {
+        self.update_button.popup();
+    }
+
     pub fn test_snapshot(&self, path: &std::path::Path) {
         crate::snapshot(self.window.upcast_ref(), path);
     }
@@ -5819,6 +5834,149 @@ impl Window {
         ))
     }
 
+    // region Updates (decision 0023)
+
+    /// Shows a known update and checks once a day (at start, then hourly whether a day passed).
+    fn start_update_checks(self: &Rc<Self>) {
+        self.refresh_update_icon();
+        self.check_updates(false);
+        let this = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(60 * 60, move || {
+            let Some(this) = this.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            this.check_updates(false);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Asks GitHub off the main thread: when due, or at once with `now` (Settings → Check Now).
+    pub fn check_updates(self: &Rc<Self>, now: bool) {
+        let due = {
+            let prefs = self.prefs.borrow();
+            if now {
+                prefs.update_check && opennotes_app::updates::is_release_build()
+            } else {
+                opennotes_app::updates::check_due(&prefs)
+            }
+        };
+        if !due || self.checking_updates.replace(true) {
+            return;
+        }
+        self.refresh_settings_dialog();
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(opennotes_app::updates::check).await;
+            let Some(this) = this.upgrade() else { return };
+            this.checking_updates.set(false);
+            match result {
+                Ok(Ok(found)) => this.update_prefs(|p| opennotes_app::updates::record(p, found)),
+                Ok(Err(e)) => {
+                    log::info!("update check failed: {e}");
+                    if now {
+                        this.toast("Couldn’t reach GitHub to check for updates");
+                    }
+                }
+                Err(_) => {}
+            }
+            this.refresh_update_icon();
+            this.refresh_settings_dialog();
+        });
+    }
+
+    /// Turns the daily check on or off (Settings).
+    pub fn set_update_check(self: &Rc<Self>, on: bool) {
+        self.update_prefs(|p| p.update_check = on);
+        self.refresh_update_icon();
+        if on {
+            self.check_updates(false);
+        }
+    }
+
+    pub fn update_check_enabled(&self) -> bool {
+        self.prefs.borrow().update_check
+    }
+
+    pub fn checking_updates(&self) -> bool {
+        self.checking_updates.get()
+    }
+
+    /// The newer release, if one is known.
+    pub fn known_update(&self) -> Option<opennotes_app::updates::KnownUpdate> {
+        opennotes_app::updates::known(&self.prefs.borrow()).cloned()
+    }
+
+    /// When GitHub last answered (seconds since 1970, 0: never).
+    pub fn last_update_check(&self) -> u64 {
+        self.prefs.borrow().last_update_check
+    }
+
+    /// Opens a release page in the browser.
+    pub fn open_release_page(&self, url: &str) {
+        gtk::UriLauncher::new(url).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+    }
+
+    fn refresh_update_icon(self: &Rc<Self>) {
+        let known = self.known_update();
+        for button in [&self.update_button, &self.clipboard.update_button] {
+            button.set_visible(known.is_some());
+            let Some(update) = &known else { continue };
+            button.set_tooltip_text(Some(&format!("Open Notes {} is available", update.version)));
+            button.set_popover(Some(&self.update_popover(update)));
+        }
+    }
+
+    /// "Open Notes v… is available" with a button to its release page.
+    fn update_popover(self: &Rc<Self>, update: &opennotes_app::updates::KnownUpdate) -> gtk::Popover {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        let title = gtk::Label::builder()
+            .label(format!("Open Notes {} is available", update.version))
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        let text = gtk::Label::builder()
+            .label(format!(
+                "You have {}. Download the new version from its release page.",
+                opennotes_version::VERSION
+            ))
+            .xalign(0.0)
+            .wrap(true)
+            .max_width_chars(36)
+            .css_classes(["dim-label"])
+            .build();
+        let open = gtk::Button::builder()
+            .label("Open Release Page")
+            .css_classes(["suggested-action", "pill"])
+            .margin_top(6)
+            .halign(gtk::Align::Center)
+            .build();
+        content.append(&title);
+        content.append(&text);
+        content.append(&open);
+        let popover = gtk::Popover::builder().child(&content).build();
+        let this = Rc::downgrade(self);
+        let url = update.page_url.clone();
+        let weak_popover = popover.downgrade();
+        open.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.open_release_page(&url);
+            }
+            if let Some(popover) = weak_popover.upgrade() {
+                popover.popdown();
+            }
+        });
+        popover
+    }
+
+    // endregion
+
     fn refresh_settings_dialog(&self) {
         let dialog = self.settings_dialog.borrow().clone();
         if let Some(dialog) = dialog {
@@ -5949,4 +6107,15 @@ fn encode_crop(bytes: &[u8], jpeg: bool, corners: &Corners) -> Result<(Vec<u8>, 
     }
     .map_err(|e| e.to_string())?;
     Ok((encoded, width, height))
+}
+
+/// The update icon of a header bar (hidden until an update is known).
+pub fn new_update_button() -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder()
+        .icon_name("software-update-available-symbolic")
+        .visible(false)
+        .build();
+    button.add_css_class("flat");
+    button.add_css_class("accent");
+    button
 }

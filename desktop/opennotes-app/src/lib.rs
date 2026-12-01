@@ -25,6 +25,7 @@ pub mod auth;
 #[path = "auth_windows.rs"]
 pub mod auth;
 pub mod sync;
+pub mod updates;
 
 /// Value of the `app` field in exported backups.
 pub const APP_NAME: &str = "open-notes-desktop";
@@ -178,6 +179,23 @@ pub struct DesktopSettings {
     /// default: firewalls and many networks block it. Local groups always use the network.
     #[serde(default)]
     pub lan_sync: bool,
+    /// Ask GitHub once a day whether there is a newer release (decision 0023, on by default).
+    #[serde(default = "default_true")]
+    pub update_check: bool,
+    /// When GitHub last answered the update check, in seconds since 1970 (0: never).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_update_check: u64,
+    /// The newer release that check found, kept until the running version changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_update: Option<updates::KnownUpdate>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 fn default_theme() -> String {
@@ -196,6 +214,9 @@ impl Default for DesktopSettings {
             color_theme: String::new(),
             expanded_folders: Default::default(),
             lan_sync: false,
+            update_check: true,
+            last_update_check: 0,
+            known_update: None,
         }
     }
 }

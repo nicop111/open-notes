@@ -72,6 +72,10 @@ pub struct SettingsDialog {
     sync: adw::ActionRow,
     /// The foldable encryption notes (local, sync).
     privacy: [adw::ExpanderRow; 2],
+    /// Updates (decision 0023): the daily check, and what it found with a button.
+    update_check: adw::SwitchRow,
+    update_status: adw::ActionRow,
+    update_button: gtk::Button,
     /// Set while [`SettingsDialog::refresh`] writes into the rows (no actions then).
     updating: Cell<bool>,
 }
@@ -409,6 +413,40 @@ impl SettingsDialog {
         backup.add(&import_note);
         page.add(&backup);
 
+        let updates = adw::PreferencesGroup::builder().title("Updates").build();
+        let update_check = switch(
+            "Check for Updates",
+            "Asks GitHub once a day whether there is a newer version",
+        );
+        let update_status = adw::ActionRow::builder().title("Open Notes is up to date").build();
+        let update_button = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .build();
+        update_status.add_suffix(&update_button);
+        updates.add(&update_check);
+        updates.add(&update_status);
+        page.add(&updates);
+        {
+            let window = Rc::downgrade(window);
+            update_check.connect_active_notify(move |row| {
+                if let Some(window) = window.upgrade() {
+                    if window.update_check_enabled() != row.is_active() {
+                        window.set_update_check(row.is_active());
+                    }
+                }
+            });
+        }
+        {
+            let window = Rc::downgrade(window);
+            update_button.connect_clicked(move |_| {
+                let Some(window) = window.upgrade() else { return };
+                match window.known_update() {
+                    Some(update) => window.open_release_page(&update.page_url),
+                    None => window.check_updates(true),
+                }
+            });
+        }
+
         let about = adw::PreferencesGroup::builder().title("About").build();
         let about_row = nav_row(
             "Open Notes",
@@ -438,10 +476,10 @@ impl SettingsDialog {
             .subtitle(SOURCE_URL.trim_start_matches("https://"))
             .activatable(true)
             .build();
-        let icon = gtk::Image::from_icon_name("applications-engineering-symbolic");
+        let icon = gtk::Image::from_icon_name("utilities-terminal-symbolic");
         icon.add_css_class("accent");
         source.add_prefix(&icon);
-        source.add_suffix(&gtk::Image::from_icon_name("insert-link-symbolic"));
+        source.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
         source.connect_activated(|row| {
             let parent = row.root().and_downcast::<gtk::Window>();
             gtk::UriLauncher::new(SOURCE_URL).launch(parent.as_ref(), gtk::gio::Cancellable::NONE, |_| {});
@@ -470,6 +508,9 @@ impl SettingsDialog {
             clip_lifetime,
             sync,
             privacy: [local_privacy, sync_privacy],
+            update_check,
+            update_status,
+            update_button,
             updating: Cell::new(false),
         });
         this.refresh(window);
@@ -577,6 +618,36 @@ impl SettingsDialog {
         });
     }
 
+    fn refresh_updates(&self, window: &Window) {
+        let enabled = window.update_check_enabled();
+        self.update_check.set_active(enabled);
+        self.update_status.set_visible(enabled);
+        let checked = match window.last_update_check() {
+            0 => "Not checked yet".to_owned(),
+            secs => glib::DateTime::from_unix_local(secs as i64)
+                .and_then(|t| t.format("Checked %e %B, %H:%M"))
+                .map_or_else(|_| String::new(), |s| s.trim().replace("  ", " ")),
+        };
+        let (title, subtitle, button, suggested) = if !opennotes_app::updates::is_release_build() {
+            ("Development build", "Builds that aren’t a release get no updates".to_owned(), None, false)
+        } else if window.checking_updates() {
+            ("Checking for updates…", checked, None, false)
+        } else if let Some(update) = window.known_update() {
+            ("A new version is available", update.version, Some("Open Release Page"), true)
+        } else {
+            ("Open Notes is up to date", checked, Some("Check Now"), false)
+        };
+        self.update_status.set_title(title);
+        self.update_status.set_subtitle(&subtitle);
+        self.update_button.set_visible(button.is_some());
+        self.update_button.set_label(button.unwrap_or_default());
+        if suggested {
+            self.update_button.add_css_class("suggested-action");
+        } else {
+            self.update_button.remove_css_class("suggested-action");
+        }
+    }
+
     /// Puts the current values into the rows.
     pub fn refresh(&self, window: &Window) {
         self.updating.set(true);
@@ -615,6 +686,7 @@ impl SettingsDialog {
             .set_active(bool_state(window, "subfolder-notes"));
         self.sync
             .set_subtitle(&window.sync_summary().unwrap_or_else(|| SYNC_OFF.into()));
+        self.refresh_updates(window);
         self.updating.set(false);
     }
 }

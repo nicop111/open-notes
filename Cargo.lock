@@ -2366,6 +2366,8 @@ dependencies = [
  "opennotes-server",
  "opennotes-store",
  "opennotes-sync-client",
+ "opennotes-updates",
+ "opennotes-version",
  "serde",
  "serde_json",
  "windows",
