@@ -28,11 +28,11 @@ expire and sync between your devices.
   <img src="docs/screenshots/android.png" alt="The Android app in all five color themes: folders, a note with a checklist and a table, formulas in dark mode, the note list and the clipboard" width="100%">
 </p>
 
-### Linux (GNOME)
+### Linux & Windows
 
-A native GTK 4 / libadwaita app with folders, notes and the editor side by side: a travel note
+A Linux-native GTK 4 / libadwaita app with folders, notes and the editor side by side: a travel note
 with a checklist and a table in the light Amber theme, and a note with formulas in the dark
-Lavender theme.
+Lavender theme. The windwos client is portet from the Linux version, a native App is considered.
 
 <p align="center">
   <img src="docs/screenshots/desktop.png" alt="The desktop app for GNOME: a travel note with a checklist and a table in the Amber theme, and a note with formulas in the dark Lavender theme" width="100%">
