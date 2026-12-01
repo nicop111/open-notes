@@ -204,6 +204,7 @@ fun ClipboardScreen(onBack: () -> Unit) {
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    com.example.opennotes.ui.update.UpdateIndicator()
                     com.example.opennotes.ui.sync.SyncIndicator()
                 },
             )

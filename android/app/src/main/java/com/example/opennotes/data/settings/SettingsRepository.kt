@@ -40,6 +40,10 @@ data class Settings(
      * default: firewalls and many networks block it. Local groups always use the network.
      */
     val lanSync: Boolean = false,
+    /** Ask GitHub once a day whether there is a newer release (decision 0023). */
+    val updateCheck: Boolean = true,
+    /** Install a found update right away instead of only showing the update icon. */
+    val autoUpdate: Boolean = false,
     /** Open "All Notes" instead of the folders when the app starts (Back still leads to the folders). */
     val startInAllNotes: Boolean = false,
 )
@@ -57,6 +61,8 @@ class SettingsRepository(private val context: Context) {
         val clipboardEnabled = booleanPreferencesKey("clipboard_enabled")
         val lanSync = booleanPreferencesKey("lan_sync")
         val startInAllNotes = booleanPreferencesKey("start_in_all_notes")
+        val updateCheck = booleanPreferencesKey("update_check")
+        val autoUpdate = booleanPreferencesKey("auto_update")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { it.toSettings() }
@@ -73,6 +79,8 @@ class SettingsRepository(private val context: Context) {
             clipboardEnabled = this[Keys.clipboardEnabled] ?: defaults.clipboardEnabled,
             lanSync = this[Keys.lanSync] ?: defaults.lanSync,
             startInAllNotes = this[Keys.startInAllNotes] ?: defaults.startInAllNotes,
+            updateCheck = this[Keys.updateCheck] ?: defaults.updateCheck,
+            autoUpdate = this[Keys.autoUpdate] ?: defaults.autoUpdate,
         )
     }
 
@@ -81,6 +89,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun setDynamicColor(value: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = value }
     suspend fun setLayout(value: NotesLayout) = context.dataStore.edit { it[Keys.layout] = value.name }
     suspend fun setStartInAllNotes(value: Boolean) = context.dataStore.edit { it[Keys.startInAllNotes] = value }
+    suspend fun setUpdateCheck(value: Boolean) = context.dataStore.edit { it[Keys.updateCheck] = value }
+    suspend fun setAutoUpdate(value: Boolean) = context.dataStore.edit { it[Keys.autoUpdate] = value }
     suspend fun setLanSync(value: Boolean) = context.dataStore.edit { it[Keys.lanSync] = value }
     suspend fun setSaveCapturesToGallery(value: Boolean) = context.dataStore.edit { it[Keys.saveCapturesToGallery] = value }
 

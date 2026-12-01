@@ -87,8 +87,9 @@ data class EditorRoute(val noteId: String, val isNew: Boolean = false)
 @Serializable
 object SearchRoute
 
+/** [updates]: scrolled to the update section (the update icon in the top bars). */
 @Serializable
-object SettingsRoute
+data class SettingsRoute(val updates: Boolean = false)
 
 @Serializable
 object SyncRoute
@@ -121,6 +122,11 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
             } else {
                 nav.navigate(EditorRoute(id, isNew))
             }
+        }
+
+        // The update icon next to the sync icon opens Settings at the update section.
+        LaunchedEffect(Unit) {
+            app.updates.openRequests.collect { nav.navigate(SettingsRoute(updates = true)) { launchSingleTop = true } }
         }
 
         // Moving between layouts (e.g. unfolding) keeps the open note visible.
@@ -183,7 +189,7 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                             FoldersScreen(
                                 onOpenFilter = { nav.navigate(NotesRoute.of(it)) },
                                 onSearch = { nav.navigate(SearchRoute) },
-                                onSettings = { nav.navigate(SettingsRoute) },
+                                onSettings = { nav.navigate(SettingsRoute()) },
                                 onNewNote = { newNote(null) },
                                 onOpenClipboard = { nav.navigate(ClipboardRoute) },
                                 onOpenSync = { nav.navigate(SyncRoute) },
@@ -216,8 +222,12 @@ fun AppNavigation(openNoteRequests: Flow<String> = emptyFlow()) {
                         composable<SearchRoute> {
                             SearchScreen(onBack = { nav.popBackStack() }, onOpenNote = { openNote(it) })
                         }
-                        composable<SettingsRoute> {
-                            SettingsScreen(onBack = { nav.popBackStack() }, onOpenSync = { nav.navigate(SyncRoute) })
+                        composable<SettingsRoute> { entry ->
+                            SettingsScreen(
+                                onBack = { nav.popBackStack() },
+                                onOpenSync = { nav.navigate(SyncRoute) },
+                                showUpdates = entry.toRoute<SettingsRoute>().updates,
+                            )
                         }
                         composable<SyncRoute> {
                             com.example.opennotes.ui.sync.SyncScreen(onBack = { nav.popBackStack() })

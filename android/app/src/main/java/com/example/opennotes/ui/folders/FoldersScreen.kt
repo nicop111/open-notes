@@ -144,6 +144,7 @@ fun FoldersScreen(
                             TextButton(onClick = { reordering = false }) { Text("Done") }
                             return@LargeTopAppBar
                         }
+                        com.example.opennotes.ui.update.UpdateIndicator()
                         com.example.opennotes.ui.sync.SyncIndicator()
                         IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "Search") }
                         Box {

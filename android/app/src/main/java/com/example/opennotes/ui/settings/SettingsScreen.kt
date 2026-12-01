@@ -90,7 +90,7 @@ import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
+fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}, showUpdates: Boolean = false) {
     val app = LocalContext.current.applicationContext as OpenNotesApp
     val repo = app.settings
     val settings by repo.settings.collectAsStateWithLifecycle(Settings())
@@ -280,6 +280,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                     if (!busy) importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                 }
             }
+
+            UpdatesSection(app.updates, repo, settings, reveal = showUpdates)
 
             SectionHeader("About")
             GroupedCard {

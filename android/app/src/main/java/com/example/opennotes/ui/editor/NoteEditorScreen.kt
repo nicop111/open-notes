@@ -230,6 +230,7 @@ fun NoteEditorScreen(
                     IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
+                    com.example.opennotes.ui.update.UpdateIndicator()
                     com.example.opennotes.ui.sync.SyncIndicator()
                     if (state != null) {
                         IconButton(onClick = { state?.undo() }, enabled = state?.canUndo == true || state?.hasUnrecordedChanges == true) {

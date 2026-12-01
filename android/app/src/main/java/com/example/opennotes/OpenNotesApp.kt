@@ -5,6 +5,8 @@ import com.example.opennotes.data.crypto.EncryptionManager
 import com.example.opennotes.data.crypto.EncryptionMigration
 import com.example.opennotes.data.repo.AttachmentStore
 import com.example.opennotes.data.settings.SettingsRepository
+import com.example.opennotes.data.update.UpdateManager
+import com.example.opennotes.data.update.UpdateWorker
 import com.example.opennotes.data.sync.SyncStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,8 @@ sealed interface StartState {
 class OpenNotesApp : Application() {
     val settings by lazy { SettingsRepository(this) }
     val encryption by lazy { EncryptionManager(this) }
+    /** Updates from the GitHub releases (decision 0023); independent of the notes database. */
+    val updates by lazy { UpdateManager(this, settings, appScope) }
 
     /** Database-backed services; available once [startState] is [StartState.Ready]. */
     lateinit var container: AppContainer
@@ -45,6 +49,8 @@ class OpenNotesApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appScope.launch(Dispatchers.IO) { start() }
+        UpdateWorker.schedule(this)
+        updates.checkInBackground()
     }
 
     private fun start() {
