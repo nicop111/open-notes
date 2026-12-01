@@ -239,4 +239,17 @@ class EditorStateTest {
         s.type(0, 5, " /")
         assertEquals(null, s.slashRequest)
     }
+
+    @Test
+    fun paragraphLookupConvertsRootBoundsToColumnCoordinates() {
+        val s = EditorState(doc(TextBlock(id = "a", content = RichText("One")), TextBlock(id = "b", content = RichText("Two"))))
+        // The fields report root coordinates; the column starts below the top bar.
+        s.columnOrigin = androidx.compose.ui.geometry.Offset(0f, 200f)
+        s.paragraphBounds["a"] = 200f..260f
+        s.paragraphBounds["b"] = 260f..320f
+        assertEquals("a", s.textParagraphAt(10f))
+        assertEquals("b", s.textParagraphAt(90f))
+        assertEquals(null, s.textParagraphAt(150f))
+        assertEquals("b", s.paragraphAt(150f))
+    }
 }

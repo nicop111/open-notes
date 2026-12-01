@@ -431,11 +431,11 @@ fun NoteEditorScreen(
                             )
                         }
                     },
+                    horizontalPadding = 20.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 840.dp)
-                        .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 20.dp),
+                        .align(Alignment.CenterHorizontally),
                 )
                 // Tapping below the content continues writing at the end, like a sheet of paper.
                 Box(

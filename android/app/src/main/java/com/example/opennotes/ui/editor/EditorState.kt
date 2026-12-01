@@ -600,6 +600,7 @@ class EditorState(
         if (textRange == null) null else selectedRanges().firstOrNull { it.first.id == blockId }?.second?.takeIf { !it.isEmpty() }
 
     // Geometry reported by the paragraph fields, used to map touches to text positions.
+    /** Top..bottom of each paragraph in root coordinates (lookups take column coordinates). */
     internal val paragraphBounds = HashMap<String, ClosedFloatingPointRange<Float>>()
     internal val textLayouts = HashMap<String, TextLayoutResult>()
     /** Layout offsets → text offsets of each paragraph (formulas are one character in the layout). */
@@ -615,7 +616,8 @@ class EditorState(
         fieldOrigins.remove(id)
     }
 
-    internal fun paragraphAt(y: Float): String? {
+    internal fun paragraphAt(columnY: Float): String? {
+        val y = columnY + columnOrigin.y
         val texts = textBlocks.filter { it.id in paragraphBounds }
         return texts.firstOrNull { y in paragraphBounds.getValue(it.id) }?.id
             ?: texts.minByOrNull { b ->
@@ -624,8 +626,10 @@ class EditorState(
     }
 
     /** The text paragraph whose area contains [y] (no nearest-paragraph fallback, unlike [paragraphAt]). */
-    internal fun textParagraphAt(y: Float): String? =
-        textBlocks.firstOrNull { b -> paragraphBounds[b.id]?.let { y in it } == true }?.id
+    internal fun textParagraphAt(columnY: Float): String? {
+        val y = columnY + columnOrigin.y
+        return textBlocks.firstOrNull { b -> paragraphBounds[b.id]?.let { y in it } == true }?.id
+    }
 
     /** Bounds of the editor's visible area in root coordinates (for scrolling while a handle is dragged). */
     internal var viewportInRoot: Rect? = null

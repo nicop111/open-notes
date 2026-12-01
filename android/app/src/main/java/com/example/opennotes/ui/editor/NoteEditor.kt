@@ -101,6 +101,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -110,7 +111,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.DisposableEffect
@@ -123,6 +123,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.opennotes.core.model.BlockStyle
@@ -166,6 +167,11 @@ fun NoteEditor(
     scrollState: ScrollState? = null,
     /** A slash-menu command the screen starts (image, file, drawing, link). */
     onSlashInsert: (String) -> Unit = {},
+    /**
+     * Margin beside the text. Inside the editor's gesture area: the start handle of a selection
+     * that begins a line is drawn in it, and must still be draggable.
+     */
+    horizontalPadding: Dp = 0.dp,
     header: @Composable () -> Unit = {},
 ) {
     val blocks = state.blocks
@@ -199,6 +205,33 @@ fun NoteEditor(
     val handleTouch = with(density) { 28.dp.toPx() }
     val scrollEdge = with(density) { 56.dp.toPx() }
     val handleColor = MaterialTheme.colorScheme.primary
+    // A handle at the start of a line sits at the screen edge, where the system back gesture
+    // would take the touch (and "back" ends the selection): exclude a square around each handle.
+    // Set on the view directly: the modifier only updates when its node moves, not the handles.
+    val view = LocalView.current
+    var excluded by remember { mutableStateOf(emptyList<android.graphics.Rect>()) }
+    fun setExcluded(rects: List<android.graphics.Rect>) {
+        val others = view.systemGestureExclusionRects.filterNot { it in excluded }
+        excluded = rects
+        view.systemGestureExclusionRects = others + rects
+    }
+    LaunchedEffect(state.selectionMode, state.textRange, scrollState?.value) {
+        withFrameNanos { } // after the fields laid out the new selection
+        val range = state.orderedTextRange()
+        setExcluded(
+            if (!state.selectionMode || range == null) emptyList()
+            else listOf(range.first to true, range.second to false).mapNotNull { (position, isStart) ->
+                val caret = state.caretAt(position) ?: return@mapNotNull null
+                val center = Offset(caret.left + if (isStart) -handleRadius else handleRadius, caret.bottom + handleRadius) +
+                    state.columnOrigin
+                android.graphics.Rect(
+                    (center.x - handleTouch).toInt(), (center.y - handleTouch).toInt(),
+                    (center.x + handleTouch).toInt(), (center.y + handleTouch).toInt(),
+                )
+            },
+        )
+    }
+    DisposableEffect(view) { onDispose { setExcluded(emptyList()) } }
     Column(
         modifier.pointerInput(state) {
             // One gesture handler for both modes (each line is its own text field, and a field's
@@ -308,7 +341,8 @@ fun NoteEditor(
                         size = Size(handleRadius, handleRadius),
                     )
                 }
-            },
+            }
+            .padding(horizontal = horizontalPadding),
     ) {
         // While selecting across paragraphs, the fields must not show their own copy/paste popup.
         CompositionLocalProvider(LocalTextToolbar provides if (state.selectionMode) NoTextToolbar else textToolbar) {
@@ -443,8 +477,10 @@ private fun ParagraphField(
         Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInParent()
-                state.paragraphBounds[block.id] = bounds.top..bounds.bottom
+                // In root coordinates, unclipped: the paragraph sits in wrappers (the slash menu's
+                // Box), so bounds in its parent are not column coordinates.
+                val top = coordinates.positionInRoot().y
+                state.paragraphBounds[block.id] = top..top + coordinates.size.height
             }
             .then(
                 if (selected) Modifier.background(colors.secondaryContainer.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
