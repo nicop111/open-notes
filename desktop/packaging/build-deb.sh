@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the desktop client as a Debian package: target/debian/open-notes-<version>-<arch>.deb
+# Builds the desktop client as a Debian package: target/debian/open-notes-<version>-linux-debian-<arch>.deb
 # (version from scripts/version.sh, e.g. v20261101-adecb1a)
 # Usage: desktop/packaging/build-deb.sh   (from anywhere; needs cargo, dpkg-deb, dpkg-shlibdeps)
 set -eu
@@ -57,4 +57,4 @@ CONTROL
 
 echo /etc/ufw/applications.d/open-notes > "$PKG/DEBIAN/conffiles"
 
-dpkg-deb --root-owner-group --build "$PKG" "$OUT/open-notes-${VERSION}-${ARCH}.deb"
+dpkg-deb --root-owner-group --build "$PKG" "$OUT/open-notes-${VERSION}-linux-debian-${ARCH}.deb"

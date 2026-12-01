@@ -95,14 +95,14 @@ desktop-screenshots:
 version:
     @scripts/version.sh
 
-# Build the Debian package (target/debian/open-notes-<version>-<arch>.deb)
+# Build the Debian package (target/debian/open-notes-<version>-linux-debian-<arch>.deb)
 deb:
     desktop/packaging/build-deb.sh
 
 # Build the Debian package and install it (reinstalls and allows going back: builds of one day
 # are ordered by their hash, not by time)
 install-deb: deb
-    sudo apt install --reinstall --allow-downgrades "./target/debian/open-notes-$(scripts/version.sh)-$(dpkg --print-architecture).deb"
+    sudo apt install --reinstall --allow-downgrades "./target/debian/open-notes-$(scripts/version.sh)-linux-debian-$(dpkg --print-architecture).deb"
 
 # ── Windows (the GTK desktop client: GTK from MSYS2, run just from Git Bash) ──────────────
 
@@ -125,7 +125,7 @@ apk:
     {{gradle}} :app:assembleRelease
     cd android && ./gradlew --stop >/dev/null
     cd android && mkdir -p dist && \
-        out="dist/open-notes-$(../scripts/version.sh)-release.apk" && \
+        out="dist/open-notes-$(../scripts/version.sh)-android.apk" && \
         "$(ls -d {{sdk}}/build-tools/*/ | sort -V | tail -1)apksigner" sign \
             --ks ~/.android/debug.keystore --ks-pass pass:android \
             --out "$out" app/build/outputs/apk/release/app-release-unsigned.apk && \
@@ -209,8 +209,8 @@ release notes="":
     done
     gh auth status >/dev/null
     just deb apk server-package
-    deb="target/debian/open-notes-$v-$(dpkg --print-architecture).deb"
-    apk="android/dist/open-notes-$v-release.apk"
+    deb="target/debian/open-notes-$v-linux-debian-$(dpkg --print-architecture).deb"
+    apk="android/dist/open-notes-$v-android.apk"
     server="server/dist/open-notes-server-$v.tar.gz"
     ls "$deb" "$apk" "$server" >/dev/null
     git rev-parse -q --verify "refs/tags/$v" >/dev/null || git tag -a "$v" -m "Open Notes $v"
