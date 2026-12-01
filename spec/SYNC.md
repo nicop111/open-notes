@@ -738,7 +738,9 @@ is an upgrade that a group can also drop again. Clients offer, in this order:
 - **"Join"** – pair with a device of an existing group;
 - **"Use a server"** – connect one, or sign in to a server account with the passphrase.
 
-LAN sync is on in every group; a setting can turn it off.
+A local group always syncs over the LAN (it has no other way). In a server group, LAN sync is a
+device setting, **off by default**: firewalls, VPNs and many networks keep devices from reaching
+each other, so the apps say it is unreliable and let the user opt in.
 
 - **Creating** a local group: the device generates
   - a `groupId` (UUID);

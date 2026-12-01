@@ -35,8 +35,11 @@ data class Settings(
     val saveCapturesToGallery: Boolean = false,
     /** The clipboard pinboard: its row on the folders screen and the "Clipboard" share target. */
     val clipboardEnabled: Boolean = true,
-    /** Sync directly with the group's devices on the same network (decision 0021). */
-    val lanSync: Boolean = true,
+    /**
+     * Sync directly with the account's devices on the same network (decision 0021). Off by
+     * default: firewalls and many networks block it. Local groups always use the network.
+     */
+    val lanSync: Boolean = false,
     /** Open "All Notes" instead of the folders when the app starts (Back still leads to the folders). */
     val startInAllNotes: Boolean = false,
 )

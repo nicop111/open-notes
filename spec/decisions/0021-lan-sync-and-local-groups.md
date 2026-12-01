@@ -79,7 +79,9 @@ transport and local groups").
 ### 3. Server groups (milestone 1)
 
 - Nothing new to set up: devices of a server account find each other and sync over the LAN on
-  their own. A setting "Sync over the local network" is **on by default**.
+  their own once a setting "Sync over the local network" is on. It was on by default; the
+  owner turned the default **off** (2026-12-01) because firewalls, VPNs and many networks make
+  it unreliable – the apps say so next to the switch. Local groups always use the LAN.
 - **Key rotation and device removal stay server operations.** The LAN only uses the current key
   and the server's device list. A device whose keyring is older reads its key box from the server
   first, and while the server is unreachable it keeps using the key it has.

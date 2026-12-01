@@ -39,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
@@ -1100,7 +1101,7 @@ private fun AccountSection(
         if (!local) {
             Row(
                 Modifier.fillMaxWidth()
-                    .toggleable(deviceSettings?.lanSync != false, onValueChange = onLanEnabled, role = Role.Switch)
+                    .toggleable(deviceSettings?.lanSync == true, onValueChange = onLanEnabled, role = Role.Switch)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1112,9 +1113,15 @@ private fun AccountSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(deviceSettings?.lanSync != false, onCheckedChange = null)
+                Switch(deviceSettings?.lanSync == true, onCheckedChange = null)
             }
         }
+        ListItem(
+            headlineContent = { Text("May not work on every network") },
+            supportingContent = { Text(LAN_DISCLAIMER) },
+            leadingContent = { Icon(Icons.Outlined.Info, null) },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
         if (peers.isEmpty()) {
             ListItem(
                 headlineContent = { Text("No other devices found on this network") },
@@ -1446,3 +1453,8 @@ private fun HandOverSection(others: List<SyncDevice>, busy: Boolean, error: Stri
     }
     ErrorText(error)
 }
+
+/** Shown with the LAN settings (same wording on the desktop). */
+private const val LAN_DISCLAIMER =
+    "Firewalls, VPNs and many networks (hotels, guest Wi-Fi, offices) stop devices from reaching " +
+        "each other, so syncing over the local network is unreliable. A server syncs everywhere."

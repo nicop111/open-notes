@@ -490,7 +490,10 @@ impl SyncDialog {
             content.append(devices.as_ref().unwrap());
             let group = adw::PreferencesGroup::builder()
                 .title("Local Network")
-                .description("Devices on the same network sync directly with each other – fast, and also without the server. Everything stays end-to-end encrypted.")
+                .description(
+                    "Devices on the same network sync directly with each other – fast, and also without the server. Everything stays end-to-end encrypted.\n\n\
+                     Firewalls, VPNs and many networks (hotels, guest Wi-Fi, offices) stop devices from reaching each other, so syncing over the local network is unreliable. A server syncs everywhere.",
+                )
                 .build();
             let switch = adw::SwitchRow::builder()
                 .title("Sync Over the Local Network")

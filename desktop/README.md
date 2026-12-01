@@ -161,7 +161,7 @@ local group; other devices join with the code a device of the group shows (or sh
 on the same network find each other via mDNS and sync directly, end-to-end encrypted, in about
 0.2 s. The administrator device removes devices (new key and passphrase), can connect a server
 later ("Use a Server") and a server group can stop using it again. Server accounts sync over the
-local network too (Local Network switch, on by default).
+local network too (Local Network switch, off by default – firewalls and many networks block it).
 
 *Firewall:* LAN sync uses TCP ports 47820 (sync) and 47821 (pairing) and UDP 5353 (mDNS). If a
 firewall drops incoming connections (e.g. ufw on Ubuntu), other devices can't reach this

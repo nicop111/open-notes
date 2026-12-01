@@ -248,7 +248,7 @@ class SyncManager(
      * and without the app being open (decision 0021).
      */
     suspend fun syncNow(): SyncStatus = withContext(Dispatchers.IO) {
-        val background = !foreground && dao.account() != null && settings.settings.first().lanSync
+        val background = !foreground && dao.account()?.let { lanAllowed(it.serverUrl) } == true
         if (background && !lan.running) {
             val account = dao.account()
             val allowed = if (account?.serverUrl.isNullOrEmpty()) {
@@ -277,11 +277,18 @@ class SyncManager(
         }
     }
 
+    /**
+     * Whether this phone syncs over the local network: always in a local group (it has no other
+     * way), with a server only when the user turned it on.
+     */
+    private suspend fun lanAllowed(serverUrl: String?) =
+        serverUrl.isNullOrEmpty() || settings.settings.first().lanSync
+
     /** Starts the LAN session while the app is in the foreground and LAN sync is on. */
     fun startLan() {
         scope.launch(Dispatchers.IO) {
             val account = dao.account() ?: return@launch
-            if (!foreground || !settings.settings.first().lanSync) return@launch
+            if (!foreground || !lanAllowed(account.serverUrl)) return@launch
             // Server groups: only the account's devices may connect.
             val allowed = if (account.serverUrl.isEmpty()) {
                 null

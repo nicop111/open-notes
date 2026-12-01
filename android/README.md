@@ -72,8 +72,8 @@ planned; the data model is already designed for them (see [docs/ARCHITECTURE.md]
   network find each other (mDNS via `NsdManager`) and sync directly – end-to-end encrypted, a
   change shows on the other device in about 0.2 s. The administrator device removes devices
   (new key and passphrase) and can **connect a server** later ("Use a server"); a server group
-  can **stop using the server** again. Server groups sync over the local network too ("Local
-  network" switch, on by default). Only while the app is open.
+  can **stop using the server** again. Server groups can sync over the local network too ("Local
+  network" switch, off by default – firewalls and many networks block it). Only while the app is open.
 - **Sync** with an Open Notes server, end-to-end encrypted (Settings → Sync): create an account
   (you get a 12-word recovery passphrase, shown once) or add the phone to one by scanning or
   typing the one-time code another device shows; a phone can also show a code for a computer to

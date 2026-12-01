@@ -5516,9 +5516,7 @@ impl Window {
         });
         match worker {
             Ok(worker) => {
-                if !self.prefs.borrow().lan_sync {
-                    worker.set_lan_enabled(false);
-                }
+                worker.set_lan_enabled(self.prefs.borrow().lan_sync);
                 *self.sync.borrow_mut() = Some(worker);
             }
             Err(e) => return self.toast(&format!("Sync is unavailable: {e}")),

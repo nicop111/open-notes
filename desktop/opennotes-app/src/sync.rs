@@ -238,7 +238,8 @@ impl SyncWorker {
             paths: paths.clone(),
             key: Zeroizing::new(key.to_vec()),
             lan: None,
-            lan_enabled: true,
+            // The window sends the device preference right after starting the worker.
+            lan_enabled: false,
             retry_at: None,
         };
         std::thread::Builder::new()
@@ -260,7 +261,8 @@ impl SyncWorker {
         let _ = self.commands.send(Command::SyncNow);
     }
 
-    /// Turns sync over the local network on or off (on by default; a device preference).
+    /// Turns sync over the local network on or off for server accounts (off by default; a
+    /// device preference). Local groups always sync over the network.
     pub fn set_lan_enabled(&self, enabled: bool) {
         let _ = self.commands.send(Command::SetLan(enabled));
     }
@@ -1024,9 +1026,10 @@ impl Worker {
         (self.on_event)(SyncEvent::Devices(devices));
     }
 
-    /// Starts the LAN node and discovery (if LAN sync is on and the device has an account).
+    /// Starts the LAN node and discovery (if the device has an account and either LAN sync is on
+    /// or the account is a local group, which has no other way to sync).
     fn start_lan(&mut self) {
-        if self.lan.is_some() || !self.lan_enabled {
+        if self.lan.is_some() || (!self.lan_enabled && !self.is_local()) {
             return;
         }
         let Ok(Some(account)) = self.store.sync_account() else {
