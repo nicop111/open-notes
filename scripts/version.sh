@@ -5,11 +5,16 @@
 #
 # "-dirty": tracked files differ from the commit. `scripts/version.sh code` prints the Android
 # versionCode instead (minutes since 1970 at the commit, so it grows with every commit).
-# $OPENNOTES_VERSION overrides the version (builds without .git, like the server's Docker image).
+# $OPENNOTES_VERSION overrides the version (builds without .git, like the server's Docker image),
+# $OPENNOTES_VERSION_CODE the versionCode (e.g. to test the update check with an "old" build).
 set -eu
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = code ]; then
+    if [ -n "${OPENNOTES_VERSION_CODE:-}" ]; then
+        echo "$OPENNOTES_VERSION_CODE"
+        exit
+    fi
     seconds=$(git show -s --format=%ct HEAD 2>/dev/null || echo 0)
     echo $((seconds / 60))
     exit

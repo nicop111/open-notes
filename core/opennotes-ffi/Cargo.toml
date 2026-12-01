@@ -24,6 +24,7 @@ opennotes-core = { workspace = true, features = ["fs"] }
 opennotes-math.workspace = true
 opennotes-sync.workspace = true
 opennotes-sync-client.workspace = true
+opennotes-updates.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 uniffi = "0.32"

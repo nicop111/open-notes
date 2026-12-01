@@ -2416,6 +2416,7 @@ dependencies = [
  "opennotes-server",
  "opennotes-sync",
  "opennotes-sync-client",
+ "opennotes-updates",
  "serde_json",
  "thiserror 2.0.21",
  "uniffi",
@@ -2537,6 +2538,15 @@ dependencies = [
  "ureq",
  "webpki-roots 1.0.9",
  "zeroize",
+]
+
+[[package]]
+name = "opennotes-updates"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

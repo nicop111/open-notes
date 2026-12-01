@@ -9,13 +9,14 @@ mod clips;
 mod crypto;
 mod document;
 mod files;
-mod links;
 mod lan;
+mod links;
 mod math;
 mod records;
 mod search;
 mod slash;
 mod sync;
+mod updates;
 
 uniffi::setup_scaffolding!();
 
