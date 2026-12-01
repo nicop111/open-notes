@@ -197,7 +197,7 @@ server-package platform="linux/amd64":
 
 # Publish the current commit on GitHub: tag v<date>-<hash>, push, and a release with the APK, the
 # .deb and the server package (needs a clean tree on master, docker and gh after `gh auth login`);
-# the Windows installer and zip are added by the Windows workflow on GitHub (.github/workflows)
+# the Windows installer is added by the Windows workflow on GitHub (.github/workflows)
 release notes="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -211,7 +211,7 @@ release notes="":
     just deb apk server-package
     deb="target/debian/open-notes-$v-linux-debian-$(dpkg --print-architecture).deb"
     apk="android/dist/open-notes-$v-android.apk"
-    server="server/dist/open-notes-server-$v.tar.gz"
+    server="server/dist/open-notes-server-$v-docker-amd64.tar.gz"
     ls "$deb" "$apk" "$server" >/dev/null
     git rev-parse -q --verify "refs/tags/$v" >/dev/null || git tag -a "$v" -m "Open Notes $v"
     git push origin master "$v"

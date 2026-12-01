@@ -2,8 +2,8 @@
 # `just windows-package` on a Windows machine – GTK 4 / libadwaita from MSYS2 (UCRT64), Rust's
 # GNU toolchain, desktop/packaging/build-windows.sh – on a GitHub-hosted Windows runner.
 #
-# - Release tags (v<date>-<hash>, pushed by `just release`): the installer and the zip are
-#   attached to that tag's GitHub release.
+# - Release tags (v<date>-<hash>, pushed by `just release`): the installer is attached to that
+#   tag's GitHub release (decision 0023: the only Windows file there; it holds the whole app).
 # - By hand (Actions → Windows → Run workflow): the installer and zip as a workflow artifact,
 #   kept for 3 days; optionally the tests first.
 #
@@ -83,7 +83,7 @@ jobs:
             gh release view "$TAG" >/dev/null 2>&1 && break
             sleep 20
           done
-          gh release upload "$TAG" target/windows/*.zip target/windows/*-setup.exe --clobber
+          gh release upload "$TAG" target/windows/*-setup.exe --clobber
 
       - name: Artifact
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

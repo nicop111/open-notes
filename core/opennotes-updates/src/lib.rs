@@ -381,7 +381,7 @@ mod tests {
             &[
                 "open-notes-v20261201-1234567-android.apk",
                 "open-notes-v20261201-1234567-linux-debian-amd64.deb",
-                "open-notes-server-v20261201-1234567.tar.gz",
+                "open-notes-server-v20261201-1234567-docker-amd64.tar.gz",
             ],
         );
         assert_eq!(

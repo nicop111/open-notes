@@ -15,7 +15,8 @@ user that a new version exists, and the file names didn't say which file is for 
 
 1. **Release files name the platform**: `open-notes-<version>-android.apk`,
    `open-notes-<version>-linux-debian-<arch>.deb`, `open-notes-<version>-windows-x64-setup.exe`
-   and `…-windows-x64.zip`; the server keeps `open-notes-server-<version>.tar.gz`.
+   (the only Windows file on the release); the server package is
+   `open-notes-server-<version>-docker-<arch>.tar.gz` (Docker on `linux/<arch>`, usually amd64).
 2. **One check for every client, in the core** (`core/opennotes-updates`): fetch
    `GET api.github.com/repos/nicop111/open-notes/releases/latest` (drafts and pre-releases are
    left out by GitHub), decide whether it is newer and pick the platform's file:

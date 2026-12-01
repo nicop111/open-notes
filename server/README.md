@@ -41,15 +41,15 @@ The VPS compiles nothing. On your computer (Docker needed), from the repository 
 
 ```bash
 server/package.sh                    # builds for linux/amd64; for an ARM VPS: server/package.sh linux/arm64
-# → server/dist/open-notes-server-<version>.tar.gz (image + compose file + Caddyfile + INSTALL.md),
+# → server/dist/open-notes-server-<version>-docker-amd64.tar.gz (image + compose file + Caddyfile + INSTALL.md),
 #   <version> = scripts/version.sh, e.g. v20261101-adecb1a (decision 0020)
-scp server/dist/open-notes-server-<version>.tar.gz you@your-vps:
+scp server/dist/open-notes-server-<version>-docker-amd64.tar.gz you@your-vps:
 ```
 
 On the VPS:
 
 ```bash
-tar xzf open-notes-server-<version>.tar.gz && cd open-notes-server-<version>
+tar xzf open-notes-server-<version>-docker-amd64.tar.gz && cd open-notes-server-<version>
 docker load -i open-notes-server-image.tar.gz
 cp env.example .env && nano .env     # set OPENNOTES_DOMAIN=notes.example.org
 mkdir -p data && sudo chown 10001:10001 data

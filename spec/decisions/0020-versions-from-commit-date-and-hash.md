@@ -22,7 +22,7 @@ a build came from. The owner asked for one scheme for every build and for GitHub
     (`scripts/version.sh code`; grows with every commit, fits an `Int` for millennia).
   - File names name the platform (since decision 0023): `open-notes-<version>-android.apk`,
     `open-notes-<version>-linux-debian-<arch>.deb`, `open-notes-<version>-windows-x64.zip` /
-    `-setup.exe`, `open-notes-server-<version>.tar.gz` and the server image tag.
+    `-setup.exe`, `open-notes-server-<version>-docker-<arch>.tar.gz` and the server image tag.
   - Debian needs a leading digit, so the package's `Version` field drops the `v`
     (`20261101-adecb1a`).
   - Builds without `.git` (the server's Docker build) get the version through

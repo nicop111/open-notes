@@ -26,10 +26,10 @@ open-notes-server-<version>/
 
 ```bash
 # On your computer: copy the package to the VPS
-scp server/dist/open-notes-server-<version>.tar.gz you@your-vps:
+scp server/dist/open-notes-server-<version>-docker-amd64.tar.gz you@your-vps:
 
 # On the VPS
-tar xzf open-notes-server-<version>.tar.gz
+tar xzf open-notes-server-<version>-docker-amd64.tar.gz
 cd open-notes-server-<version>
 docker load -i open-notes-server-image.tar.gz
 
