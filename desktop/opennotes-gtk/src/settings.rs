@@ -38,6 +38,9 @@ password of its own. Only exports you make yourself – Markdown files, plain ba
 notes – leave the app unencrypted.";
 
 /// What sync encrypts and what the server can see (same wording as on Android).
+/// Where the app's source code lives (Settings → About).
+const SOURCE_URL: &str = "https://github.com/nicop111/open-notes";
+
 const SYNC_PRIVACY: &str = "With sync, everything is encrypted on your device before it is sent \
 – notes, folders, attachments, clipboard snippets and settings. The key exists only on your \
 devices; the server stores data it cannot read. Nobody but you can see your notes – not even \
@@ -430,6 +433,20 @@ impl SettingsDialog {
         );
         about.add(&local_privacy);
         about.add(&sync_privacy);
+        let source = adw::ActionRow::builder()
+            .title("Source Code")
+            .subtitle(SOURCE_URL.trim_start_matches("https://"))
+            .activatable(true)
+            .build();
+        let icon = gtk::Image::from_icon_name("applications-engineering-symbolic");
+        icon.add_css_class("accent");
+        source.add_prefix(&icon);
+        source.add_suffix(&gtk::Image::from_icon_name("insert-link-symbolic"));
+        source.connect_activated(|row| {
+            let parent = row.root().and_downcast::<gtk::Window>();
+            gtk::UriLauncher::new(SOURCE_URL).launch(parent.as_ref(), gtk::gio::Cancellable::NONE, |_| {});
+        });
+        about.add(&source);
         page.add(&about);
 
         let dialog = adw::PreferencesDialog::builder()

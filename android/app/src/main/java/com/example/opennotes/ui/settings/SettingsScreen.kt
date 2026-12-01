@@ -1,10 +1,13 @@
 package com.example.opennotes.ui.settings
 
+import android.content.Intent
 import android.widget.Toast
 import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -299,6 +302,18 @@ fun SettingsScreen(onBack: () -> Unit, onOpenSync: () -> Unit = {}) {
                     "Nobody but you can see your notes – not even the server's administrator",
                     SYNC_PRIVACY,
                 )
+                ListItem(
+                    headlineContent = { Text("Source code") },
+                    supportingContent = { Text(SOURCE_URL.removePrefix("https://")) },
+                    leadingContent = { Icon(Icons.Outlined.Code, null, tint = MaterialTheme.colorScheme.primary) },
+                    trailingContent = {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL))) }
+                    },
+                )
             }
         }
     }
@@ -518,3 +533,6 @@ fun ActionRow(title: String, subtitle: String?, onClick: () -> Unit) {
         modifier = Modifier.clickable(onClick = onClick),
     )
 }
+
+/** Where the app's source code lives (Settings → About). */
+private const val SOURCE_URL = "https://github.com/nicop111/open-notes"
